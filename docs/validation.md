@@ -1,5 +1,29 @@
 # Validation
 
+## Implicit daily step, 4 December 2026
+
+`swb-implicit-depth-extraction-2p-v4` advances each day with one backward-Euler step. On Gadi, PBS job `185905067` passed the full suite of 619 tests with the compiled backend. The interpreted backend passed the suite locally (570 passed; 26 cases that need the compiler were skipped).
+
+The same job replayed the evaluated station pixel of all 92 sites that held a delivered evaluation package on that date (403,236 site-days for 2014–2025, uncalibrated default parameters). Forcing, soil properties, initial state and settings came from each delivered package, and every variant was scored with the delivered observation pairs and operators. The reference solution used the explicit kernel of commit `162b9f1` at 96 steps per day, which agrees with 384 steps per day within 0.0004 m³ m⁻³.
+
+| Median over sites or comparisons | Explicit daily update (v3) | Implicit daily step (v4) |
+|---|---:|---:|
+| RMSE to the fine-step reference, 0–5 cm (m³ m⁻³) | 0.149 | 0.004 |
+| RMSE to the fine-step reference, 5–15 cm (m³ m⁻³) | 0.158 | 0.003 |
+| Soil moisture R against in-situ observations (577 comparisons, 76 sites) | 0.22 | 0.56 |
+| Soil moisture bias (m³ m⁻³) | −0.077 | −0.024 |
+| Soil moisture unbiased RMSE (m³ m⁻³) | 0.083 | 0.054 |
+| ET R, 2016–2020 / 2021–2025 (33 / 27 sites) | 0.66 / 0.71 | 0.74 / 0.75 |
+| ET bias, 2016–2020 / 2021–2025 (mm day⁻¹) | −0.70 / −0.57 | −0.16 / −0.14 |
+| Realised ET (mm yr⁻¹) | 285 | 432 |
+| Drainage plus overflow (mm yr⁻¹) | 368 | 167 |
+
+The largest surface-layer RMSE of the implicit step against the reference at any site was 0.006 m³ m⁻³, and its largest single-day difference was 0.038 m³ m⁻³. Every site-day completed in one implicit step. The largest profile and layer residuals were 6.8e-14 and 4.2e-14 mm, and states stayed within physical capacity. A 7 × 3 grid of `diff_factor` (10–10,000) and `root_beta` (0.92–0.985) added 8.06 million site-days, of which 39 used a refined interval. The compiled implicit kernel took 1.6 times the wall time of the explicit kernel per column.
+
+Two design choices were checked on the same cohort. Marking saturated layers as an explicit set removed the six site-days on which an iteration that changed branch at pore capacity had stalled on near-saturated clay profiles. A supply coefficient `expm1(h/τ)`, which makes pure supply-limited drydown exactly exponential, gave the same median RMSE to the reference and larger upper quantiles (0–5 cm maximum 0.0064, 15–30 cm maximum 0.0078 against 0.0043); the backward-Euler coefficient `h/τ` was retained.
+
+The comparison covers one column per site. Full 30 m grids, production calibration and site acceptance were not rerun for this revision, and the in-situ periods had been inspected in earlier evaluations. The scripts, tables and logs are in `/g/data/ym05/sweb_analysis/20261204_implicit_kernel_port`.
+
 ## Daily conservative SWB and actual-2013 initialization, 18 October 2026
 
 The daily formulation uses one bounded update per day. On Gadi, PBS job `181507403` passed the full suite of 454 tests. After extending the initialization default to normal runs and adding output flags, job `181507474` passed 83 affected workflow/grid/protocol tests. Together these cover 458 distinct tests; unchanged solver evidence is reused.

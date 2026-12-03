@@ -3,7 +3,7 @@ Script: solver.py
 Objective: Solve daily soil-water balances and vertical redistribution for a layered soil column.
 Author: Yi Yu (with assistance from Codex)
 Created: 2026-04-17
-Last updated: 2026-10-21
+Last updated: 2026-12-04
 Inputs: Daily forcing, per-layer hydraulic properties, initial states and solver settings.
 Outputs: Layer moisture and final states, hydraulic coefficients, water-budget terms and quality flags.
 Usage: import pysweb.swb.solver
@@ -139,7 +139,7 @@ def _solve(precip_data, et_data, soil_properties, time, time_step=1.,
 def soil_water_balance_1d(precip_data, et_data, soil_properties, time, time_step=1.,
                           initial_soil_moisture=None, evap_fraction=None, diff_factor=1e3,
                           transpiration_data=None, state_timing="start", spinup=None):
-    """One conservative update per interval; daily by default, initialised at FC."""
+    """One implicit conservative step per interval; daily by default, initialised at FC."""
     return _solve(precip_data, et_data, soil_properties, time, time_step,
         initial_soil_moisture, evap_fraction, diff_factor, transpiration_data,
         state_timing, spinup=spinup)

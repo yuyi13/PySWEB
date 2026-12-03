@@ -1,5 +1,12 @@
 # Changelog
 
+## Implicit daily SWB step — 2026-12-04
+
+- Advance each forcing interval with one backward-Euler step that solves all layer balances together: Newton iteration, analytical tridiagonal Jacobian, backtracking line search and saturation excess routed within the step. Retire the explicit daily update, which overshot hydraulic equilibrium within one day.
+- Retain the hydraulic and extraction equations, the two fitted parameters, the budget terms and the output schema. Version the formulation as `swb-implicit-depth-extraction-2p-v4`, reject earlier calibrations and retain compatible immutable GSSM references.
+- Verify the Jacobian by central differences, an independently written implicit balance, first-order convergence to a continuous integration, saturation routing, a near-saturated clay profile and step refinement; 619 tests passed in Gadi job 185905067.
+- Station-pixel replay at 92 sites: the median surface-layer difference from a finely integrated reference falls from 0.149 to 0.004 m³ m⁻³, and the median soil-moisture correlation with in-situ observations rises from 0.22 to 0.56. See [validation](docs/validation.md).
+
 ## Repeated calendar-block spin-up — 2026-10-20
 
 - Add complete, consecutive `spinup.source_years` blocks to both solver backends, calibration and native workflows, retaining leap days and the original output calendar.
