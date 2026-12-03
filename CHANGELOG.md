@@ -1,5 +1,10 @@
 # Changelog
 
+## Site heatmap page — 2026-12-04
+
+- Build the site heatmap page from the compact water-balance heatmap, with the initialisation, development and evaluation phases marked and a profile-storage panel. The earlier page restyled a single-panel figure that the heatmap module no longer produces, which stopped the site figure stage.
+- Verify the page, its phase annotations, font sizes and exact plotted values with a synthetic station trajectory.
+
 ## Implicit daily SWB step — 2026-12-04
 
 - Advance each forcing interval with one backward-Euler step that solves all layer balances together: Newton iteration, analytical tridiagonal Jacobian, backtracking line search and saturation excess routed within the step. Retire the explicit daily update, which overshot hydraulic equilibrium within one day.

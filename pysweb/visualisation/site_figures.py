@@ -3,7 +3,7 @@ Script: site_figures.py
 Objective: Render concise, numerically checked figures for one accepted site trajectory.
 Author: Yi Yu (with assistance from Codex)
 Created: 2026-10-23
-Last updated: 2026-10-23
+Last updated: 2026-12-04
 Inputs: Exact evaluated series, pairs, native maps and five-layer heatmap input.
 Outputs: PDF and 300-dpi PNG pages, inspection crops and automatic render receipts.
 Usage: from pysweb.visualisation.site_figures import make_figures
@@ -107,6 +107,48 @@ def daily_layer(operator):
         if operator['interval_mm'] == interval:
             return layer
     return None
+
+
+def heatmap_page(data, out, run, label, frame, hydraulic, font, checks):
+    """Render the repository water-balance heatmap for the fixed station pixel.
+
+    The heatmap module owns the page design. This page supplies the scoring
+    phases, applies the site font sizes and verifies the plotted layer values.
+    """
+    inspect = out/'inspection'
+    inspect.mkdir(parents=True,exist_ok=True)
+    following = str((pd.Timestamp(run['end'])+pd.Timedelta(days=1)).date())
+    phases = [[run['start'],run['analysis_start'],'Initialisation'],
+              [run['analysis_start'],run['holdout_start'],'Development'],
+              [run['holdout_start'],following,'Evaluation']]
+    annotations = inspect/'heatmap_annotations.json'
+    atomic_json(annotations,dict(phases=[p for p in phases if pd.Timestamp(p[0]) < pd.Timestamp(p[1])]))
+    captured=[]
+    original_close=plt.close
+    try:
+        plt.close=lambda f:captured.append(f)
+        plot_heatmap.main(['--sweb-path',str(data/'heatmap_input.nc'),'--domain-mean','--start-date',run['start'],
+            '--end-date',run['end'],'--cmap','esa_soil','--vmin','0','--vmax',str(max(.5,max(hydraulic['porosity']))),
+            '--figsize','14','7','--annotations',str(annotations),'--output',str(inspect/'heatmap_upstream.png'),
+            '--csv-out',str(out/'heatmap_exact_data.csv'),'--title',label+' · five-layer trajectory'])
+    finally:
+        plt.close=original_close
+    fig=captured[-1]
+    for item in fig.findobj(Text):
+        # The page title and panel names use the title size; all other text is ordinary.
+        item.set_fontsize(TS if item.get_fontsize() > FS+4 else FS)
+        item.set_fontfamily(font)
+        if item.get_gid()=='sweb-footer':
+            item.set_text(item.get_text()+' · fixed station pixel · grey = missing')
+    for ax in fig.axes:
+        # Unicode superscripts keep the units in the page font.
+        if 'Soil moisture' in ax.get_ylabel():
+            ax.set_ylabel('Soil moisture (m³ m⁻³)')
+        elif ax.get_ylabel().startswith('Flux'):
+            ax.set_ylabel('Flux (mm day⁻¹)')
+    plotted=pd.read_csv(out/'heatmap_exact_data.csv',index_col=0,parse_dates=True,float_precision='round_trip')
+    for layer in range(1,6):np.testing.assert_allclose(plotted[f'sweb_rzsm_layer_{layer}'],frame[f'start_layer_{layer}'].where(frame.continuous_trajectory_valid),atol=1e-14,rtol=0,equal_nan=True)
+    save_figure(fig,out,'heatmap',checks)
 
 
 def make_figures(plan):
@@ -250,31 +292,7 @@ def make_figures(plan):
         scale_note='All months share one storage scale.' if name=='storage_maps' else 'Forcing and realised ET share one scale.'
         fig.text(.5,.025,'Native 30 m grid · complete-month history support · grey = missing · + = fixed station\nCoordinates are offsets from the true station location. '+scale_note,ha='center',fontsize=FS,gid='sweb-footer')
         save_figure(fig,out,name,checks)
-    captured=[]
-    original_close=plt.close
-    try:
-        plt.close=lambda f:captured.append(f)
-        plot_heatmap.main(['--sweb-path',str(data/'heatmap_input.nc'),'--domain-mean','--start-date',run['start'],
-            '--end-date',run['end'],'--cmap','esa_soil','--vmin','0','--vmax',str(max(.5,max(hydraulic['porosity']))),
-            '--figsize','14','6','--output',str(out/'inspection/heatmap_upstream.png'),
-            '--csv-out',str(out/'heatmap_exact_data.csv'),'--title',label])
-    finally:
-        plt.close=original_close
-    fig=captured[-1];ax,cax=fig.axes[:2]
-    for t in list(ax.texts):t.remove()
-    for t in fig.findobj(Text):t.set_fontsize(FS);t.set_fontfamily(font)
-    fig._suptitle.set_text(label+' · five-layer trajectory');fig._suptitle.set_fontsize(TS);fig._suptitle.set_y(.96)
-    ax.set_position([.14,.32,.83,.49]);cax.set_axes_locator(None);cax.set_box_aspect(None);cax.set_aspect('auto');cax.set_position([.24,.17,.64,.035])
-    ax.set_ylabel('Soil depth (mm)');ax.set_xlabel('Year')
-    years=range(pd.Timestamp(run['start']).year,pd.Timestamp(run['end']).year+1,2)
-    ax.set_xticks([int(np.flatnonzero(frame.index==pd.Timestamp(f'{y}-01-01'))[0])+.5 for y in years],list(map(str,years)),rotation=0,ha='center')
-    for date in (run['analysis_start'],run['holdout_start']):ax.axvline(int(np.flatnonzero(frame.index==pd.Timestamp(date))[0]),color='black',lw=1)
-    ax.collections[0].set_rasterized(True);ax.collections[0].cmap.set_bad('#E5E5E5')
-    cax.set_xlabel('Start-of-day soil moisture (m³ m⁻³)')
-    fig.text(.5,.025,'Repository heatmap function · exact native pixel · physical layer thicknesses · grey = missing\nVertical lines mark the end of initialisation and the start of evaluation.',ha='center',fontsize=FS,gid='sweb-footer')
-    plotted=pd.read_csv(out/'heatmap_exact_data.csv',index_col=0,parse_dates=True,float_precision='round_trip')
-    for layer in range(1,6):np.testing.assert_allclose(plotted[f'sweb_rzsm_layer_{layer}'],frame[f'start_layer_{layer}'].where(frame.continuous_trajectory_valid),atol=1e-14,rtol=0,equal_nan=True)
-    save_figure(fig,out,'heatmap',checks)
+    heatmap_page(data,out,run,label,frame,hydraulic,font,checks)
     atomic_json(out/'figure_contract.json',dict(font=font,ordinary_font_pt=FS,title_font_pt=TS,dpi=DPI,colours=COLOURS,
         pages=checks,missing='NaNs preserved; unavailable observation panels omitted with evaluation coverage records',
         point_operator=point,daily_soil_limits=soil_limits,
