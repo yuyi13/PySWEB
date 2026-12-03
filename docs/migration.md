@@ -1,5 +1,11 @@
 # Migration to the maintained package
 
+## Implicit daily step (4 December 2026)
+
+`swb-implicit-depth-extraction-2p-v4` advances each daily record with one backward-Euler step solved by Newton iteration. The hydraulic equations, depth-dependent extraction thresholds, three-day supply relaxation, physical field-capacity initialisation, zero-to-porosity physical bounds and the two fitted parameters are retained. The explicit daily update of v2 and v3 is retired. See the [integration scheme](swb-formulation.md) and its [validation](validation.md).
+
+Use a new output directory, refit diffusivity and root beta, and regenerate trajectories. V3 fitted coefficients are rejected because the integration scheme changes the response to `diff_factor`. Existing immutable GSSM p01/p99 artifacts remain accepted without rewriting their hashes. Output variables are unchanged; `substeps` now reports the number of implicit steps used in each interval. Products written by earlier formulations are evaluated with their pinned source.
+
 ## WorldCover FANO default (22 October 2026)
 
 New SSEBop retrievals use `tcold_method="worldcover_fano"`, with a required ESA WorldCover v200 land-cover raster. Preparation downloads `dem/worldcover_v200_2021.tif`; configured native runs pass it automatically. Standalone runs need `--landcover`. Existing prepared inputs can acquire the additional raster through `pysweb.io.acquisition.acquire_worldcover`, using the complete scene/reference extent and the existing Earth Engine project.

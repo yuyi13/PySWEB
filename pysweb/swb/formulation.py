@@ -3,7 +3,7 @@ Script: formulation.py
 Objective: Define the versioned two-parameter SWB contract and reject incompatible calibrations.
 Author: Yi Yu (with assistance from Codex)
 Created: 2026-10-18
-Last updated: 2026-10-23
+Last updated: 2026-12-04
 Inputs: Fixed reference artifacts, model settings and calibration CSV files.
 Outputs: Validated fixed settings, artifact identities and fitted coefficients.
 Usage: import pysweb.swb.formulation
@@ -16,12 +16,13 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-FORMULATION_VERSION = "swb-daily-depth-extraction-2p-v3"
-TIME_INTEGRATION = "single-bounded-update"
+FORMULATION_VERSION = "swb-implicit-depth-extraction-2p-v4"
+TIME_INTEGRATION = "backward-euler-newton"
 EXTRACTION_PROFILE = "gssm-wp-depth-blend-0-150-300mm-v1"
 # These observation-derived scalars are independent of the integration scheme.
 REFERENCE_COMPATIBLE_FORMULATIONS = {
-    "swb-conservative-2p-v1", "swb-daily-conservative-2p-v2", FORMULATION_VERSION}
+    "swb-conservative-2p-v1", "swb-daily-conservative-2p-v2",
+    "swb-daily-depth-extraction-2p-v3", FORMULATION_VERSION}
 REFERENCE_VERSION = "gssm-native-p01-p99-v1"
 AVAILABLE_REFERENCE_VERSION = "gssm-native-p01-p99-support-v2"
 PARAMETER_NAMES = ("diff_factor", "root_beta")
