@@ -2,9 +2,9 @@
 """
 Script: test_openlandmap.py
 Objective: Verify the OpenLandMap soil backend owns depth mapping, predictor loading, and hydraulic derivation behavior.
-Author: Yi Yu (with assistance from Codex)
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-04-19
-Last updated: 2026-10-17
+Last updated: 2026-12-06
 Inputs: Soil backend helpers, fake Earth Engine objects, and in-memory xarray DataArrays.
 Outputs: Test assertions.
 Usage: python -m pytest tests/soil/test_openlandmap.py
@@ -41,6 +41,13 @@ class _FakeImage:
 
     def select(self, names):
         return _FakeImage({name: self._bands[name] for name in names}, image_id=self.image_id)
+
+    def toFloat(self):
+        return self
+
+    def unmask(self, value=None, sameFootprint=True):
+        self.unmask_value = value
+        return self
 
 
 class _FakeGeometry:
@@ -307,3 +314,117 @@ def test_configured_organic_matter_applicability():
         assert np.isnan(array.values[:,0,0]).all()
         assert np.isfinite(array.values[:,1,1]).all()
         assert array.attrs['maximum_organic_matter_percent']==8.
+
+
+def _geotiff_bytes(values: np.ndarray, nodata: float) -> bytes:
+    import rasterio
+    from rasterio.io import MemoryFile
+    from rasterio.transform import from_origin
+
+    with MemoryFile() as memfile:
+        with memfile.open(driver="GTiff", height=values.shape[1], width=values.shape[2], count=values.shape[0],
+                          dtype=values.dtype, crs="EPSG:4326", transform=from_origin(148.0, -35.0, 0.002, 0.002),
+                          nodata=nodata) as dst:
+            dst.write(values)
+        return memfile.read()
+
+
+def test_download_keeps_true_zeros_and_masks_only_the_sentinel(monkeypatch):
+    """Regression for the 2026-12-05 fault: zeros became missing, masked cells became 255."""
+    openlandmap = import_module("pysweb.soil.openlandmap")
+    sentinel = openlandmap.OPENLANDMAP_NODATA_SENTINEL
+    values = np.array([[[0.0, 3.0], [sentinel, 21.0]], [[0.0, 0.0], [sentinel, 1.0]]], dtype=np.float32)
+    # Earth Engine tags its GeoTIFFs with nodata 0; the reader must ignore the tag.
+    raw = _geotiff_bytes(values, nodata=0.0)
+
+    class FakeResponse:
+        content = raw
+        def __enter__(self):
+            return self
+        def __exit__(self, *exc):
+            return False
+        def raise_for_status(self):
+            return None
+
+    class FakeDownloadImage:
+        def bandNames(self):
+            return _FakeInfo(["b0", "b10"])
+        def getDownloadURL(self, params):
+            return "https://example.invalid/download"
+
+    monkeypatch.setattr(openlandmap.requests, "get", lambda url, timeout=None: FakeResponse())
+    monkeypatch.setattr(openlandmap, "native_projection",
+                        lambda image, bands: {"crs": "EPSG:4326", "transform": [0.002, 0, 148.0, 0, -0.002, -35.0],
+                                              "bands": bands})
+    monkeypatch.setattr(openlandmap, "export_parameters", lambda projection, extent: {})
+    monkeypatch.setattr(openlandmap, "verify_native_grid", lambda *args, **kwargs: None)
+
+    da = openlandmap._download_ee_multiband_image(FakeDownloadImage(), (148.0, -35.004, 148.004, -35.0), "soc", 250.0)
+
+    out = da.values
+    assert out.dtype == np.float32
+    assert np.isnan(out[:, 1, 0]).all()
+    np.testing.assert_array_equal(out[0, 0, :], [0.0, 3.0])
+    np.testing.assert_array_equal(out[1, 0, :], [0.0, 0.0])
+    assert np.isfinite(out).sum() == 6
+    assert np.isnan(da.attrs.get("_FillValue", np.nan))
+
+
+def test_selected_bands_are_unmasked_to_the_explicit_sentinel(monkeypatch):
+    openlandmap = import_module("pysweb.soil.openlandmap")
+    bands = {name: 1.0 for name, _ in openlandmap.OPENLANDMAP_LAYER_SPECS}
+
+    class FakeEEForSelect(_FakeEE):
+        @staticmethod
+        def Image(image_id):
+            return _FakeImage(bands, image_id=image_id)
+
+    monkeypatch.setattr(openlandmap, "ee", FakeEEForSelect)
+    image = openlandmap._select_openlandmap_bands("OpenLandMap/SOL/SOL_ORGANIC-CARBON_USDA-6A1C_M/v02")
+    assert image.unmask_value == openlandmap.OPENLANDMAP_NODATA_SENTINEL
+
+
+@pytest.mark.parametrize("key,bad", [("sand", 255.0), ("clay", 255.0), ("soc", -1.0)])
+def test_out_of_range_predictor_values_are_rejected(key, bad):
+    openlandmap = import_module("pysweb.soil.openlandmap")
+    da = xr.DataArray(np.array([[[10.0, bad]]], dtype=np.float32), dims=("band", "y", "x"))
+    with pytest.raises(ValueError, match="no-data encoding"):
+        openlandmap._check_predictor_range(key, da)
+    openlandmap._check_predictor_range(key, da.where(da != bad))
+
+
+def test_caches_without_the_v2_encoding_are_not_reused(monkeypatch, tmp_path):
+    openlandmap = import_module("pysweb.soil.openlandmap")
+    extent = (148.0, -35.1, 148.1, -35.0)
+    names = np.array([name for name, _ in openlandmap.OPENLANDMAP_LAYER_SPECS], dtype=object)
+    # A legacy cache written under the old key, holding the 255 artefact.
+    import hashlib, json
+    legacy_key = hashlib.sha256(json.dumps({"extent": extent, "assets": openlandmap.OPENLANDMAP_DATASETS},
+                                           sort_keys=True).encode()).hexdigest()[:16]
+    for key, image_id in openlandmap.OPENLANDMAP_DATASETS.items():
+        legacy = xr.DataArray(np.full((5, 1, 1), 255, dtype=np.uint8), dims=("band", "y", "x"),
+                              coords={"band": names, "y": [-35.05], "x": [148.05]}, name=key,
+                              attrs={"source_asset": image_id})
+        legacy.to_dataset().to_netcdf(tmp_path / f"{key}_{legacy_key}.nc")
+    downloads = []
+
+    class FakeEEForCache(_FakeEE):
+        @staticmethod
+        def Image(image_id):
+            return _FakeImage({name: 1.0 for name in names}, image_id=image_id)
+
+    def fake_download(image, extent, name, scale_m):
+        downloads.append(name)
+        da = xr.DataArray(np.full((5, 1, 1), 20.0, dtype=np.float32), dims=("band", "y", "x"),
+                          coords={"band": names, "y": [-35.05], "x": [148.05]}, name=name)
+        da.attrs["native_projection"] = json.dumps({"crs": "EPSG:4326"})
+        return da.rio.write_crs("EPSG:4326")
+
+    monkeypatch.setattr(openlandmap, "ee", FakeEEForCache)
+    monkeypatch.setattr(openlandmap, "_download_ee_multiband_image", fake_download)
+    predictors = openlandmap._load_openlandmap_predictors(extent, "yiyu-research", cache_dir=tmp_path)
+
+    assert sorted(downloads) == ["openlandmap_clay", "openlandmap_sand", "openlandmap_soc"]
+    for key, da in predictors.items():
+        assert da.attrs["openlandmap_encoding"] == openlandmap.OPENLANDMAP_ENCODING
+        assert float(da.max()) == 20.0

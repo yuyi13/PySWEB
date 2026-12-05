@@ -1,5 +1,12 @@
 # Changelog
 
+## OpenLandMap no-data encoding — 2026-12-06
+
+- Download OpenLandMap clay, sand and organic carbon as float32, with the Earth Engine mask replaced by an explicit sentinel before download, and ignore the GeoTIFF nodata tag. Raw uint8 downloads carried nodata 0 and filled masked pixels with 255, so true zeros (common for organic carbon at 60 and 100 cm) became missing and masked cells (water and similar) became clay, sand or organic carbon of 255. These produced missing porosity inside reference footprints and porosity above 1.
+- Reject predictor values outside their physical range (clay and sand 0–100%, organic carbon 0–254 encoded units).
+- Include the encoding in the native soil cache key and require it before an exact-subset reuse, so caches written with the earlier convention are not reused.
+- Verify against Earth Engine at SCAN 5021: 500 masked cells per predictor are now missing (previously 255) and 1,165 organic-carbon zeros are retained (previously missing); the grid is unchanged. See [validation](docs/validation.md).
+
 ## Site heatmap page — 2026-12-04
 
 - Build the site heatmap page from the compact water-balance heatmap, with the initialisation, development and evaluation phases marked and a profile-storage panel. The earlier page restyled a single-panel figure that the heatmap module no longer produces, which stopped the site figure stage.

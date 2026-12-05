@@ -1,5 +1,11 @@
 # Validation
 
+## OpenLandMap no-data encoding, 6 December 2026
+
+Stored native predictors at 381 sites were scanned on 5 December 2026: 360 sites had organic-carbon zeros stored as missing and 137 had masked cells stored as 255 (organic carbon, and clay and sand at the same cells). This caused all 42 reference-step stops reported as "Missing native hydraulic porosity within frozen footprint" and porosity above 1 in 30 of the 174 completed v4 chips.
+
+The corrected loader was run against Earth Engine on the SCAN 5021 soil footprint (5 layers, 37 × 50 native cells). The grid matched the stored cache exactly. For each predictor, the 500 masked cells are missing (stored as 255 before); 1,165 organic-carbon cells hold a true 0 (stored as missing before); maxima are clay 30, sand 90 and organic carbon 21 encoded units. New unit tests cover a GeoTIFF tagged with nodata 0, the sentinel request, the range check and the rejection of earlier caches. The full suite passed locally (interpreted backend); compiled-backend results are recorded below when run.
+
 ## Implicit daily step, 4 December 2026
 
 `swb-implicit-depth-extraction-2p-v4` advances each day with one backward-Euler step. On Gadi, PBS job `185905067` passed the full suite of 619 tests with the compiled backend. The interpreted backend passed the suite locally (570 passed; 26 cases that need the compiler were skipped).

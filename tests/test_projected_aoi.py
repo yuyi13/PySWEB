@@ -1,9 +1,9 @@
 """
 Script: test_projected_aoi.py
 Objective: Prevent metric footprint enlargement and admission of nonintersecting reference cells.
-Author: Yi Yu (with assistance from Codex)
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-17
-Last updated: 2026-10-17
+Last updated: 2026-12-06
 Inputs: Offline rasters with native southern UTM and geographic grid metadata.
 Outputs: Exact crop, coarse-cell admission, preparation and configured workflow assertions.
 Usage: python -m pytest tests/test_projected_aoi.py
@@ -146,7 +146,7 @@ def test_smaller_soil_footprint_reuses_verified_native_cache(tmp_path,monkeypatc
     originals = {}
     for key,asset in openlandmap.OPENLANDMAP_DATASETS.items():
         value = grid.expand_dims(band=['b0','b10','b30','b60','b100','b200']).rename(key)
-        value.attrs.update(source_asset=asset,native_projection=json.dumps(dict(
+        value.attrs.update(source_asset=asset,openlandmap_encoding=openlandmap.OPENLANDMAP_ENCODING,native_projection=json.dumps(dict(
             crs='EPSG:4326',transform=list(grid.rio.transform())[:6])))
         path = tmp_path/f'{key}_larger.nc'
         value.to_netcdf(path)

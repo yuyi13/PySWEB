@@ -1,5 +1,9 @@
 # Migration to the maintained package
 
+## OpenLandMap no-data encoding (6 December 2026)
+
+Native OpenLandMap predictors are now stored as float32 with NaN only where Earth Engine masks the asset; zeros are values. Retained soil caches written earlier (uint8, `_FillValue` 0, masked cells 255) are ignored because the cache key now includes `openlandmap_encoding = float32-explicit-sentinel-v2`, and they are downloaded again on first use. Soil hydraulic fields, references that depend on porosity coverage, and every product derived from them change at affected sites, so regenerate them in a new output directory. The module change alters the site-workflow source identity; plan the reuse of existing retrievals deliberately.
+
 ## Implicit daily step (4 December 2026)
 
 `swb-implicit-depth-extraction-2p-v4` advances each daily record with one backward-Euler step solved by Newton iteration. The hydraulic equations, depth-dependent extraction thresholds, three-day supply relaxation, physical field-capacity initialisation, zero-to-porosity physical bounds and the two fitted parameters are retained. The explicit daily update of v2 and v3 is retired. See the [integration scheme](swb-formulation.md) and its [validation](validation.md).
