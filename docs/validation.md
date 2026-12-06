@@ -1,5 +1,11 @@
 # Validation
 
+## Soil-support rule for physical references, 6 December 2026
+
+The reference derivation was run as a dry check, with the true forcing-support mask and corrected soil predictors, at 38 sites that had stopped with "Missing native hydraulic porosity within frozen footprint" (15 October and 4 December runs; four further sites lack a readable GSSM file). With `exclude_cells_without_hydraulics` and the unchanged 50% minimum area, 34 sites pass: 1 to 12 candidate cells are excluded for missing hydraulics, 61% to 98% of the candidate area is retained, and soil fields are valid at every station pixel. Four sites stop: CH-Aws (no cell with complete hydraulics), IT-MtM and IT-MtP (13% retained) and RISMA 3298 (8% retained); organic matter there reaches 21% to 52%. Table: `/g/data/ym05/sweb_analysis/20261206_soil_support_sites/results/soil_rule_screen.csv`.
+
+Unit tests cover exclusion with identical GSSM and hydraulic support, the reason recorded per cell, the minimum-area and empty-support failures, rejection of finite invalid hydraulics and of malformed flags, and numerical identity with the v1 policy when no cell lacks hydraulics.
+
 ## OpenLandMap no-data encoding, 6 December 2026
 
 Stored native predictors at 381 sites were scanned on 5 December 2026: 360 sites had organic-carbon zeros stored as missing and 137 had masked cells stored as 255 in clay, sand and organic carbon.

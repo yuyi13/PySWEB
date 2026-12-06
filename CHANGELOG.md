@@ -1,5 +1,11 @@
 # Changelog
 
+## Soil-support rule for physical references — 2026-12-06
+
+- Add the optional `exclude_cells_without_hydraulics` key to `reference_coverage_policy`. A candidate GSSM cell is excluded when any native soil pixel it touches has no hydraulic estimate, either because OpenLandMap has no data there or because organic matter exceeds the 8% applicability limit of the pedotransfer functions. Nothing is filled or capped, the GSSM quantiles and the hydraulic means keep one identical retained footprint, and the existing minimum retained-area fraction applies to the combined exclusions.
+- Record the rule as `available-native-cells-v2` with a reason per candidate cell (`insufficient_temporal_coverage` or `missing_native_hydraulics`). Policies without the key derive byte-identical v1 artifacts. Finite hydraulic values outside physical bounds still stop the derivation.
+- Dry check at 38 sites that had stopped on missing native porosity: 34 pass with 61–98% of the candidate area retained and valid soil at the station pixel; four sites on organic soils retain 0–13% and stay excluded. See [validation](docs/validation.md).
+
 ## OpenLandMap no-data encoding — 2026-12-06
 
 - Download OpenLandMap clay, sand and organic carbon as float32, with the Earth Engine mask replaced by an explicit sentinel before download, and ignore the GeoTIFF nodata tag. Raw uint8 downloads carried nodata 0 and filled masked pixels with 255, so true zeros (common for organic carbon at 60 and 100 cm) became missing and masked cells (water and similar) became clay, sand or organic carbon of 255.

@@ -1,9 +1,9 @@
 """
 Script: formulation.py
 Objective: Define the versioned two-parameter SWB contract and reject incompatible calibrations.
-Author: Yi Yu (with assistance from Codex)
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-18
-Last updated: 2026-12-04
+Last updated: 2026-12-06
 Inputs: Fixed reference artifacts, model settings and calibration CSV files.
 Outputs: Validated fixed settings, artifact identities and fitted coefficients.
 Usage: import pysweb.swb.formulation
@@ -66,7 +66,7 @@ def load_reference(path):
             raise ValueError(f"Reference artifact missing {key}")
     if record["schema_version"] == AVAILABLE_REFERENCE_VERSION:
         selection = record.get("support_selection", {})
-        if (selection.get("policy_version") != "available-native-cells-v1"
+        if (selection.get("policy_version") not in ("available-native-cells-v1", "available-native-cells-v2")
                 or not selection.get("candidate_cells")
                 or not selection.get("retained_cell_count")):
             raise ValueError("Reference artifact missing available-cell support selection")
