@@ -1,12 +1,12 @@
 """
 Script: forcing.py
 Objective: Enforce development-only forcing support and retain reconstruction provenance.
-Author: Yi Yu (with assistance from Codex)
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-17
-Last updated: 2026-10-17
+Last updated: 2026-12-07
 Inputs: Scene and daily arrays, fixed development dates and configured thresholds.
 Outputs: Reconstructed forcing, support masks and source-quality flags.
-Usage: from pysweb.forcing import reconstruct, paired_support
+Usage: from pysweb.forcing import reconstruct, paired_support, low_demand_gaps
 Dependencies: numpy, pandas, xarray, pysweb
 """
 import numpy as np
@@ -35,13 +35,48 @@ def daily_support(valid, dates, target, max_gap_days):
     return output.reshape((len(target),)+values.shape[1:])
 
 
+def low_demand_gaps(source, target, demand, *, acquisition_max_gap_days, max_gap_days, max_demand_days):
+    """Catalogue gaps above the acquisition limit, with their reference demand.
+
+    The length of a gap is also expressed in demand days: the reference
+    evapotranspiration strictly inside the gap divided by the mean daily value
+    over the target calendar. A gap is admitted for interpolation when it is
+    no longer than max_gap_days and holds no more than max_demand_days.
+    Negative daily demand counts as zero; missing demand admits nothing.
+    """
+    source, target = pd.DatetimeIndex(source), pd.DatetimeIndex(target)
+    if max_gap_days < acquisition_max_gap_days or not max_demand_days > 0:
+        raise ValueError("Invalid low-demand gap limits")
+    series = pd.Series(np.asarray(demand, dtype=float), index=pd.DatetimeIndex(demand.indexes["time"] if hasattr(demand, "indexes") else demand.index))
+    if not series.index.is_unique or not target.isin(series.index).all():
+        raise ValueError("Reference demand must cover the reconstruction calendar")
+    series = series.reindex(target).clip(lower=0)
+    mean = float(series.mean()) if series.notna().all() else np.nan
+    gaps = []
+    for left, right in zip(source[:-1], source[1:]):
+        days = int((right-left).days)
+        if days <= acquisition_max_gap_days:
+            continue
+        inside = series[(series.index > left) & (series.index < right)]
+        # A gap is judged by the demand it holds, so a long winter gap can
+        # weigh less than a permitted mid-season gap of ordinary length.
+        demand_days = float(inside.sum()/mean) if np.isfinite(mean) and mean > 0 and inside.notna().all() else None
+        admitted = bool(demand_days is not None and days <= max_gap_days and demand_days <= max_demand_days)
+        gaps.append(dict(start=str(left.date()), end=str(right.date()), gap_days=days,
+                         demand_days=None if demand_days is None else round(demand_days, 2), admitted=admitted))
+    return gaps
+
+
 def reconstruct(scenes, dates, *, development_end, acquisition_max_gap_days,
                 original_max_gap_days=32, window_days=32, minimum_samples=5,
-                boundary_carry=False, workers=1):
+                boundary_carry=False, workers=1, low_demand_gap=None, demand=None):
     """Retrospective reconstruction in independent development/test partitions.
 
     Input etf/ndvi is already QA/padding screened. original_support excludes
     spatial estimates. Boundary carry is explicit and never crosses a partition.
+    low_demand_gap (max_gap_days, max_demand_days) admits catalogue gaps above
+    acquisition_max_gap_days that hold little reference demand; it needs the
+    daily reference demand series and is judged inside each partition.
     """
     from pysweb.ssebop.api import gapfill_etf_savgol, interpolate_etf_daily
     dates = pd.DatetimeIndex(dates)
@@ -49,8 +84,13 @@ def reconstruct(scenes, dates, *, development_end, acquisition_max_gap_days,
         raise ValueError("Reconstruction requires a complete daily output calendar")
     if acquisition_max_gap_days < original_max_gap_days or original_max_gap_days < 1:
         raise ValueError("Invalid gap limits")
+    if low_demand_gap is not None:
+        if set(low_demand_gap) != {"max_gap_days", "max_demand_days"}:
+            raise ValueError("low_demand_gap requires max_gap_days and max_demand_days")
+        if demand is None:
+            raise ValueError("low_demand_gap requires the daily reference demand series")
     boundary = pd.Timestamp(development_end)
-    pieces = []
+    pieces, gap_record = [], []
     for target in (dates[dates <= boundary], dates[dates > boundary]):
         if not len(target):
             continue
@@ -60,9 +100,24 @@ def reconstruct(scenes, dates, *, development_end, acquisition_max_gap_days,
         source = pd.DatetimeIndex(selected.time.values)
         time = xr.DataArray(target, dims="time", coords={"time": target})
         result = {}
+        interpolation_limit, refused, admitted = acquisition_max_gap_days, None, np.zeros(len(target), dtype="uint8")
+        if low_demand_gap is not None:
+            gaps = low_demand_gaps(source, target, demand, acquisition_max_gap_days=acquisition_max_gap_days, **low_demand_gap)
+            gap_record += gaps
+            interpolation_limit = int(low_demand_gap["max_gap_days"])
+            refused = np.zeros(len(target), dtype=bool)
+            for gap in gaps:
+                inside = (target > pd.Timestamp(gap["start"])) & (target < pd.Timestamp(gap["end"]))
+                if gap["admitted"]:
+                    admitted[inside] = 1
+                else:
+                    refused[inside] = True
         for name, bounds in (("etf", (0, 1)), ("ndvi", (-1, 1))):
             filled = gapfill_etf_savgol(selected[name], window_days, minimum_samples, workers=workers).clip(*bounds)
-            daily = interpolate_etf_daily(filled, time, acquisition_max_gap_days)
+            daily = interpolate_etf_daily(filled, time, interpolation_limit)
+            if refused is not None:
+                # Gaps between the two limits stay missing unless admitted.
+                daily = daily.where(xr.DataArray(~refused, dims="time", coords={"time": target}))
             if boundary_carry:
                 daily = daily.where(time >= source[0], filled.isel(time=0, drop=True))
                 daily = daily.where(time <= source[-1], filled.isel(time=-1, drop=True))
@@ -79,12 +134,18 @@ def reconstruct(scenes, dates, *, development_end, acquisition_max_gap_days,
             if (right-left).days > original_max_gap_days:
                 extended[(target > left) & (target < right)] = 1
         result["acquisition_gap_extended"] = xr.broadcast(xr.DataArray(extended, dims="time", coords={"time": target}), result["etf"])[0]
+        if low_demand_gap is not None:
+            result["low_demand_gap_extended"] = xr.broadcast(xr.DataArray(admitted, dims="time", coords={"time": target}), result["etf"])[0]
         result["reconstructed"] = (np.isfinite(result["etf"]) & np.isfinite(result["ndvi"]) & (result["original_supported"] == 0)).astype("uint8")
         pieces.append(xr.Dataset(result))
     output = xr.concat(pieces, "time")
     output.attrs.update(scientific_status="retrospective reconstruction sensitivity",
         development_end=str(development_end), acquisition_max_gap_days=int(acquisition_max_gap_days),
         original_max_gap_days=int(original_max_gap_days), boundary_carry=int(boundary_carry))
+    if low_demand_gap is not None:
+        import json
+        output.attrs.update(low_demand_gap_json=json.dumps(dict(rule={key: float(value) for key, value in low_demand_gap.items()},
+            gaps=gap_record), sort_keys=True))
     return output
 
 

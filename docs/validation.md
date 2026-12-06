@@ -1,5 +1,16 @@
 # Validation
 
+## Low-demand rule for long scene gaps, 7 December 2026
+
+Status: implemented on branch `feat/low-demand-gap-rule-20261207`; not yet run in the site workflow.
+
+USGS does not process Landsat 8 and 9 scenes to surface reflectance when the solar zenith angle exceeds 76° (Landsat Collection 2 surface reflectance documentation), which explains the winter gaps in the scene catalogues at higher latitudes. The frozen catalogues of 141 sites hold 368 gaps above 64 days in 2014–2020 (80 to 144 days); 325 are centred within 1.5 months of the winter solstice.
+
+The rule was applied to these catalogues with `pysweb.forcing.low_demand_gaps` and the stored ERA5-Land tall-crop reference evapotranspiration of each site (window mean, 2014–2020), with `max_gap_days = 160` and `max_demand_days = 64`. The 325 winter gaps hold 8 to 65 demand days (median 26); the 43 gaps in other seasons hold 20 to 160 (median 46). The rule admits 324 winter gaps and 26 others, and every gap is admitted at 126 of the 141 sites (24 FLUXNET, 102 ISMN). With 48 demand days the count is 100 sites, and with 32 it is 51. A catalogue lists scenes before retrieval, and scenes rejected during retrieval can lengthen a gap, so these counts are upper bounds until the workflow has run. Tables: `/scratch/dt1/yy4778/sweb_analysis/20261207_low_demand_gap_rule/results/gap_rule_catalogue_20261207.csv` and `gap_rule_sites_20261207.csv`.
+
+Unit tests cover the decision per gap (calendar limit, demand limit, missing demand, invalid limits, demand calendar), interpolation inside admitted gaps only, linearity between the bounding scenes, the flag `low_demand_gap_extended`, identity with the previous reconstruction outside long gaps and without the table, the partition boundary, and the record written by `run_scene_workflow`. Locally 583 tests passed with the interpreted backend (26 cases that need the compiler were skipped). Pending on 7 December 2026: the compiled suite on Gadi (job `186161468`), a dry check on the stored retrievals of 81 sites (job `186161394`), and pilot sites through the complete workflow. Both jobs were queued while project `yx97` was over its scratch file-count quota.
+
+
 ## Soil-support rule for physical references, 6 December 2026
 
 The reference derivation was run as a dry check, with the true forcing-support mask and corrected soil predictors, at 38 sites that had stopped with "Missing native hydraulic porosity within frozen footprint" (15 October and 4 December runs; four further sites lack a readable GSSM file). With `exclude_cells_without_hydraulics` and the unchanged 50% minimum area, 34 sites pass: 1 to 12 candidate cells are excluded for missing hydraulics, 61% to 98% of the candidate area is retained, and soil fields are valid at every station pixel. Four sites stop: CH-Aws (no cell with complete hydraulics), IT-MtM and IT-MtP (13% retained) and RISMA 3298 (8% retained); the maximum organic matter within these chips is 24% to 52%. Table: `/g/data/ym05/sweb_analysis/20261206_soil_support_sites/results/soil_rule_screen.csv`.

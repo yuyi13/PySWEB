@@ -1,5 +1,9 @@
 # Migration to the maintained package
 
+## Low-demand rule for long scene gaps (7 December 2026)
+
+`[forcing.reconstruction]` accepts the optional table `low_demand_gap` with `max_gap_days` and `max_demand_days`. Existing configurations are unaffected: without the table the reconstruction and its outputs are unchanged. A configuration that adds the table has a new science identity and recomputes its stages; its daily retrieval carries the flag `low_demand_gap_extended` and the file `low-demand-gaps.json`. The rule needs the daily reference demand and is available in the site workflow (`run_scene_workflow`); the older `reconstruction_protocol` path of `pysweb.ssebop.api` stops with a clear message when the table is present.
+
 ## Soil-support rule for physical references (6 December 2026)
 
 `reference_coverage_policy` accepts the optional boolean `exclude_cells_without_hydraulics`. Existing plans and artifacts are unaffected: a policy without the key derives the same `available-native-cells-v1` artifact as before, and strict plans without a policy are unchanged. A plan that adds the key has a new science identity, derives a new `available-native-cells-v2` reference and recomputes its stages. See the [workflow notes](../workflows/README.md).

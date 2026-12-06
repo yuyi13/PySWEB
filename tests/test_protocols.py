@@ -10,11 +10,12 @@ Usage: python -m pytest tests/test_protocols.py
 Dependencies: numpy, pandas, pytest, xarray, pysweb
 """
 import importlib.util
+import json
 import numpy as np
 import pandas as pd
 import pytest
 import xarray as xr
-from pysweb.forcing import daily_support, reconstruct, paired_support, complete_support, precipitation_qc
+from pysweb.forcing import daily_support, reconstruct, paired_support, complete_support, precipitation_qc, low_demand_gaps
 from pysweb.swb.spinup import cycle_indices, verify_convergence, prepend_cycles
 from pysweb.ssebop.preprocessing import donors_for, select_scenes, fill_bands
 from pysweb.evaluation import depth_weights, metrics, evaluate_series, cell_day_objective, aggregate_probe_storage
@@ -90,6 +91,78 @@ def test_reconstruction_never_crosses_holdout_and_retains_flags():
     assert result.boundary_extrapolated.sel(time="2020-12-31").item() == 1
     assert result.original_supported.sel(time="2020-12-31").item() == 0
     assert result.reconstructed.sel(time="2020-12-31").item() == 1
+
+
+def _gap_scenes():
+    # Scenes 16 days apart with one 96-day winter gap and one 80-day summer gap.
+    dates = pd.to_datetime(["2015-10-01", "2015-10-17", "2015-11-02", "2016-02-06", "2016-02-22",
+                            "2016-03-09", "2016-04-10", "2016-06-13", "2016-09-01", "2016-09-17"])
+    values = np.linspace(.2, .8, len(dates))
+    data = xr.DataArray(values[:, None, None], dims=("time", "y", "x"), coords={"time": dates, "y": [0], "x": [0]})
+    calendar = pd.date_range("2015-01-01", "2016-12-31")
+    # Reference demand with a winter minimum near 0.3 and a summer maximum near 6.3 mm per day.
+    demand = pd.Series(3.3-3*np.cos(2*np.pi*(calendar.dayofyear-15)/365.25), index=calendar)
+    return xr.Dataset(dict(etf=data, ndvi=data, original_support=xr.ones_like(data))), calendar, demand
+
+
+def test_low_demand_gaps_weigh_each_gap_by_reference_demand():
+    scenes, calendar, demand = _gap_scenes()
+    gaps = low_demand_gaps(scenes.time.values, calendar, demand, acquisition_max_gap_days=64,
+                           max_gap_days=160, max_demand_days=64)
+    assert [(gap["start"], gap["gap_days"], gap["admitted"]) for gap in gaps] == [
+        ("2015-11-02", 96, True), ("2016-06-13", 80, False)]
+    assert gaps[0]["demand_days"] < 30 and gaps[1]["demand_days"] > 100
+    # The calendar limit holds whatever the demand.
+    short = low_demand_gaps(scenes.time.values, calendar, demand, acquisition_max_gap_days=64,
+                            max_gap_days=90, max_demand_days=64)
+    assert not short[0]["admitted"]
+    # Missing demand inside a gap admits nothing.
+    broken = demand.copy()
+    broken["2015-12-25"] = np.nan
+    assert not any(gap["admitted"] for gap in low_demand_gaps(scenes.time.values, calendar, broken,
+        acquisition_max_gap_days=64, max_gap_days=160, max_demand_days=64))
+    with pytest.raises(ValueError, match="Invalid low-demand gap limits"):
+        low_demand_gaps(scenes.time.values, calendar, demand, acquisition_max_gap_days=64, max_gap_days=48, max_demand_days=64)
+    with pytest.raises(ValueError, match="cover the reconstruction calendar"):
+        low_demand_gaps(scenes.time.values, calendar, demand.iloc[:400], acquisition_max_gap_days=64, max_gap_days=160, max_demand_days=64)
+
+
+def test_reconstruction_admits_only_low_demand_gaps():
+    scenes, calendar, demand = _gap_scenes()
+    options = dict(development_end="2016-12-31", acquisition_max_gap_days=64, boundary_carry=True)
+    plain = reconstruct(scenes, calendar, **options)
+    ruled = reconstruct(scenes, calendar, **options, demand=demand,
+                        low_demand_gap=dict(max_gap_days=160, max_demand_days=64))
+    winter, summer = slice("2015-11-03", "2016-02-05"), slice("2016-06-14", "2016-08-31")
+    assert plain.etf.sel(time=winter).isnull().all() and plain.etf.sel(time=summer).isnull().all()
+    assert ruled.etf.sel(time=winter).notnull().all() and ruled.etf.sel(time=summer).isnull().all()
+    assert ruled.ndvi.sel(time=winter).notnull().all() and ruled.ndvi.sel(time=summer).isnull().all()
+    # Linear in time between the two bounding scenes.
+    middle = ruled.etf.sel(time="2015-12-20").item()
+    left, right = scenes.etf.sel(time="2015-11-02").item(), scenes.etf.sel(time="2016-02-06").item()
+    assert middle == pytest.approx(left+(right-left)*48/96)
+    assert int(ruled.low_demand_gap_extended.sel(time=winter).min()) == 1
+    assert int(ruled.low_demand_gap_extended.sum()) == 95
+    assert int(ruled.acquisition_gap_extended.sel(time=winter).min()) == 1
+    # Days outside the two long gaps are identical with and without the rule.
+    outside = (ruled.low_demand_gap_extended == 0).values[:, 0, 0]
+    np.testing.assert_array_equal(plain.etf.values[outside], ruled.etf.values[outside])
+    assert "low_demand_gap_extended" not in plain and "low_demand_gap_json" not in plain.attrs
+    record = json.loads(ruled.attrs["low_demand_gap_json"])
+    assert [gap["admitted"] for gap in record["gaps"]] == [True, False]
+    with pytest.raises(ValueError, match="requires the daily reference demand"):
+        reconstruct(scenes, calendar, **options, low_demand_gap=dict(max_gap_days=160, max_demand_days=64))
+    with pytest.raises(ValueError, match="requires max_gap_days and max_demand_days"):
+        reconstruct(scenes, calendar, **options, demand=demand, low_demand_gap=dict(max_gap_days=160))
+
+
+def test_low_demand_gap_is_judged_inside_each_partition():
+    scenes, calendar, demand = _gap_scenes()
+    # A boundary inside the winter gap leaves no gap to admit: each side is carried, as before.
+    ruled = reconstruct(scenes, calendar, development_end="2015-12-31", acquisition_max_gap_days=64, boundary_carry=True,
+                        demand=demand, low_demand_gap=dict(max_gap_days=160, max_demand_days=64))
+    assert int(ruled.low_demand_gap_extended.sel(time=slice("2015-11-03", "2016-02-05")).max()) == 0
+    assert ruled.boundary_extrapolated.sel(time="2015-12-31").item() == 1
 
 
 def test_support_excludes_missing_development_but_ignores_test():
@@ -390,6 +463,14 @@ def test_screened_scene_workflow_offline(tmp_path):
     (source_grid*30).rio.to_raster(landcover)
     _retrieve_scene(scenes[0])
     assert json.loads(receipt.read_text())['fingerprint'] != fingerprint
+    ruled=run_scene_workflow(date_range='2014-06-01 to 2014-06-05',scene_files=scenes,gapfill_products={},
+        dem=str(dem),output_dir=tmp_path/'ruled',extent=extent,protocol=protocol,
+        reconstruction=dict(acquisition_max_gap_days=64,boundary_carry=True,
+            low_demand_gap=dict(max_gap_days=160,max_demand_days=64)),workers=1)
+    assert json.loads((tmp_path/'ruled'/'low-demand-gaps.json').read_text())['gaps'] == []
+    with xr.open_dataset(ruled,decode_coords='all') as ds, xr.open_dataset(output,decode_coords='all') as plain:
+        assert int(ds.low_demand_gap_extended.max()) == 0
+        np.testing.assert_array_equal(ds.ET.values, plain.ET.values)
     with pytest.raises(ValueError,match='before first supported scene'):
         run_scene_workflow(date_range='2014-05-31 to 2014-06-05',scene_files=scenes,gapfill_products={},
             dem=str(dem),output_dir=tmp_path/'early',extent=extent,

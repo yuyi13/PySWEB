@@ -1,9 +1,9 @@
 """
 Script: scene_protocol.py
 Objective: Retrieve padded native scenes using bounded development climatology and acceptance gates.
-Author: Yi Yu (with assistance from Codex)
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-17
-Last updated: 2026-10-23
+Last updated: 2026-12-07
 Inputs: Native meteorology, DEM, Landsat fields and configured padding/climatology rules.
 Outputs: Calendar-day dT, local-anchor fractions and independently screened retrievals.
 Usage: from pysweb.ssebop.scene_protocol import calendar_day_dt, screened_fraction
@@ -258,10 +258,16 @@ def run_scene_workflow(*, date_range, scene_files, gapfill_products, dem,
         raise ValueError(f'Run starts before first supported scene {first_supported}; freeze that start before reconstruction')
     scenes = xr.Dataset(dict(etf=etf, ndvi=ndvi, original_support=xr.concat(original,'time').sortby('time')))
     dates = pd.date_range(start,end)
-    daily = reconstruct(scenes, dates, development_end=boundary, workers=workers, **reconstruction)
     # Align only the final/full-GSSM-footprint preparation window, never decades
     # of daily meteorology over the large FANO padding domain.
     demand = align_to_grid(meteorology['et_tall_crop'].sel(time=dates),template).astype('float32')
+    gap_demand = {}
+    if reconstruction.get('low_demand_gap') is not None:
+        # The gap rule weighs each catalogue gap by the window-mean reference demand.
+        gap_demand = dict(demand=demand.mean([dim for dim in demand.dims if dim != 'time'], skipna=True).to_series())
+    daily = reconstruct(scenes, dates, development_end=boundary, workers=workers, **reconstruction, **gap_demand)
+    if 'low_demand_gap_json' in daily.attrs:
+        atomic_json(output_dir/'low-demand-gaps.json', json.loads(daily.attrs['low_demand_gap_json']))
     et = et_from_fraction(daily.etf,demand,fraction_type='alfalfa',reference_type='alfalfa')
     ft = (1.26*daily.ndvi-.18).clip(0,1)
     result = daily.rename(etf='etf_interp',ndvi='ndvi_interp')
