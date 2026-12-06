@@ -155,7 +155,38 @@ def _check_predictor_range(key: str, da: xr.DataArray) -> None:
 
 def _select_openlandmap_bands(image_id: str) -> ee.Image:
     image = ee.Image(image_id).select([band_name for band_name, _ in OPENLANDMAP_LAYER_SPECS])
-    return image.toFloat().unmask(OPENLANDMAP_NODATA_SENTINEL)
+    # sameFootprint=False also marks pixels outside the asset footprint, so no
+    # masked pixel can reach the GeoTIFF without the sentinel.
+    return image.toFloat().unmask(OPENLANDMAP_NODATA_SENTINEL, False)
+
+
+def is_current_predictor_cache(path: str | Path, key: str | None = None) -> bool:
+    """True for a native predictor cache written with the current no-data encoding.
+
+    Caches written before the explicit sentinel (uint8, nodata 0, masked cells
+    stored as 255) lack the encoding attribute and must never be read as soil.
+    """
+    try:
+        with xr.open_dataset(path, decode_coords="all") as dataset:
+            names = [key] if key else [name for name in OPENLANDMAP_DATASETS if name in dataset]
+            if len(names) != 1 or names[0] not in dataset:
+                return False
+            attrs = dataset[names[0]].attrs
+            return (attrs.get("openlandmap_encoding") == OPENLANDMAP_ENCODING
+                    and attrs.get("source_asset") == OPENLANDMAP_DATASETS[names[0]])
+    except (OSError, ValueError):
+        return False
+
+
+def current_predictor_caches(directory: str | Path, key: str) -> list:
+    """Return (native cell count, path) for each current-encoding cache of one predictor."""
+    caches = []
+    for path in sorted(Path(directory).glob(key + "_*.nc")):
+        if not is_current_predictor_cache(path, key):
+            continue
+        with xr.open_dataset(path, decode_coords="all") as dataset:
+            caches.append((dataset[key].sizes["y"] * dataset[key].sizes["x"], path))
+    return caches
 
 
 def _load_openlandmap_predictors(

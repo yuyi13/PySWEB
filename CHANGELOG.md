@@ -2,10 +2,12 @@
 
 ## OpenLandMap no-data encoding — 2026-12-06
 
-- Download OpenLandMap clay, sand and organic carbon as float32, with the Earth Engine mask replaced by an explicit sentinel before download, and ignore the GeoTIFF nodata tag. Raw uint8 downloads carried nodata 0 and filled masked pixels with 255, so true zeros (common for organic carbon at 60 and 100 cm) became missing and masked cells (water and similar) became clay, sand or organic carbon of 255. These produced missing porosity inside reference footprints and porosity above 1.
+- Download OpenLandMap clay, sand and organic carbon as float32, with the Earth Engine mask replaced by an explicit sentinel before download, and ignore the GeoTIFF nodata tag. Raw uint8 downloads carried nodata 0 and filled masked pixels with 255, so true zeros (common for organic carbon at 60 and 100 cm) became missing and masked cells (water and similar) became clay, sand or organic carbon of 255.
+- Consequences on the simulation grid, now removed: organic carbon interpolated beside a stored-as-missing zero took the 5 g kg⁻¹ default, which replaced the real deep-layer values and let sand and clay of 255 pass the organic-matter limit, giving porosity above 1 in layers 4 and 5 beside masked cells.
 - Reject predictor values outside their physical range (clay and sand 0–100%, organic carbon 0–254 encoded units).
-- Include the encoding in the native soil cache key and require it before an exact-subset reuse, so caches written with the earlier convention are not reused.
-- Verify against Earth Engine at SCAN 5021: 500 masked cells per predictor are now missing (previously 255) and 1,165 organic-carbon zeros are retained (previously missing); the grid is unchanged. See [validation](docs/validation.md).
+- Include the encoding in the native soil cache key and require it before an exact-subset reuse. Site acquisition requests the reference-grid and chip footprints under the current encoding, because compute stages are offline. The reference step, the preprocessing manifest and the delivered source container use current-encoding caches only; a larger legacy cache in the same directory is never selected.
+- The correction leaves the cells without layer-1 hydraulics unchanged. Reference-step stops reported as "Missing native hydraulic porosity within frozen footprint" come from organic matter above the 8% applicability limit and from cells without OpenLandMap data.
+- Verified against Earth Engine and stored site inputs; see [validation](docs/validation.md).
 
 ## Site heatmap page — 2026-12-04
 

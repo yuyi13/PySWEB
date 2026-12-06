@@ -2,9 +2,9 @@
 """
 Script: preprocess.py
 Objective: Align forcing, selected soil data and optional reference SSM on the SWB model grid.
-Author: Yi Yu (with assistance from Codex)
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-04-19
-Last updated: 2026-10-17
+Last updated: 2026-12-06
 Inputs: Dates, extent, forcing files, soil-source settings, optional reference SSM and output paths.
 Outputs: Aligned forcing, soil-property and optional reference SSM NetCDFs with provenance manifests.
 Usage: pysweb swb-preprocess --help
@@ -1354,7 +1354,11 @@ def preprocess_inputs(**kwargs):
         pattern = args.et_filename_pattern or "GLDAS_2.2_ET_SM_{year:04d}-{month:02d}-{day:02d}.tif"
         paths.extend(p for p in _generate_daily_paths(Path(args.et_root),pattern,dates) if p.exists())
     if args.native_cache_dir:
-        paths.extend(Path(args.native_cache_dir).glob('*.nc'))
+        caches = Path(args.native_cache_dir).glob('*.nc')
+        if args.soil_source == "openlandmap":
+            from pysweb.soil.openlandmap import is_current_predictor_cache
+            caches = [p for p in caches if is_current_predictor_cache(p)]
+        paths.extend(caches)
     manifest = input_manifest(vars(args), paths)
     manifest["monthly_context"] = [str(month_start.date()),str(month_end.date())]
     manifest["remote_sources"] = {"soil_source":args.soil_source,"reference_asset":args.reference_ssm_asset if not args.skip_reference_ssm and not args.reference_file else None}

@@ -47,6 +47,7 @@ class _FakeImage:
 
     def unmask(self, value=None, sameFootprint=True):
         self.unmask_value = value
+        self.unmask_same_footprint = sameFootprint
         return self
 
 
@@ -382,6 +383,35 @@ def test_selected_bands_are_unmasked_to_the_explicit_sentinel(monkeypatch):
     monkeypatch.setattr(openlandmap, "ee", FakeEEForSelect)
     image = openlandmap._select_openlandmap_bands("OpenLandMap/SOL/SOL_ORGANIC-CARBON_USDA-6A1C_M/v02")
     assert image.unmask_value == openlandmap.OPENLANDMAP_NODATA_SENTINEL
+    assert image.unmask_same_footprint is False
+
+
+def _write_cache(path, key, shape, *, current):
+    openlandmap = import_module("pysweb.soil.openlandmap")
+    attrs = {"source_asset": openlandmap.OPENLANDMAP_DATASETS[key]}
+    if current:
+        attrs["openlandmap_encoding"] = openlandmap.OPENLANDMAP_ENCODING
+    data = xr.DataArray(np.ones((5, *shape), dtype=np.float32), dims=("band", "y", "x"), name=key, attrs=attrs)
+    data.to_dataset().to_netcdf(path)
+    return path
+
+
+def test_only_current_encoding_caches_are_offered_to_offline_stages(tmp_path):
+    """A larger legacy cache beside a current one must never be selected (review of 2026-12-06)."""
+    openlandmap = import_module("pysweb.soil.openlandmap")
+    legacy = _write_cache(tmp_path / "soc_legacycoarse.nc", "soc", (8, 9), current=False)
+    fine = _write_cache(tmp_path / "soc_currentfine.nc", "soc", (3, 4), current=True)
+    coarse = _write_cache(tmp_path / "soc_currentcoarse.nc", "soc", (6, 7), current=True)
+    _write_cache(tmp_path / "clay_current.nc", "clay", (6, 7), current=True)
+    (tmp_path / "soc_broken.nc").write_text("not a NetCDF file")
+
+    assert not openlandmap.is_current_predictor_cache(legacy)
+    assert openlandmap.is_current_predictor_cache(fine, "soc")
+    assert not openlandmap.is_current_predictor_cache(fine, "clay")
+    caches = openlandmap.current_predictor_caches(tmp_path, "soc")
+    assert sorted(caches) == [(12, fine), (42, coarse)]
+    assert max(caches)[1] == coarse
+    assert openlandmap.current_predictor_caches(tmp_path, "sand") == []
 
 
 @pytest.mark.parametrize("key,bad", [("sand", 255.0), ("clay", 255.0), ("soc", -1.0)])

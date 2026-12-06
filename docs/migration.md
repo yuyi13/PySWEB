@@ -2,7 +2,9 @@
 
 ## OpenLandMap no-data encoding (6 December 2026)
 
-Native OpenLandMap predictors are now stored as float32 with NaN only where Earth Engine masks the asset; zeros are values. Retained soil caches written earlier (uint8, `_FillValue` 0, masked cells 255) are ignored because the cache key now includes `openlandmap_encoding = float32-explicit-sentinel-v2`, and they are downloaded again on first use. Soil hydraulic fields, references that depend on porosity coverage, and every product derived from them change at affected sites, so regenerate them in a new output directory. The module change alters the site-workflow source identity; plan the reuse of existing retrievals deliberately.
+Native OpenLandMap predictors are now stored as float32 with NaN only where Earth Engine masks the asset; zeros are values. Retained soil caches written earlier (uint8, `_FillValue` 0, masked cells 255) are ignored: the cache key includes `openlandmap_encoding = float32-explicit-sentinel-v2`, and every reader requires that attribute. Rerun the acquisition stage of an existing site before any compute stage; it downloads the reference-grid and chip footprints again into `inputs/soil_native`, beside the legacy files, which are left in place and excluded from the delivered source container.
+
+Soil hydraulic fields change in layers 4 and 5 where organic carbon is zero or adjoins a zero, and beside masked cells; layer-1 fields and physical references are unchanged where they were valid. Regenerate products in a new output directory. The module change alters the site-workflow source identity, so every stage of an existing site is recomputed.
 
 ## Implicit daily step (4 December 2026)
 
