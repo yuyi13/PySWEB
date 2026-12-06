@@ -1,5 +1,17 @@
 # Validation
 
+## OpenLandMap no-data encoding, 6 December 2026
+
+Stored native predictors at 381 sites were scanned on 5 December 2026: 360 sites had organic-carbon zeros stored as missing and 137 had masked cells stored as 255 in clay, sand and organic carbon.
+
+The corrected loader was run against Earth Engine on the SCAN 5021 soil footprint (5 layers, 37 × 50 native cells). The grid matched the stored cache exactly. For each predictor, the 500 masked cells are missing (stored as 255 before); 1,165 organic-carbon cells hold a true 0 (stored as missing before); maxima are clay 30, sand 90 and organic carbon 21 encoded units.
+
+Chip soil fields were recomputed from the stored and the corrected predictors at three completed sites (HOAL 4577, HOAL 4574, SCAN 5094; 170 × 170 pixels, five layers). The stored predictors reproduce the delivered porosity exactly in every layer. With the corrected predictors, the pixels with porosity above 1 (27 and 108 in layers 4 and 5 at HOAL 4577; 19 and 100 at HOAL 4574) are missing, as are all pixels within one native cell of a masked cell; layers 1 and 2 are otherwise identical; deep-layer porosity changes by a median of up to −0.019 and at most 0.095 m³ m⁻³ at SCAN 5094, where true organic carbon replaces the default.
+
+Regenerated predictors at 38 sites that had stopped at the reference step give the same cells without hydraulics at 37 sites. Those cells have organic matter above the 8% limit (36 sites) or no OpenLandMap data (21 sites), so the correction alone does not change those stops.
+
+With regenerated caches at SCAN 5021, the offline cache resolution used by preprocessing returned both the reference-grid and the chip footprint without network access, and offered no legacy cache from the working directory. Unit tests cover a GeoTIFF tagged with nodata 0, the sentinel request, the range check, rejection of earlier caches, cache selection beside a larger legacy file, the two acquisition footprints and the source container. The full suite passed on Gadi with the compiled backend (629 tests, PBS job `186115241`) and locally with the interpreted backend (580 passed; 26 cases that need the compiler were skipped). Scripts and tables are in `/g/data/ym05/sweb_analysis/20261206_openlandmap_nodata`.
+
 ## Implicit daily step, 4 December 2026
 
 `swb-implicit-depth-extraction-2p-v4` advances each day with one backward-Euler step. On Gadi, PBS job `185905067` passed the full suite of 619 tests with the compiled backend. The interpreted backend passed the suite locally (570 passed; 26 cases that need the compiler were skipped).

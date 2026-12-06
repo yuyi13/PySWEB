@@ -2,9 +2,9 @@
 """
 Script: openlandmap.py
 Objective: Implement the OpenLandMap soil backend behind the package-level soil dispatcher.
-Author: Yi Yu (with assistance from Codex)
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-04-19
-Last updated: 2026-10-17
+Last updated: 2026-12-06
 Inputs: Soil backend arguments, target grid metadata, and a reprojection callback.
 Outputs: SoilOutputs dataclass instances with OpenLandMap-derived hydraulic property arrays.
 Usage: import pysweb.soil.openlandmap
@@ -44,6 +44,13 @@ OPENLANDMAP_DATASETS = {
 }
 OPENLANDMAP_SOC_SCALE = 5.0
 OPENLANDMAP_MISSING_SOC_G_PER_KG = 5.0
+# Earth Engine writes integer GeoTIFFs with nodata 0 and fills masked pixels
+# with 255, so a raw uint8 download loses true zeros and keeps masked cells as
+# values. Predictors are therefore cast to float and unmasked to an explicit
+# sentinel before download; the sentinel alone marks a missing value.
+OPENLANDMAP_NODATA_SENTINEL = -9999.0
+OPENLANDMAP_ENCODING = "float32-explicit-sentinel-v2"
+OPENLANDMAP_VALID_RANGES = {"clay": (0.0, 100.0), "sand": (0.0, 100.0), "soc": (0.0, 254.0)}
 
 
 def _build_layer_bottoms_mm() -> np.ndarray:
@@ -73,12 +80,12 @@ def _region_json_from_extent(extent: Tuple[float, float, float, float]) -> Dict[
     }
 
 
-def _open_downloaded_raster(raw_bytes: bytes, name: str) -> xr.DataArray:
+def _open_downloaded_raster(raw_bytes: bytes, name: str, masked: bool = True) -> xr.DataArray:
     with tempfile.TemporaryDirectory(prefix=f"{name}_") as temp_dir:
         temp_path = Path(temp_dir) / f"{name}.tif"
         temp_path.write_bytes(raw_bytes)
         try:
-            return rioxarray.open_rasterio(temp_path, masked=True).load()
+            return rioxarray.open_rasterio(temp_path, masked=masked).load()
         except Exception:
             if not zipfile.is_zipfile(temp_path):
                 raise
@@ -88,7 +95,7 @@ def _open_downloaded_raster(raw_bytes: bytes, name: str) -> xr.DataArray:
                     raise RuntimeError(f"Earth Engine download for '{name}' did not contain a GeoTIFF.")
                 extracted_path = Path(temp_dir) / Path(tif_members[0]).name
                 extracted_path.write_bytes(archive.read(tif_members[0]))
-            return rioxarray.open_rasterio(extracted_path, masked=True).load()
+            return rioxarray.open_rasterio(extracted_path, masked=masked).load()
 
 
 def _download_ee_multiband_image(
@@ -109,7 +116,9 @@ def _download_ee_multiband_image(
     )
     with requests.get(url, timeout=300) as response:
         response.raise_for_status()
-        da = _open_downloaded_raster(response.content, name)
+        # Ignore the GeoTIFF nodata tag; the explicit sentinel marks missing cells.
+        da = _open_downloaded_raster(response.content, name, masked=False)
+    da = _apply_nodata_sentinel(da)
     if "band" in da.dims:
         da = da.assign_coords(band=np.array(band_names, dtype=object))
     from types import SimpleNamespace
@@ -121,8 +130,63 @@ def _download_ee_multiband_image(
     return da
 
 
+def _apply_nodata_sentinel(da: xr.DataArray) -> xr.DataArray:
+    """Return float32 values with only the explicit sentinel set to missing."""
+    values = np.asarray(da.values, dtype=np.float32)
+    values = np.where(values == np.float32(OPENLANDMAP_NODATA_SENTINEL), np.nan, values)
+    out = da.copy(data=values)
+    for key in ("_FillValue", "missing_value"):
+        out.attrs.pop(key, None)
+        out.encoding.pop(key, None)
+    out.rio.write_nodata(np.nan, encoded=False, inplace=True)
+    return out
+
+
+def _check_predictor_range(key: str, da: xr.DataArray) -> None:
+    low, high = OPENLANDMAP_VALID_RANGES[key]
+    values = np.asarray(da.values, dtype=float)
+    finite = values[np.isfinite(values)]
+    if finite.size and (finite.min() < low or finite.max() > high):
+        raise ValueError(
+            f"OpenLandMap {key} values outside [{low}, {high}] "
+            f"(found {finite.min()} to {finite.max()}); check the no-data encoding."
+        )
+
+
 def _select_openlandmap_bands(image_id: str) -> ee.Image:
-    return ee.Image(image_id).select([band_name for band_name, _ in OPENLANDMAP_LAYER_SPECS])
+    image = ee.Image(image_id).select([band_name for band_name, _ in OPENLANDMAP_LAYER_SPECS])
+    # sameFootprint=False also marks pixels outside the asset footprint, so no
+    # masked pixel can reach the GeoTIFF without the sentinel.
+    return image.toFloat().unmask(OPENLANDMAP_NODATA_SENTINEL, False)
+
+
+def is_current_predictor_cache(path: str | Path, key: str | None = None) -> bool:
+    """True for a native predictor cache written with the current no-data encoding.
+
+    Caches written before the explicit sentinel (uint8, nodata 0, masked cells
+    stored as 255) lack the encoding attribute and must never be read as soil.
+    """
+    try:
+        with xr.open_dataset(path, decode_coords="all") as dataset:
+            names = [key] if key else [name for name in OPENLANDMAP_DATASETS if name in dataset]
+            if len(names) != 1 or names[0] not in dataset:
+                return False
+            attrs = dataset[names[0]].attrs
+            return (attrs.get("openlandmap_encoding") == OPENLANDMAP_ENCODING
+                    and attrs.get("source_asset") == OPENLANDMAP_DATASETS[names[0]])
+    except (OSError, ValueError):
+        return False
+
+
+def current_predictor_caches(directory: str | Path, key: str) -> list:
+    """Return (native cell count, path) for each current-encoding cache of one predictor."""
+    caches = []
+    for path in sorted(Path(directory).glob(key + "_*.nc")):
+        if not is_current_predictor_cache(path, key):
+            continue
+        with xr.open_dataset(path, decode_coords="all") as dataset:
+            caches.append((dataset[key].sizes["y"] * dataset[key].sizes["x"], path))
+    return caches
 
 
 def _load_openlandmap_predictors(
@@ -133,7 +197,10 @@ def _load_openlandmap_predictors(
     import json
     import hashlib
     from pysweb.io.provenance import atomic_netcdf, input_manifest, save_output_manifest, sha256
-    cache_key = hashlib.sha256(json.dumps({'extent': extent, 'assets': OPENLANDMAP_DATASETS}, sort_keys=True).encode()).hexdigest()[:16]
+    # The encoding is part of the key: caches written with the uint8 nodata
+    # convention (before v2) are never reused.
+    cache_key = hashlib.sha256(json.dumps({'extent': extent, 'assets': OPENLANDMAP_DATASETS,
+        'encoding': OPENLANDMAP_ENCODING}, sort_keys=True).encode()).hexdigest()[:16]
     cache = Path(cache_dir) if cache_dir else None
     predictors = {}
     if cache:
@@ -155,7 +222,8 @@ def _load_openlandmap_predictors(
                     if key not in dataset:
                         continue
                     field = dataset[key]
-                    if field.attrs.get('source_asset') != image_id or 'native_projection' not in field.attrs:
+                    if (field.attrs.get('source_asset') != image_id or 'native_projection' not in field.attrs
+                            or field.attrs.get('openlandmap_encoding') != OPENLANDMAP_ENCODING):
                         continue
                     projection = json.loads(field.attrs['native_projection'])
                     try:
@@ -185,7 +253,11 @@ def _load_openlandmap_predictors(
             f"openlandmap_{key}",
             OPENLANDMAP_EXPORT_SCALE_M,
         )
+        _check_predictor_range(key, predictors[key])
         predictors[key].attrs['source_asset'] = image_id
+        predictors[key].attrs['openlandmap_encoding'] = OPENLANDMAP_ENCODING
+        predictors[key].attrs['missing_value_rule'] = (
+            f'Earth Engine mask unmasked to {OPENLANDMAP_NODATA_SENTINEL} before download, stored as NaN; zeros are values')
         if cache:
             cache.mkdir(parents=True, exist_ok=True)
             path = cache/f'{key}_{cache_key}.nc'

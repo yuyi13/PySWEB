@@ -1,9 +1,9 @@
 """
 Script: site_workflow.py
 Objective: Compose resumable site stages around the maintained scientific APIs.
-Author: Yi Yu (with assistance from Codex)
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-23
-Last updated: 2026-10-23
+Last updated: 2026-12-06
 Inputs: Portable site JSON plan, scientific TOML, immutable inputs and observations.
 Outputs: Stage receipts, validated products, evaluation, figures and site manifests.
 Usage: python workflows/run_site.py --plan site.json --stages compute
@@ -238,6 +238,25 @@ def import_pilot(plan, stage):
     return copied+[base/f'pilot_reuse_{stage}.json']
 
 
+def soil_footprints(plan):
+    """Geographic bounds of the native soil predictors that offline stages read.
+
+    The reference grid over the run extent comes first, so the smaller
+    simulation chip can reuse its native pixels as an exact subset.
+    """
+    from pysweb.io.grids import open_template, subset_template, centered_template
+    from rasterio.warp import transform_bounds
+    cfg = plan['config_values']
+    coarse = subset_template(open_template(cfg['soil']['reference_file'], 'reference_ssm'), cfg['run']['extent'])
+    fine = centered_template(open_template(cfg['forcing']['retrieval']['template_file']),
+                             cfg['run']['center'], cfg['run']['chip_size_m'])
+    footprints = []
+    for grid in (coarse, fine):
+        left, bottom, right, top = transform_bounds(grid.rio.crs, 'EPSG:4326', *grid.rio.bounds(), densify_pts=21)
+        footprints.append((left-.01, bottom-.01, right+.01, top+.01))
+    return footprints
+
+
 def acquire(plan):
     from pysweb.io.acquisition import acquire_landsat_manifest, worldcover_extent
     from pysweb.io.worldcover_tiles import acquire_worldcover_tiled
@@ -270,10 +289,11 @@ def acquire(plan):
     soil = base/'inputs/soil_native'
     for p in Path(plan['retained_soil']).glob('*.nc'):
         copy_verified(p, soil/p.name)
-    template = centered_template(open_template(r['template_file']), cfg['run']['center'], cfg['run']['chip_size_m'])
-    bounds = transform_bounds(template.rio.crs, 'EPSG:4326', *template.rio.bounds(), densify_pts=21)
-    _load_openlandmap_predictors((bounds[0]-.01,bounds[1]-.01,bounds[2]+.01,bounds[3]+.01),
-                                cfg['run']['gee_project'], cache_dir=soil)
+    # Compute stages are offline and read both footprints from this directory.
+    # Retained caches written with an earlier no-data encoding are not reused,
+    # so both footprints are requested here under the current encoding.
+    for footprint in soil_footprints(plan):
+        _load_openlandmap_predictors(footprint, cfg['run']['gee_project'], cache_dir=soil)
     for path in catalogue['files']:
         with rasterio.open(path) as ds:
             bounds = transform_bounds(ds.crs, r['padding']['crs'], *ds.bounds, densify_pts=21)
@@ -352,7 +372,7 @@ def references(plan):
     import xarray as xr
     import numpy as np
     from pysweb.io.grids import spatial,open_template,centered_template,intersecting_cells
-    from pysweb.soil.openlandmap import process_soil_properties_from_openlandmap
+    from pysweb.soil.openlandmap import process_soil_properties_from_openlandmap, current_predictor_caches
     from pysweb.swb.references import derive_reference
     from pysweb.swb.formulation import load_reference
     cfg,base = plan['config_values'],Path(plan['base'])
@@ -371,10 +391,10 @@ def references(plan):
         gssm = spatial(ds.reference_ssm).sel(x=mask.x,y=mask.y).load()
     predictors,inputs = {},[reference,support]
     for key in ('clay','sand','soc'):
-        candidates = []
-        for path in (base/'inputs/soil_native').glob(key+'_*.nc'):
-            with xr.open_dataset(path,decode_coords='all') as ds:
-                candidates.append((ds[key].sizes['y']*ds[key].sizes['x'],path))
+        # Legacy-encoding caches can remain beside current ones; never read them.
+        candidates = current_predictor_caches(base/'inputs/soil_native', key)
+        if not candidates:
+            raise FileNotFoundError(f'No {key} predictors in the current OpenLandMap encoding; rerun acquisition')
         path = max(candidates)[1]
         with xr.open_dataset(path,decode_coords='all') as ds:
             predictors[key] = ds[key].load()
@@ -521,7 +541,13 @@ def package_inputs(plan):
         copy_verified(old/'sources.tar',destination/'sources.tar')
         copy_verified(old/'sources.manifest.json',destination/'sources.manifest.json')
         return
-    files = [p for directory in (base/'raw',base/'inputs/soil_native') for p in directory.rglob('*') if p.is_file()]
+    from pysweb.soil.openlandmap import is_current_predictor_cache
+    # Superseded soil caches (earlier no-data encoding) stay in the working
+    # directory and are left out of the delivered source container.
+    legacy = {p for p in (base/'inputs/soil_native').glob('*.nc') if not is_current_predictor_cache(p)}
+    legacy |= {p.with_name(p.name+'.manifest.json') for p in legacy}
+    files = [p for directory in (base/'raw',base/'inputs/soil_native') for p in directory.rglob('*')
+             if p.is_file() and p not in legacy]
     records = file_records(files,base)
     receipt_path = destination/'sources.manifest.json'
     if receipt_path.exists():

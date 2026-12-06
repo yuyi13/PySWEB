@@ -1,9 +1,9 @@
 """
 Script: test_site_workflow.py
 Objective: Verify explicit scoring, portable operators, restart integrity and site isolation.
-Author: Yi Yu (with assistance from Codex)
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-23
-Last updated: 2026-10-23
+Last updated: 2026-12-06
 Inputs: Small synthetic fixtures and mocked stage calls; no external data or downloads.
 Outputs: Assertions for the portable site workflow contracts.
 Usage: python -m pytest tests/workflows/test_site_workflow.py
@@ -363,3 +363,49 @@ def test_figure_bounds_check_only_drawn_ticks(tmp_path):
         fig,ax=plt.subplots(figsize=(4,3));fig.text(2,1,'outside')
         with pytest.raises(ValueError,match='outside canvas'):save_figure(fig,tmp_path,'invalid',[])
         plt.close(fig)
+
+
+def test_soil_footprints_cover_reference_grid_then_chip(monkeypatch):
+    """Offline stages need both footprints; acquisition must request the reference grid first."""
+    import numpy as np
+    import xarray as xr
+    import rioxarray  # noqa: F401
+    import pysweb.site_workflow as workflow
+    import pysweb.io.grids as grids
+    def grid(x, y, crs):
+        return xr.DataArray(np.zeros((len(y), len(x))), dims=('y', 'x'), coords=dict(y=y, x=x)).rio.write_crs(crs)
+    coarse = grid([148.005, 148.015, 148.025], [-35.005, -35.015], 'EPSG:4326')
+    fine = grid([148.011, 148.013], [-35.009, -35.011], 'EPSG:4326')
+    seen = []
+    monkeypatch.setattr(grids, 'open_template', lambda path, variable=None: seen.append((path, variable)) or path)
+    monkeypatch.setattr(grids, 'subset_template', lambda template, extent: coarse)
+    monkeypatch.setattr(grids, 'centered_template', lambda template, center, size: fine)
+    plan = dict(config_values=dict(soil=dict(reference_file='gssm.nc'),
+        run=dict(extent=[148, -35.02, 148.03, -35], center=[148.012, -35.01], chip_size_m=5100.),
+        forcing=dict(retrieval=dict(template_file='scene.tif'))))
+    first, second = workflow.soil_footprints(plan)
+    assert seen == [('gssm.nc', 'reference_ssm'), ('scene.tif', None)]
+    np.testing.assert_allclose(first, (147.99, -35.03, 148.04, -34.99))
+    np.testing.assert_allclose(second, (148.0, -35.022, 148.024, -34.998))
+    assert first[0] <= second[0] and first[1] <= second[1] and first[2] >= second[2] and first[3] >= second[3]
+
+
+def test_source_container_leaves_out_superseded_soil_caches(tmp_path):
+    import numpy as np
+    import xarray as xr
+    import pysweb.site_workflow as workflow
+    from pysweb.soil import openlandmap
+    base, destination = tmp_path/'work', tmp_path/'dataset'
+    soil = base/'inputs/soil_native'
+    soil.mkdir(parents=True); (base/'raw').mkdir(); destination.mkdir()
+    (base/'raw/scene.txt').write_text('scene')
+    for name, current in (('soc_old.nc', False), ('soc_new.nc', True)):
+        attrs = dict(source_asset=openlandmap.OPENLANDMAP_DATASETS['soc'])
+        if current:
+            attrs['openlandmap_encoding'] = openlandmap.OPENLANDMAP_ENCODING
+        xr.DataArray(np.ones((5, 2, 2), dtype='float32'), dims=('band', 'y', 'x'), name='soc',
+                     attrs=attrs).to_dataset().to_netcdf(soil/name)
+        (soil/(name+'.manifest.json')).write_text('{}')
+    workflow.package_inputs(dict(base=str(base), destination=str(destination)))
+    files = set(json.loads((destination/'inputs/sources.manifest.json').read_text())['files'])
+    assert files == {'raw/scene.txt', 'inputs/soil_native/soc_new.nc', 'inputs/soil_native/soc_new.nc.manifest.json'}
