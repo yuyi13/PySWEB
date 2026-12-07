@@ -1,5 +1,12 @@
 # Changelog
 
+## Low-demand rule for long scene gaps — 2026-12-07
+
+- Add the optional `low_demand_gap` table to `[forcing.reconstruction]` (`max_gap_days`, `max_demand_days`). A gap between consecutive scenes that exceeds `acquisition_max_gap_days` is interpolated when it is no longer than `max_gap_days` and holds no more than `max_demand_days` of reference evapotranspiration, where one demand day is the mean daily tall-crop reference evapotranspiration of the temporal partition. Every other long gap stays missing, as before.
+- Rationale: Landsat surface reflectance is not produced at solar zenith angles above 76°, and the frozen catalogues of 141 sites between 33° and 60° from the Equator hold gaps of 80 to 144 days in 2014–2020, most of them centred on the winter solstice. Reference demand inside these gaps is small, and the evapotranspiration error of an interpolated fraction scales with that demand.
+- Flag the days inside admitted gaps as `low_demand_gap_extended`, record every long gap with its length, demand days and decision in the `low_demand_gap_json` attribute, and write the same record to `low-demand-gaps.json` beside the daily retrieval. A configuration without the table reconstructs exactly as before and writes neither.
+- Validated on 7 December 2026: the compiled suite passed on Gadi (636 tests); a dry check on the stored retrievals of 81 sites gave complete development forcing at all 69 sites without a refused gap and at none without the rule; the complete site workflow ran at pilot sites, where the forcing on the filled days agrees with tower measurements. The limits of 160 days and 64 demand days were accepted by Yi Yu. See [validation](docs/validation.md).
+
 ## Soil-support rule for physical references — 2026-12-06
 
 - Add the optional `exclude_cells_without_hydraulics` key to `reference_coverage_policy`. A candidate GSSM cell is excluded when any native soil pixel it touches has no hydraulic estimate, either because OpenLandMap has no data there or because organic matter exceeds the 8% applicability limit of the pedotransfer functions. Nothing is filled or capped, the GSSM quantiles and the hydraulic means keep one identical retained footprint, and the existing minimum retained-area fraction applies to the combined exclusions.
