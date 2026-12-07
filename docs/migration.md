@@ -1,5 +1,9 @@
 # Migration to the maintained package
 
+## Soil-support rule for physical references (6 December 2026)
+
+`reference_coverage_policy` accepts the optional boolean `exclude_cells_without_hydraulics`. Existing plans and artifacts are unaffected: a policy without the key derives the same `available-native-cells-v1` artifact as before, and strict plans without a policy are unchanged. A plan that adds the key has a new science identity, derives a new `available-native-cells-v2` reference and recomputes its stages. See the [workflow notes](../workflows/README.md).
+
 ## OpenLandMap no-data encoding (6 December 2026)
 
 Native OpenLandMap predictors are now stored as float32 with NaN only where Earth Engine masks the asset; zeros are values. Retained soil caches written earlier (uint8, `_FillValue` 0, masked cells 255) are ignored: the cache key includes `openlandmap_encoding = float32-explicit-sentinel-v2`, and every reader requires that attribute. Rerun the acquisition stage of an existing site before any compute stage; it downloads the reference-grid and chip footprints again into `inputs/soil_native`, beside the legacy files, which are left in place and excluded from the delivered source container.

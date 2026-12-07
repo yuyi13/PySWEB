@@ -1,9 +1,9 @@
 """
 Script: test_references.py
 Objective: Verify temporal-before-spatial GSSM quantiles, support integrity and artifact identity.
-Author: Yi Yu (with assistance from Codex)
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-18
-Last updated: 2026-12-04
+Last updated: 2026-12-06
 Inputs: Synthetic geographic cells with anticorrelated temporal moisture extremes.
 Outputs: Exact reference order, coverage and tamper-rejection assertions.
 Usage: python -m pytest tests/swb/test_references.py
@@ -157,3 +157,77 @@ def test_invalid_coverage_policy_rejected(policy):
     with pytest.raises(ValueError):
         derive_reference(gssm, mask, hyd, site="fixture", sources=["synthetic"],
             hydraulic_provenance="fixture", coverage_policy=policy)
+
+
+SOIL_POLICY = dict(minimum_valid_fraction=.99, minimum_area_fraction=.5, exclude_cells_without_hydraulics=True)
+
+
+def test_cells_without_native_hydraulics_are_excluded_with_identical_support(tmp_path):
+    gssm, mask, hyd = inputs()
+    # One native soil pixel has no estimate (no soil data, or outside the pedotransfer domain).
+    for key in hyd:
+        hyd[key].values[1, 1] = np.nan
+    options = dict(site="fixture", sources=["synthetic"], hydraulic_provenance="fixture")
+    with pytest.raises(ValueError, match="Missing native hydraulic"):
+        derive_reference(gssm, mask, hyd, **options, coverage_policy=dict(
+            minimum_valid_fraction=.99, minimum_area_fraction=.5))
+    result = derive_reference(gssm, mask, hyd, **options, coverage_policy=SOIL_POLICY)
+    selection = result["support_selection"]
+    assert selection["policy_version"] == "available-native-cells-v2"
+    assert selection["exclude_cells_without_hydraulics"] is True
+    assert selection["cells_without_hydraulics"] == 1
+    assert selection["retained_cell_count"] == 3
+    assert [c["reason"] for c in selection["candidate_cells"]] == ["retained"]*3 + ["missing_native_hydraulics"]
+    assert result["hydraulic_support"]["area_m2"] == pytest.approx(selection["retained_area_m2"])
+    assert result["hydraulic_support"]["means"]["porosity"] == pytest.approx(.5)
+    # GSSM quantiles use the same three cells: the excluded cell is wet on odd days only.
+    assert len(result["spatial_support"]["cells"]) == 3
+    expected = mask.copy()
+    expected.values[1, 1] = False
+    np.testing.assert_array_equal(frozen_mask(mask, result), expected)
+    path = tmp_path/"reference.json"
+    path.write_text(json.dumps(result))
+    assert load_reference(path) == result
+
+
+def test_soil_rule_keeps_the_minimum_area_and_temporal_reasons():
+    gssm, mask, hyd = inputs()
+    gssm.values[:, 0, 0] = np.nan
+    hyd["porosity"].values[0, 0] = np.nan      # already excluded on temporal coverage
+    hyd["porosity"].values[1, 1] = np.nan
+    options = dict(site="fixture", sources=["synthetic"], hydraulic_provenance="fixture")
+    result = derive_reference(gssm, mask, hyd, **options, coverage_policy=SOIL_POLICY)
+    reasons = [c["reason"] for c in result["support_selection"]["candidate_cells"]]
+    assert reasons == ["insufficient_temporal_coverage", "retained", "retained", "missing_native_hydraulics"]
+    assert result["support_selection"]["retained_area_fraction"] == pytest.approx(.5, abs=1e-3)
+    hyd["porosity"].values[1, 0] = np.nan
+    with pytest.raises(ValueError, match="Retained GSSM area fraction"):
+        derive_reference(gssm, mask, hyd, **options, coverage_policy=SOIL_POLICY)
+    hyd["porosity"].values[:] = np.nan
+    with pytest.raises(ValueError, match="No GSSM cells have complete native hydraulic estimates"):
+        derive_reference(gssm, mask, hyd, **options, coverage_policy=SOIL_POLICY)
+
+
+def test_soil_rule_still_rejects_finite_invalid_hydraulics_and_bad_flags():
+    gssm, mask, hyd = inputs()
+    hyd["porosity"].values[1, 1] = 1.4          # a value, not a gap: this signals a data fault
+    options = dict(site="fixture", sources=["synthetic"], hydraulic_provenance="fixture")
+    with pytest.raises(ValueError, match="Invalid hydraulic fields"):
+        derive_reference(gssm, mask, hyd, **options, coverage_policy=SOIL_POLICY)
+    gssm, mask, hyd = inputs()
+    for flag in ("yes", 1, None):
+        with pytest.raises(ValueError):
+            derive_reference(gssm, mask, hyd, **options, coverage_policy={**SOIL_POLICY, "exclude_cells_without_hydraulics": flag})
+    with pytest.raises(ValueError):
+        derive_reference(gssm, mask, hyd, **options, coverage_policy={**SOIL_POLICY, "unknown_option": True})
+
+
+def test_soil_rule_without_gaps_matches_available_cells_numerics():
+    gssm, mask, hyd = inputs()
+    options = dict(site="fixture", sources=["synthetic"], hydraulic_provenance="fixture")
+    v1 = derive_reference(gssm, mask, hyd, **options, coverage_policy=dict(minimum_valid_fraction=.99, minimum_area_fraction=.5))
+    v2 = derive_reference(gssm, mask, hyd, **options, coverage_policy=SOIL_POLICY)
+    for key in ("dry_reference_factor", "wet_reference_factor", "spatial_support", "hydraulic_support"):
+        assert v1[key] == v2[key]
+    assert v1["support_selection"]["policy_version"] == "available-native-cells-v1"
+    assert v1["artifact_id"] != v2["artifact_id"]
