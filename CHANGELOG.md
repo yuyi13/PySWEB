@@ -1,5 +1,12 @@
 # Changelog
 
+## Tolerance step of the soil-support rule — 2026-12-08
+
+- Add the optional `partial_hydraulic_area_tolerance` key (a number above 0 and below 1) to `reference_coverage_policy`; it requires `exclude_cells_without_hydraulics`. The key adds a second step that acts only when the strict soil-support rule retains less than the minimum area fraction: a candidate GSSM cell is then also retained when at least the tolerated share of its area has native hydraulic estimates. The hydraulic means integrate over the area with estimates, the GSSM quantiles use the full retained cells, and nothing is filled or capped.
+- Rationale: a 1 km GSSM cell overlaps about sixteen native 250 m soil pixels, and under the strict rule one pixel above the 8% organic-matter limit removes the whole cell. Sites with a few organic pixels scattered over the chip therefore lost most of their reference cells while 96% or more of the remaining reference area had estimates.
+- Record the second step as `available-native-cells-v3`, with the tolerance, the retained fraction under the strict rule, the number of cells retained with partial estimates (reason `retained_partial_native_hydraulics`), the share of every candidate cell with estimates, and the footprint area without estimates. A site that passes the strict rule derives the same `available-native-cells-v2` artifact, byte for byte, with or without the key, so delivered references are unaffected.
+- Dry check on 8 December 2026 with the reference step of the site workflow at the 98 sites of the run of 7 December: all 79 delivered sites reproduce their delivered artifact exactly, 16 of the 19 stopped sites pass with a tolerance of 0.9, and three still stop. The tolerance of 0.9 as a second step was approved by Yi Yu on 8 December 2026; no site has run the complete workflow under it yet. See [validation](docs/validation.md).
+
 ## Low-demand rule for long scene gaps — 2026-12-07
 
 - Add the optional `low_demand_gap` table to `[forcing.reconstruction]` (`max_gap_days`, `max_demand_days`). A gap between consecutive scenes that exceeds `acquisition_max_gap_days` is interpolated when it is no longer than `max_gap_days` and holds no more than `max_demand_days` of reference evapotranspiration, where one demand day is the mean daily tall-crop reference evapotranspiration of the temporal partition. Every other long gap stays missing, as before.

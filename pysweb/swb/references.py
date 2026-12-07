@@ -3,7 +3,7 @@ Script: references.py
 Objective: Freeze native-cell GSSM quantiles against area means of native hydraulic fields on identical support.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-18
-Last updated: 2026-12-06
+Last updated: 2026-12-08
 Inputs: Geographic GSSM, frozen complete-cell mask and native layer-1 soil hydraulic rasters.
 Outputs: Versioned reference artifact with per-cell statistics and exact spherical area integration.
 Usage: from pysweb.swb.references import derive_reference
@@ -53,7 +53,11 @@ def derive_reference(gssm, mask, hydraulics, *, site, sources, hydraulic_provena
     minimum retained spherical area. With ``exclude_cells_without_hydraulics``
     it also excludes cells that contain a native soil pixel without hydraulic
     estimates (no soil data, or outside the pedotransfer applicability
-    domain). The default preserves strict support.
+    domain). With ``partial_hydraulic_area_tolerance`` a second step applies
+    only when that rule retains less than the minimum area: a cell is then
+    also retained when at least the tolerated share of its area has hydraulic
+    estimates, and the hydraulic means integrate over the area with estimates.
+    The default preserves strict support.
     """
     gssm = spatial(gssm).transpose("time", "y", "x")
     mask = spatial(mask).astype(bool)
@@ -77,13 +81,21 @@ def derive_reference(gssm, mask, hydraulics, *, site, sources, hydraulic_provena
             raise ValueError("Every frozen GSSM cell requires at least 99% climatology coverage")
     else:
         required = {"minimum_valid_fraction", "minimum_area_fraction"}
-        optional = {"exclude_cells_without_hydraulics"}
+        optional = {"exclude_cells_without_hydraulics", "partial_hydraulic_area_tolerance"}
         if (not isinstance(coverage_policy, dict) or not required <= set(coverage_policy)
                 or set(coverage_policy) - required - optional):
             raise ValueError("Coverage policy requires minimum_valid_fraction and minimum_area_fraction")
         soil_rule = coverage_policy.get("exclude_cells_without_hydraulics", False)
         if not isinstance(soil_rule, bool):
             raise ValueError("exclude_cells_without_hydraulics must be true or false")
+        tolerance = coverage_policy.get("partial_hydraulic_area_tolerance")
+        if "partial_hydraulic_area_tolerance" in coverage_policy:
+            if (isinstance(tolerance, (bool, str)) or not np.isscalar(tolerance)
+                    or not np.isfinite(tolerance) or not 0 < tolerance < 1):
+                raise ValueError("partial_hydraulic_area_tolerance must be a number above 0 and below 1")
+            if not soil_rule:
+                raise ValueError("partial_hydraulic_area_tolerance requires exclude_cells_without_hydraulics")
+        partial = False
         temporal, spatial_fraction = (coverage_policy[k] for k in
                                       ("minimum_valid_fraction", "minimum_area_fraction"))
         if any(isinstance(v, (bool, str)) or not np.isscalar(v) for v in (temporal, spatial_fraction)):
@@ -103,8 +115,21 @@ def derive_reference(gssm, mask, hydraulics, *, site, sources, hydraulic_provena
             xr.align(*fields, join="exact")
             finite = np.all([np.isfinite(v.values) for v in fields], axis=0)
             native_bounds, cell_bounds = _rectangles(fields[0]), _rectangles(mask)
-            complete = np.array([finite[_cell_weights(cell_bounds, row, col, native_bounds, original_areas[i]) > 0].all()
-                                 for i, (row, col) in enumerate(zip(*np.where(mask.values)))], dtype=bool)
+            complete = np.zeros(len(counts), dtype=bool)
+            share = np.zeros(len(counts))
+            for i, (row, col) in enumerate(zip(*np.where(mask.values))):
+                weights = _cell_weights(cell_bounds, row, col, native_bounds, original_areas[i])
+                complete[i] = finite[weights > 0].all()
+                share[i] = weights[finite].sum()/original_areas[i]
+            strict_fraction = float(original_areas[keep & complete].sum()/original_areas.sum())
+            if tolerance is not None and strict_fraction + 1e-12 < spatial_fraction:
+                # Second step, used only where the strict rule retains too little:
+                # a cell is also retained when the tolerated share of its area has
+                # estimates. The estimates themselves are never filled or capped.
+                partial = True
+                tolerated = ~complete & (share + 1e-12 >= tolerance)
+                reasons[keep & tolerated] = "retained_partial_native_hydraulics"
+                complete = complete | tolerated
             reasons[keep & ~complete] = "missing_native_hydraulics"
             keep = keep & complete
             if not keep.any():
@@ -118,6 +143,8 @@ def derive_reference(gssm, mask, hydraulics, *, site, sources, hydraulic_provena
             candidates.append(dict(longitude=float(mask.x[col]), latitude=float(mask.y[row]),
                 area_m2=float(original_areas[i]), valid_days=int(counts[i]), retained=bool(keep[i]),
                 reason=str(reasons[i])))
+            if partial:
+                candidates[-1]["hydraulic_area_fraction"] = float(share[i])
         selection = dict(policy_version="available-native-cells-v1",
             minimum_valid_fraction=float(temporal), minimum_area_fraction=float(spatial_fraction),
             candidate_cells=candidates, candidate_cell_count=len(counts),
@@ -128,6 +155,11 @@ def derive_reference(gssm, mask, hydraulics, *, site, sources, hydraulic_provena
             selection.update(policy_version="available-native-cells-v2", exclude_cells_without_hydraulics=True,
                 cells_without_hydraulics=int((reasons == "missing_native_hydraulics").sum()),
                 selection_basis="GSSM availability and native hydraulic availability; no in-situ or fit objective")
+        if partial:
+            selection.update(policy_version="available-native-cells-v3",
+                partial_hydraulic_area_tolerance=float(tolerance),
+                strict_retained_area_fraction=strict_fraction,
+                cells_with_partial_hydraulics=int((reasons == "retained_partial_native_hydraulics").sum()))
         selected_mask = mask.values.copy()
         selected_mask[mask.values] = keep
         mask = mask.copy(data=selected_mask)
@@ -147,6 +179,12 @@ def derive_reference(gssm, mask, hydraulics, *, site, sources, hydraulic_provena
             area_m2=float(areas[i]), valid_days=int(counts[i]),
             p01=float(quantiles[0, i]), p99=float(quantiles[1, i])))
     admitted = native_weights > 0
+    footprint_area = float(native_weights.sum())
+    tolerant = bool(selection and selection.get("partial_hydraulic_area_tolerance"))
+    if tolerant:
+        # Cells retained by the tolerance step hold pixels without estimates;
+        # the hydraulic means integrate over the area that has them.
+        admitted &= np.all([np.isfinite(data.values) for data in native.values()], axis=0)
     for key, data in native.items():
         if not np.isfinite(data.values[admitted]).all():
             raise ValueError(f"Missing native hydraulic {key} within frozen footprint")
@@ -155,7 +193,8 @@ def derive_reference(gssm, mask, hydraulics, *, site, sources, hydraulic_provena
     valid &= (native["b_coefficient"].values > 0) & (native["conductivity_sat"].values >= 0)
     if not valid[admitted].all():
         raise ValueError("Invalid hydraulic fields within frozen footprint")
-    means = {key: float(np.sum(data.values[admitted]*native_weights[admitted])/areas.sum())
+    estimated_area = float(native_weights[admitted].sum()) if tolerant else float(areas.sum())
+    means = {key: float(np.sum(data.values[admitted]*native_weights[admitted])/estimated_area)
              for key, data in native.items()}
     gd, gw = np.sum(quantiles*areas, axis=1)/areas.sum()
     if means["wilting_point"] <= 0:
@@ -174,7 +213,8 @@ def derive_reference(gssm, mask, hydraulics, *, site, sources, hydraulic_provena
         spatial_support=dict(crs="EPSG:4326", cells=cells, area_m2=float(areas.sum()),
             weights="complete native-cell spherical areas; partial soil pixels integrated on the same sphere"),
         hydraulic_support=dict(layer_bottom_mm=50., means=means,
-            native_pixels_intersecting=int(admitted.sum()), area_m2=float(native_weights.sum()),
+            native_pixels_intersecting=int(admitted.sum()),
+            area_m2=float(native_weights[admitted].sum()) if tolerant else footprint_area,
             provenance=hydraulic_provenance, operation="hydraulics on native predictors before any averaging"),
         shallow_layers_mm=[50., 150.], wet_role="diagnostic only; physical saturation capacity unchanged",
         sources=sources)
@@ -187,6 +227,14 @@ def derive_reference(gssm, mask, hydraulics, *, site, sources, hydraulic_provena
             f">={100*selection['minimum_area_fraction']:g}% candidate area retained")
         if selection.get("exclude_cells_without_hydraulics"):
             record["climatology"]["qc"] += "; cells with a native soil pixel lacking hydraulic estimates excluded"
+        if tolerant:
+            record["climatology"]["qc"] += (
+                f", except cells with estimates on >={100*selection['partial_hydraulic_area_tolerance']:g}% of their area"
+                f" (second step, strict rule below the minimum area)")
+            record["hydraulic_support"].update(
+                area_without_estimates_m2=footprint_area-record["hydraulic_support"]["area_m2"],
+                area_fraction_without_estimates=float(1-record["hydraulic_support"]["area_m2"]/footprint_area),
+                operation="hydraulics on native predictors before any averaging; means over the area with estimates")
     record["artifact_id"] = canonical_id(record)
     return record
 
