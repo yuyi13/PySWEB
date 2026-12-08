@@ -3,7 +3,7 @@ Script: test_references.py
 Objective: Verify temporal-before-spatial GSSM quantiles, support integrity and artifact identity.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-18
-Last updated: 2026-12-06
+Last updated: 2026-12-08
 Inputs: Synthetic geographic cells with anticorrelated temporal moisture extremes.
 Outputs: Exact reference order, coverage and tamper-rejection assertions.
 Usage: python -m pytest tests/swb/test_references.py
@@ -231,3 +231,115 @@ def test_soil_rule_without_gaps_matches_available_cells_numerics():
         assert v1[key] == v2[key]
     assert v1["support_selection"]["policy_version"] == "available-native-cells-v1"
     assert v1["artifact_id"] != v2["artifact_id"]
+
+
+TOLERANT_POLICY = {**SOIL_POLICY, "partial_hydraulic_area_tolerance": .9}
+
+
+def fine_inputs():
+    """Four GSSM cells over a 0.25 degree soil grid, so that one soil pixel is a small share of a cell."""
+    gssm, mask, _ = inputs()
+    centres = np.arange(.125, 2, .25)
+    coords = dict(y=centres[::-1], x=centres)
+    template = xr.DataArray(np.ones((8, 8)), dims=("y", "x"), coords=coords).rio.write_crs(4326)
+    hyd = {key: template*value for key, value in
+           dict(wilting_point=.1, porosity=.5, field_capacity=.3, b_coefficient=4., conductivity_sat=20.).items()}
+    return gssm, mask, hyd
+
+
+def test_tolerance_step_is_unused_when_the_strict_rule_retains_enough_area():
+    gssm, mask, hyd = fine_inputs()
+    for key in hyd:
+        hyd[key].values[0, 0] = np.nan           # one of the sixteen soil pixels of the north-west cell
+    options = dict(site="fixture", sources=["synthetic"], hydraulic_provenance="fixture")
+    strict = derive_reference(gssm, mask, hyd, **options, coverage_policy=SOIL_POLICY)
+    tolerant = derive_reference(gssm, mask, hyd, **options, coverage_policy=TOLERANT_POLICY)
+    # Three of four cells pass the strict rule, so the second step does not run
+    # and the artifact is the strict one, byte for byte.
+    assert strict["support_selection"]["retained_cell_count"] == 3
+    assert tolerant == strict
+    assert tolerant["support_selection"]["policy_version"] == "available-native-cells-v2"
+
+
+def test_tolerance_step_retains_cells_with_estimates_on_the_tolerated_area(tmp_path):
+    gssm, mask, hyd = fine_inputs()
+    hyd["porosity"].values[:4, :4] = .6          # the north-west cell differs, to expose the weighting
+    for key in hyd:
+        hyd[key].values[0, 0] = np.nan           # north-west cell: 1 of 16 soil pixels without estimates
+        hyd[key].values[0, 4] = np.nan           # north-east cell: 1 of 16
+        hyd[key].values[4:6, 0:2] = np.nan       # south-west cell: 4 of 16
+    options = dict(site="fixture", sources=["synthetic"], hydraulic_provenance="fixture")
+    with pytest.raises(ValueError, match="Retained GSSM area fraction"):
+        derive_reference(gssm, mask, hyd, **options, coverage_policy=SOIL_POLICY)
+    result = derive_reference(gssm, mask, hyd, **options, coverage_policy=TOLERANT_POLICY)
+    selection = result["support_selection"]
+    assert selection["policy_version"] == "available-native-cells-v3"
+    assert selection["partial_hydraulic_area_tolerance"] == .9
+    assert selection["cells_with_partial_hydraulics"] == 2
+    assert selection["cells_without_hydraulics"] == 1
+    assert [c["reason"] for c in selection["candidate_cells"]] == [
+        "retained_partial_native_hydraulics", "retained_partial_native_hydraulics",
+        "missing_native_hydraulics", "retained"]
+    shares = [c["hydraulic_area_fraction"] for c in selection["candidate_cells"]]
+    assert shares[3] == pytest.approx(1) and shares[2] == pytest.approx(.75, abs=1e-3)
+    assert shares[0] == pytest.approx(15/16, abs=2e-3) and shares[1] == pytest.approx(15/16, abs=2e-3)
+    assert selection["strict_retained_area_fraction"] < .5 <= selection["retained_area_fraction"]
+    # Hydraulic means integrate over the area that has estimates.
+    support = result["hydraulic_support"]
+    pixel = _pixel_areas(hyd["porosity"])
+    estimated = np.isfinite(hyd["porosity"].values)
+    estimated[4:, :4] = False                    # the excluded south-west cell
+    expected = float(np.sum(hyd["porosity"].values[estimated]*pixel[estimated])/pixel[estimated].sum())
+    assert support["means"]["porosity"] == pytest.approx(expected, rel=1e-9)
+    assert support["means"]["wilting_point"] == pytest.approx(.1)
+    assert support["area_m2"] == pytest.approx(pixel[estimated].sum(), rel=1e-9)
+    assert support["area_without_estimates_m2"] == pytest.approx(pixel[0, 0]+pixel[0, 4], rel=1e-6)
+    assert 0 < support["area_fraction_without_estimates"] < .1
+    # The GSSM footprint is the three complete cells, each with its full area.
+    assert len(result["spatial_support"]["cells"]) == 3
+    assert result["spatial_support"]["area_m2"] == pytest.approx(selection["retained_area_m2"])
+    expected_mask = mask.copy()
+    expected_mask.values[1, 0] = False
+    np.testing.assert_array_equal(frozen_mask(mask, result), expected_mask)
+    path = tmp_path/"reference.json"
+    path.write_text(json.dumps(result))
+    assert load_reference(path) == result
+
+
+def _pixel_areas(field):
+    from pysweb.swb.references import _area, _rectangles
+    return _area(*_rectangles(field))
+
+
+def test_tolerance_step_still_stops_below_the_minimum_area_and_on_invalid_values():
+    gssm, mask, hyd = fine_inputs()
+    for key in hyd:
+        hyd[key].values[:2, :] = np.nan           # both northern cells: half of the area without estimates
+        hyd[key].values[4:6, 0:2] = np.nan        # south-west cell: a quarter
+    options = dict(site="fixture", sources=["synthetic"], hydraulic_provenance="fixture")
+    with pytest.raises(ValueError, match="Retained GSSM area fraction"):
+        derive_reference(gssm, mask, hyd, **options, coverage_policy=TOLERANT_POLICY)
+    gssm, mask, hyd = fine_inputs()
+    for key in hyd:
+        hyd[key].values[0, 0] = np.nan
+        hyd[key].values[0, 4] = np.nan
+        hyd[key].values[4:6, 0:2] = np.nan
+    hyd["porosity"].values[7, 7] = 1.4            # a finite value outside physical bounds is a data fault
+    with pytest.raises(ValueError, match="Invalid hydraulic fields"):
+        derive_reference(gssm, mask, hyd, **options, coverage_policy=TOLERANT_POLICY)
+
+
+@pytest.mark.parametrize("value", [0, 1, 1.2, -.1, True, "0.9", float("nan"), None])
+def test_invalid_tolerance_rejected(value):
+    gssm, mask, hyd = fine_inputs()
+    options = dict(site="fixture", sources=["synthetic"], hydraulic_provenance="fixture")
+    with pytest.raises(ValueError, match="partial_hydraulic_area_tolerance"):
+        derive_reference(gssm, mask, hyd, **options, coverage_policy={**SOIL_POLICY, "partial_hydraulic_area_tolerance": value})
+
+
+def test_tolerance_requires_the_soil_rule():
+    gssm, mask, hyd = fine_inputs()
+    options = dict(site="fixture", sources=["synthetic"], hydraulic_provenance="fixture")
+    with pytest.raises(ValueError, match="requires exclude_cells_without_hydraulics"):
+        derive_reference(gssm, mask, hyd, **options, coverage_policy=dict(
+            minimum_valid_fraction=.99, minimum_area_fraction=.5, partial_hydraulic_area_tolerance=.9))
