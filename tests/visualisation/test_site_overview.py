@@ -118,6 +118,25 @@ def test_overview_refuses_a_score_table_that_differs_from_the_pairs(tmp_path):
         site_overview.render_site_overview(tmp_path / "package", tmp_path / "Figures")
 
 
+def test_overview_title_leaves_out_an_empty_network(tmp_path):
+    import matplotlib.pyplot as plt
+    from pysweb.visualisation import site_overview
+
+    synthetic_package(tmp_path / "package")
+    record = tmp_path / "package" / "metadata.json"
+    metadata = json.loads(record.read_text())
+    metadata["network"] = ""
+    record.write_text(json.dumps(metadata))
+    titles = []
+    original = plt.close
+    try:
+        plt.close = lambda fig: (titles.extend(t.get_text() for t in fig.texts), original(fig))
+        site_overview.render_site_overview(tmp_path / "package", tmp_path / "Figures", formats=("png",))
+    finally:
+        plt.close = original
+    assert "XX-Syn · FLUXNET" in titles
+
+
 def test_collection_scan_leaves_out_undelivered_sites(tmp_path):
     from pysweb.visualisation import site_overview
 

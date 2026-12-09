@@ -209,10 +209,12 @@ def render_site_overview(package, output_dir, *, formats=("png", "pdf"), dpi=DPI
 
     # Title and site facts.
     latitude, longitude = point["latitude"], point["longitude"]
+    # Some FLUXNET records carry no network name; the title then holds the site and the source only.
+    network = str(metadata.get("network") or "").strip()
     if metadata["source"] == "ISMN":
-        title = f"{metadata['network']} {metadata['site_id']} · ISMN"
+        title = " · ".join([f"{network} {metadata['site_id']}".strip(), "ISMN"])
     else:
-        title = f"{metadata['site_id']} · {metadata['network']} · {metadata['source']}"
+        title = " · ".join(part for part in (str(metadata["site_id"]), network, str(metadata["source"])) if part)
     page_text(LEFT_X - 0.55, 0.22, title, fontsize=TS)
     pixel = "centre pixel (station outside the accepted support; diagnostics only)" if point.get("diagnostic_only") \
         else "station pixel of the 30 m grid"
