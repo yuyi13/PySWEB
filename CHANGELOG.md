@@ -1,5 +1,13 @@
 # Changelog
 
+## All-in-one site overview figure — 2026-12-10
+
+- Add `pysweb.visualisation.site_overview`: one figure per site that combines the views of the separate site pages (daily series, scatter pages, five-layer trajectory, ET maps and storage maps). It reads the `evaluation` folder and `metadata.json` of a delivered site package and writes `<site key>.png` (300 dpi) and `<site key>.pdf`. Panels: the soil-moisture profile with the scoring phases; daily ET forcing, realised ET, tower ET and precipitation; the five model layers against the probes of the same layer, with porosity and wilting point; density scatter plots of model against observation for ET (realised and forcing) and for each layer; monthly maps of ET forcing, realised ET and storage for the map year.
+- The scatter panels are density plots: each matched day is coloured by the relative density of the points around it. One probe gives `R = ... (N = ...)` over the analysis period; several probes in one layer give the median of their own correlations and the number of probes, and the time series then show the daily median of the probes with their range.
+- Before drawing, the scores of every probe and phase are recomputed from the exported pairs and compared with `observation_metrics.csv`; a difference stops the figure.
+- Command line: `python -m pysweb.visualisation.site_overview --package PACKAGE --output-dir DIR`, or `--collection ROOT` for every delivered package of a collection (default output `ROOT/Figures`, with `site_overview_index.csv`). Site folders without evaluation records are left out.
+- The site workflow still writes its separate pages into the `figures` folder of each package; this entry adds the overview without changing a stage.
+
 ## Landsat 7 scan-gap module for the site workflow — 2026-12-09
 
 - Add `pysweb.ssebop.gapfill.similar_pixel_gapfill`, a similar-pixel fill after the neighbourhood similar pixel interpolator of Chen et al. (2011): all bands of a gap pixel are estimated together from the pixels of the window that resemble it in a donor scene, as a blend of their target values and of the donor value corrected by their change. Add `stripe_interpolation`, a linear interpolation across short runs of missing rows inside one scene. Both keep original pixels exactly, record the donor, the estimator, the window and the support of every pixel, and leave other holes missing. The kernel is compiled with Numba when it is installed and runs the same statements interpreted without it.
