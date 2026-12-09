@@ -3,7 +3,7 @@ Script: test_site_workflow.py
 Objective: Verify explicit scoring, portable operators, restart integrity and site isolation.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-23
-Last updated: 2026-12-06
+Last updated: 2026-12-09
 Inputs: Small synthetic fixtures and mocked stage calls; no external data or downloads.
 Outputs: Assertions for the portable site workflow contracts.
 Usage: python -m pytest tests/workflows/test_site_workflow.py
@@ -42,6 +42,21 @@ def test_explicit_actual_prefix(tmp_path):
     c['run']['analysis_start']='2013-01-01'
     with pytest.raises(ValueError,match='within'):
         native_plan(c,['run'])
+
+
+def test_gap_rule_may_cross_the_boundary_only_with_partition_both(tmp_path):
+    # The campaign rule of the Landsat 7 module covers both periods; the plan check has to load it.
+    c=config(tmp_path)
+    c['landsat']['gapfill']=dict(start='2013-03-18',end='2024-06-30')
+    with pytest.raises(ValueError,match='within development'):
+        native_plan(c,['run'])
+    c['landsat']['gapfill']['partition']='both'
+    assert native_plan(c,['run'])['analysis_window']==['2016-01-01','2025-12-31']
+    c['landsat']['gapfill']['partition']='holdout'
+    with pytest.raises(ValueError,match='partition'):
+        native_plan(c,['run'])
+    c['landsat']['gapfill']=dict(start='2013-03-18',end='2020-12-31')
+    assert native_plan(c,['run'])['analysis_window']==['2016-01-01','2025-12-31']
 
 
 def test_defaults_preserved(tmp_path):
@@ -132,6 +147,54 @@ def test_reference_selection_policy_changes_science_identity(tmp_path):
     a=dict(config_values=c,scientific_baseline='baseline',derive_physical_reference=True)
     b={**a,'reference_coverage_policy':dict(minimum_valid_fraction=.99,minimum_area_fraction=.5)}
     assert science_identity(a)!=science_identity(b)
+
+
+def test_landsat7_enters_retrieval_only_through_the_gap_rule(tmp_path,monkeypatch):
+    import pysweb.site_workflow as w
+    import pysweb.io.grids as grids
+    import pysweb.ssebop.scene_protocol as protocol
+    import pysweb.ssebop.preprocessing as preprocessing
+    scenes=[dict(scene_id='l8',product_id='l8',sensor='LC08',date='2014-01-09',path=1,row=2,cloud_cover=1.,file=str(tmp_path/'LC08_a.tif')),
+        dict(scene_id='l7',product_id='l7',sensor='LE07',date='2014-01-17',path=1,row=2,cloud_cover=1.,
+             file=str(tmp_path/'LE07_b.tif'),gap_mask_file=str(tmp_path/'LE07_b_gap.tif'))]
+    manifest=tmp_path/'scenes.json';manifest.write_text(json.dumps({'scenes':scenes}))
+    c=config(tmp_path);c['landsat'].update(manifest_file=str(manifest),wrs=[1,2])
+    c['run'].update(center=[0,0],chip_size_m=5100.,extent=[0,0,1,1]);c['ssebop']={}
+    c['forcing'].update(retrieval=dict(template_file='template',dem_file='dem'),reconstruction={})
+    class Grid:
+        class rio:
+            crs='EPSG:32601'
+            bounds=staticmethod(lambda:(0,0,1,1))
+    monkeypatch.setattr(grids,'open_template',lambda *a,**k:None)
+    monkeypatch.setattr(grids,'centered_template',lambda *a,**k:Grid)
+    calls={}
+    monkeypatch.setattr(protocol,'run_scene_workflow',lambda **k:calls.update(k))
+    def prepared(records,output,rule,development_end):
+        calls['pool']=[r['scene_id'] for r in records];calls['boundary']=development_end
+        return {scenes[1]['file']:'product.nc'}
+    monkeypatch.setattr(preprocessing,'prepare_l7',prepared)
+    plan=dict(config_values=c,base=str(tmp_path/'work'),development_end='2020-12-31')
+    (tmp_path/'work').mkdir()
+    # A Landsat 8 and 9 plan selects the same scenes as before and prepares nothing.
+    w.retrieve(plan)
+    assert calls['scene_files']==[scenes[0]['file']] and calls['gapfill_products']=={} and 'pool' not in calls
+    c['run']['sensors']=['LC08','LC09','LE07']
+    with pytest.raises(ValueError,match='gapfill'):w.retrieve(plan)
+    c['landsat']['gapfill']=dict(start='2014-02-01',end='2014-12-31')
+    with pytest.raises(ValueError,match='outside'):w.retrieve(plan)
+    c['landsat']['gapfill']=dict(start='2014-01-01',end='2014-12-31',donor_sensors=['LE07','LC08'])
+    w.retrieve(plan)
+    assert calls['scene_files']==[s['file'] for s in scenes] and calls['gapfill_products']=={scenes[1]['file']:'product.nc'}
+    assert calls['pool']==['l8','l7'] and calls['boundary']=='2020-12-31'
+    c['landsat']['sensor_windows']={'LE07':['2015-01-01','2019-12-31']}
+    w.retrieve(plan)
+    assert calls['scene_files']==[scenes[0]['file']] and calls['gapfill_products']=={}
+    # A scene acquired before the scan-line corrector failed has no scan gaps and needs no rule coverage.
+    early=dict(scenes[1],scene_id='l7_2002',product_id='l7_2002',date='2002-06-01',file=str(tmp_path/'LE07_c.tif'))
+    manifest.write_text(json.dumps({'scenes':[*scenes,early]}))
+    c['landsat'].pop('sensor_windows');c['landsat']['gapfill']=dict(start='2014-01-01',end='2014-12-31')
+    w.retrieve({**plan,'catalogue_start':'2000-01-01'})
+    assert calls['scene_files']==[early['file'],*[s['file'] for s in scenes]]
 
 
 def test_resume_after_failure_and_corruption(tmp_path,monkeypatch):

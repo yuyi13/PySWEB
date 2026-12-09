@@ -3,7 +3,7 @@ Script: site_workflow.py
 Objective: Compose resumable site stages around the maintained scientific APIs.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-23
-Last updated: 2026-12-06
+Last updated: 2026-12-09
 Inputs: Portable site JSON plan, scientific TOML, immutable inputs and observations.
 Outputs: Stage receipts, validated products, evaluation, figures and site manifests.
 Usage: python workflows/run_site.py --plan site.json --stages compute
@@ -329,8 +329,29 @@ def retrieve(plan):
     cfg, base = plan['config_values'], Path(plan['base'])
     r = cfg['forcing']['retrieval']
     records = json.loads(Path(cfg['landsat']['manifest_file']).read_text())['scenes']
+    windows = cfg['landsat'].get('sensor_windows')
     selected = select_scenes(records, cfg['run']['sensors'], plan.get('catalogue_start','2013-01-01'),
-                             cfg['run']['end'], wrs=cfg['landsat']['wrs'])
+                             cfg['run']['end'], sensor_windows=windows, wrs=cfg['landsat']['wrs'])
+    products = {}
+    if any(s['sensor'] == 'LE07' for s in selected):
+        # Landsat 7 enters retrieval only through the verified scan-gap module:
+        # the plan lists LE07 among the sensors and the configuration holds a
+        # [landsat.gapfill] rule that covers every selected Landsat 7 scene.
+        import pandas as pd
+        from pysweb.ssebop.preprocessing import prepare_l7, SLC_FAILURE
+        rule = cfg['landsat'].get('gapfill')
+        if not rule:
+            raise ValueError('Landsat 7 scenes require a [landsat.gapfill] rule')
+        # Scenes acquired before the scan-line corrector failed have no scan gaps and need no rule.
+        outside = [s['scene_id'] for s in selected if s['sensor'] == 'LE07' and pd.Timestamp(s['date']) > pd.Timestamp(SLC_FAILURE)
+                   and not pd.Timestamp(rule['start']) <= pd.Timestamp(s['date']) <= pd.Timestamp(rule['end'])]
+        if outside:
+            raise ValueError(f'Landsat 7 scenes outside the gap-fill rule window: {outside[:3]}')
+        pool = select_scenes(records, sorted({'LE07', *rule.get('donor_sensors', ['LE07'])}), rule['start'], rule['end'],
+                             sensor_windows=windows, wrs=cfg['landsat']['wrs'])
+        # Same raster cache limit as the scene processing below.
+        with rasterio.Env(GDAL_CACHEMAX=256*1024**2):
+            products = prepare_l7(pool, base/'l7_preprocessed', rule, development_end=plan['development_end'])
     grid = centered_template(open_template(r['template_file']), cfg['run']['center'], cfg['run']['chip_size_m'])
     extent = cfg['run']['extent']
     if plan.get('derive_physical_reference'):
@@ -343,11 +364,12 @@ def retrieve(plan):
     workers = min(2, cfg['run']['workers'], plan.get('scene_workers',2))
     with rasterio.Env(GDAL_CACHEMAX=256*1024**2), xr.set_options(file_cache_maxsize=8):
         run_scene_workflow(date_range=f"{cfg['run']['start']} to {cfg['run']['end']}",
-            scene_files=[s['file'] for s in selected], gapfill_products={}, dem=r['dem_file'],
+            scene_files=[s['file'] for s in selected], gapfill_products=products, dem=r['dem_file'],
             output_dir=base/'ssebop', extent=extent, protocol=r,
             reconstruction=cfg['forcing']['reconstruction'], workers=workers, tcold_options=cfg['ssebop'])
     atomic_json(base/'selected-scenes.json', dict(scenes=selected))
-    return [p for p in (base/'ssebop').rglob('*') if p.is_file()] + [base/'selected-scenes.json']
+    prepared = [p for p in (base/'l7_preprocessed').rglob('*') if p.is_file()] if products else []
+    return [p for p in (base/'ssebop').rglob('*') if p.is_file()] + [base/'selected-scenes.json'] + prepared
 
 
 def preprocess(plan):

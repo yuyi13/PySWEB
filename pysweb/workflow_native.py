@@ -1,9 +1,9 @@
 """
 Script: workflow_native.py
 Objective: Orchestrate native downloads, GSSM calibration and shared Landsat-grid products.
-Author: Yi Yu (with assistance from Codex)
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-17
-Last updated: 2026-10-23
+Last updated: 2026-12-09
 Inputs: Validated workflow configuration and selected execution stages.
 Outputs: Two final NetCDFs, coarse calibration inputs, parameters and grid checks.
 Usage: pysweb workflow --config examples/workflow.toml
@@ -110,8 +110,14 @@ def native_plan(config, stages):
         if run['state_timing'] != 'start':
             raise ValueError('Verified spin-up workflow requires start-of-day states')
     landsat = config.get('landsat', {})
-    if landsat.get('gapfill') and (not boundary or pd.Timestamp(landsat['gapfill']['end']) > boundary):
-        raise ValueError('L7 gap-fill donors must end within development')
+    if landsat.get('gapfill'):
+        # With partition "both" the rule may extend into the holdout period: a target and its donors then stay
+        # on one side of the development boundary (see prepare_l7), so the boundary itself is still required.
+        partition = landsat['gapfill'].get('partition', 'development')
+        if partition not in ('development', 'both'):
+            raise ValueError('Gap-fill partition must be development or both')
+        if not boundary or (partition == 'development' and pd.Timestamp(landsat['gapfill']['end']) > boundary):
+            raise ValueError('L7 gap-fill donors must end within development')
     if config.get('forcing') and not boundary:
         raise ValueError('Forcing support requires a development boundary')
     analysis_start = first if enabled or compact else default_scoring_start
@@ -233,7 +239,8 @@ def run_native(config, stages, dry_run=False):
                 if not selection.get('gapfill'):
                     raise ValueError('Configured L7 scenes require a verified gapfill protocol')
                 rule = selection['gapfill']
-                donors = select_scenes(records, ['LE07'], rule['start'], rule['end'],
+                # The pool holds the Landsat 7 targets and the scenes of every mission the rule names as donors.
+                donors = select_scenes(records, sorted({'LE07', *rule.get('donor_sensors', ['LE07'])}), rule['start'], rule['end'],
                     sensor_windows=selection.get('sensor_windows'), wrs=selection.get('wrs'))
                 options['gapfill_products'] = prepare_l7(donors, base/'l7_preprocessed', rule, development_end=boundary)
             atomic_json(base/'selected-scenes.json', dict(scenes=selected, rule='cloud_cover then immutable scene_id'))
