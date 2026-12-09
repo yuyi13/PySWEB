@@ -2,9 +2,9 @@
 """
 Script: run.py
 Objective: Run serial or parallel gridded SWB simulations using the shared soil-water solver.
-Author: Yi Yu (with assistance from Codex)
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-04-17
-Last updated: 2026-10-21
+Last updated: 2026-12-09
 Inputs: Forcing and soil NetCDFs, simulation dates, model settings and optional calibration or parameter files.
 Outputs: A NetCDF of soil moisture, final states, water budgets and quality flags, plus a provenance manifest.
 Usage: pysweb swb-run --help
@@ -40,7 +40,7 @@ from pysweb.swb.core import (
     prepare_soil_property_grids,
 )
 from pysweb.swb.solver import soil_water_balance_1d
-from pysweb.swb.formulation import (DEFAULT_ROOT_BETA, budget_names, settings_identity, reference_properties,
+from pysweb.swb.formulation import (DEFAULT_DIFF_FACTOR, DEFAULT_ROOT_BETA, budget_names, settings_identity, reference_properties,
     load_calibration, reject_legacy)
 from pysweb.contracts import daily_data
 from pysweb.io.provenance import input_manifest, atomic_netcdf, save_output_manifest, validate_existing_output
@@ -87,7 +87,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--calibration-file", help="CSV of calibrated parameters; its checksum enters run provenance.")
     parser.add_argument("--state-timing", choices=("start", "end"), default="start", help="State timestamp convention; final state is always retained.")
     parser.add_argument("--time-step", type=float, default=1.0, help="Model time step in days.")
-    parser.add_argument("--diff-factor", type=float, default=1e3, help="Diffusivity scaling factor (mm).")
+    parser.add_argument("--diff-factor", type=float, default=DEFAULT_DIFF_FACTOR, help="Diffusivity scaling factor (mm).")
     parser.add_argument(
         "--param-grid",
         help="NetCDF with spatially varying model parameters (currently diff_factor).",

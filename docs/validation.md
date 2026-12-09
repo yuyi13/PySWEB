@@ -30,6 +30,60 @@ Retrieval stage of the site workflow, 9 December 2026 (PBS jobs `186446048`, `18
 
 Unit tests cover the similar-pixel estimate on three field classes with class-specific change (exact for reflectance, within 0.1 K for LST, and at least ten times closer than one regression per window), donor order and joint filling of the bands, rejection outside the physical limits, the fallback to the mean change, the support minimum, interpolation inside the scene (run limit, bounds, eligibility, both axes), donor order across missions and the development boundary, the donor screen with stable donor indices, products written from donors of another mission under either UTM definition on both sides of the boundary, the acceptance receipt, rejection of a changed donor file and of a donor of another zone, and the wiring of the site workflow (unchanged selection and no product for Landsat 8 and 9 plans; an error without a rule or outside its window; `sensor_windows`). Locally 611 tests passed with the interpreted backend (26 cases that need the compiler were skipped). The compiled suite passed on Gadi (660 tests, PBS job `186433880`).
 
+## Upstream interface law and five-day supply scale, 9 December 2026
+
+`swb-implicit-upstream-diffusivity-2p-v5` takes the diffusivity of the layer the water leaves for the diffusive exchange between layers and lengthens the supply time scale from three to five days. On Gadi, PBS job `186446969` passed the full suite of 659 tests with the compiled backend. The interpreted backend passed the suite locally (608 passed; 28 cases that need the compiler were skipped). The analytical Jacobian agrees with central differences within a relative difference of 1.2e-7 at 4,000 random column states per interface law away from the switches of the rate laws; 3,493 of these states hold an upward gradient at one interface or more.
+
+The two settings come from the station-pixel pilot of 9 December 2026 at the 322 retained sites. The pilot replayed the evaluated pixel of every delivered package with a copy of the v4 kernel and compared two routes: calibration of two to six parameters per site against GSSM or against the station record of the years to 2020, and structural settings with one value for all sites. Calibrating `diff_factor` and `root_beta` per site against the GSSM RMSE changed the median correlation with surface probes in 2021–2025 by −0.006, and calibrating them against the station's own earlier record gained 0.011. The upstream law with a five-day supply scale gained the same amount with no fitted value. The pilot scripts and tables are in `/g/data/ym05/sweb_analysis/20261209_calibration_pilot`.
+
+PBS job `186447088` replayed the same pixels with the kernel of this branch (1,411,247 site-days for 2014–2025, default parameters, forcing, soil, initial state and observation pairs of each delivered package). With the upper-layer law and a three-day scale the branch kernel returns the v4 states and budget terms of all 322 sites without any difference. With the upstream law, a five-day scale and the diffusivity scale of 1,000 mm that was the default when the job ran, it agrees with the kernel copy of the pilot within 8.8e-15 m³ m⁻³ in the states and 4.5e-13 mm in the budget terms. The table below and the full-chip runs that follow it use that scale; the default of 1,500 mm is recorded at the end of this section.
+
+| Median over sites | v4 | v5 | Median change | Sites with a gain |
+|---|---:|---:|---:|---:|
+| R with surface probes, 2021–2025 (122 sites) | 0.650 | 0.669 | +0.011 | 80% |
+| R with surface probes, to 2020 (169 sites) | 0.615 | 0.630 | +0.009 | 76% |
+| R with deeper probes, 2021–2025 (196 sites) | 0.534 | 0.550 | +0.006 | 70% |
+| R with GSSM, 2014–2018 (322 sites) | 0.706 | 0.711 | +0.005 | 64% |
+| R with GSSM, 2019–2020 (322 sites) | 0.740 | 0.752 | +0.005 | 66% |
+| R with tower ET, 2021–2025 (61 sites) | 0.742 | 0.751 | +0.008 | 82% |
+| Tower ET bias, 2021–2025 (mm day⁻¹, 62 sites) | −0.213 | −0.194 | +0.016 | 84% |
+| Unbiased RMSE against surface probes, 2021–2025 (m³ m⁻³) | 0.076 | 0.064 | −0.008 | 96% |
+| Bias against surface probes, 2021–2025 (m³ m⁻³) | +0.022 | +0.037 | +0.011 | – |
+| Standard deviation of the surface layer relative to GSSM | 1.89 | 1.59 | −0.26 | – |
+| Unmet share of the requested ET | 18.2% | 16.7% | −0.8 points | 92% |
+| Realised ET (mm yr⁻¹) | 463 | 467 | +4.8 | – |
+| Drainage (mm yr⁻¹) | 197 | 191 | −4.7 | – |
+
+Surface probes start at the surface and end within 10 cm; deeper probes start at 5 cm or below. A gain is a higher correlation, a smaller unbiased RMSE, a smaller unmet share, or an ET bias closer to zero by its sign (the absolute ET bias falls at 68% of the sites). Every site-day completed in one implicit step under both formulations. The largest profile and layer residuals under v5 were 8.2e-14 and 4.5e-14 mm, and states stayed within physical capacity.
+
+The simulate and evaluate stages of the site workflow then ran under v5 over the full chip of five sites (PBS jobs `186447245` to `186447250`, 15,970 to 28,894 admitted columns per site), in separate work folders, from copies of the prepared inputs of the delivered v4 runs. The retrieval, the preprocessing and the physical reference of those runs were reused unchanged, so the forcing scores of the two evaluations are identical. Every run passed the simulation acceptance and the product validation of the workflow: no state outside physical bounds in 70 to 127 million valid cell-days per site, one implicit step on every cell-day, and an exported closure within 3e-6 mm. Scores are those of the workflow's own evaluation (clean pairs, mean over the operators of a site, v4 → v5).
+
+| Site | Soil moisture R, to 2020 | Soil moisture R, 2021–2025 | Tower ET R, 2021–2025 | Unmet share of requested ET | Realised ET (mm yr⁻¹) |
+|---|---:|---:|---:|---:|---:|
+| AU-Lon (semi-arid grassland) | 0.22 → 0.35 (1 operator) | 0.19 → 0.24 (2) | 0.70 → 0.71 | 67.9% → 65.4% | 233 → 251 |
+| US-Ne1 (irrigated maize) | 0.52 → 0.54 (4) | 0.54 → 0.56 (4) | 0.74 → 0.78 | 28.0% → 27.4% | 596 → 601 |
+| DK-Vng (cropland, low-demand gap rule) | 0.20 → 0.21 (5) | 0.63 → 0.63 (5) | 0.64 → 0.64 | 5.2% → 4.4% | 427 → 431 |
+| SCAN 5115 (driest ISMN station of the suite) | 0.20 → 0.26 (4) | 0.23 → 0.28 (3) | – | 73.3% → 72.7% | 181 → 186 |
+| RISMA 3290 (tolerance step of the soil-support rule) | 0.25 → 0.29 (16) | 0.41 → 0.43 (15) | – | 24.6% → 23.7% | 390 → 394 |
+
+The correlation rises at 49 of the 59 soil-moisture comparisons of the five sites. At AU-Lon and SCAN 5115 the requested ET exceeds the rain supply by a factor of two or more under both formulations.
+
+Default diffusivity scale. PBS job `186450563` ran 60 settings under the upstream law at the same 322 station pixels (diffusivity scale 500, 1,000, 1,500, 2,000, 3,000, 4,500 and 7,000 mm, or 0.5, 1 and 2 times the value implied by the retention curve; supply scale 3, 4, 5, 6, 7 and 10 days) and scored each by correlation against cleaned station series, GSSM1km and tower evapotranspiration. The cleaned series hold one record per site and depth interval: probes at one depth are shifted to their common mean and combined by the daily median, after flat runs of ten days or more and values copied between sites were removed (875 series at 289 sites). A setting was selected on the years to 2020 at one half of the stations and scored on 2021–2025 at the other half, in 2,000 random splits (269 stations with a series).
+
+| Diffusivity scale, supply scale | Surface probes, 2021–2025 | Deeper probes, 2021–2025 | GSSM1km, 2014–2018 | Tower ET, 2021–2025 | Unmet share of requested ET |
+|---|---:|---:|---:|---:|---:|
+| 1,000 mm, 5 days | +0.012 | +0.006 | +0.005 | +0.008 | −0.8 points |
+| 1,500 mm, 5 days (default) | +0.019 | +0.011 | +0.001 | +0.009 | −1.3 points |
+| 2,000 mm, 5 days | +0.021 | +0.013 | −0.003 | +0.010 | −1.6 points |
+| 3,000 mm, 5 days | +0.023 | +0.014 | −0.013 | +0.009 | −2.1 points |
+| Retention curve, 5 days | +0.020 | +0.011 | −0.019 | +0.011 | −2.8 points |
+
+The entries are median changes in correlation over sites against v4. Selected on station correlation alone, the splits choose 7,000 mm, the retention-curve value or 4,500 mm with a ten-day scale (72% together); held out, this gains 0.025 at surface probes and 0.015 at deeper probes, lowers the correlation with GSSM1km by 0.035 and raises the unmet share by 0.8 points. Among the settings that do not lower the correlation with GSSM1km in the selecting half, 1,500 mm with five, six or seven days is chosen in 95% of the splits; held out, it gains 0.021 at surface probes (quartiles 0.017 to 0.024), 0.012 at deeper probes, 0.001 against GSSM1km and 0.010 against tower evapotranspiration. With the scale kept at 1,000 mm the held-out gains are 0.014, 0.007, 0.004 and 0.009. The default is therefore 1,500 mm with the five-day scale. Every upstream setting makes the surface layer wetter against the probes (bias +0.012 m³ m⁻³ at the default) while the unbiased RMSE falls (−0.009 m³ m⁻³). The stations that select a shared value no longer evaluate it independently, which is why stations and years are withheld in the splits.
+
+PBS job `186474059` replayed the 322 station pixels with the kernel and the defaults of this version (`DEFAULT_DIFF_FACTOR`, `TAU_DAYS`, `INTERFACE_DIFFUSIVITY` and `DEFAULT_ROOT_BETA` read from the source; 1,411,247 site-days). The states agree with the kernel copy of the calibration at the same scale within 8.9e-12 m³ m⁻³ and the budget terms within 4.5e-10 mm, and the scores equal those stored by the calibration to the eight digits stored. The largest layer residual is 4.3e-14 mm and every state lies inside physical capacity. The compiled suite passed with the new default (660 tests, PBS job `186472768`). The simulate and evaluate stages over full chips have not run at 1,500 mm.
+
+Four limits apply. The complete suite, the figures and the site packages were not regenerated under v5, and the full-chip check covers five sites. The two settings were chosen on these station comparisons, which include the years 2021–2025; the gain is of similar size in the years to 2020 (+0.009 at 169 sites) and afterwards (+0.011 at 122 sites). The surface layer is wetter under v5 by 0.009 m³ m⁻³ at the median site, and its bias against surface probes grows from +0.022 to +0.037 m³ m⁻³ while its unbiased error falls. The unmet share of the requested ET stays near 17%, so the cause of that shortfall lies outside these two settings. The scripts, tables and logs are in `/g/data/ym05/sweb_analysis/20261209_formulation_v5`.
+
 ## Tolerance step of the soil-support rule, 8 December 2026
 
 Screen before the change (no package code changed): for the 36 sites excluded by the strict rule, the share of each candidate cell with hydraulic estimates was computed with the intersection weights of the reference derivation. At a tolerance of 1 the screen reproduces the retained fraction recorded by the run at all 19 sites that stopped on 7 December 2026 (largest difference 5e-7). A tolerance of 0.95 returns 8 eligible sites, 0.9 returns 15, 0.85 returns 17 and 0.8 returns 18; 13 sites stay below the minimum area at every tolerance. Table: `/g/data/ym05/sweb_analysis/20261208_soil_tolerance_screen/results/soil_tolerance_summary_20261208.csv`.

@@ -18,6 +18,12 @@ Native OpenLandMap predictors are now stored as float32 with NaN only where Eart
 
 Soil hydraulic fields change in layers 4 and 5 where organic carbon is zero or adjoins a zero, and beside masked cells; layer-1 fields and physical references are unchanged where they were valid. Regenerate products in a new output directory. The module change alters the site-workflow source identity, so every stage of an existing site is recomputed.
 
+## Upstream interface law and five-day supply scale (9 December 2026)
+
+`swb-implicit-upstream-diffusivity-2p-v5` changes two fixed settings of the soil-water kernel. Diffusive exchange across a layer interface uses the diffusivity of the layer the water leaves, so upward flux follows the wetter lower layer; v4 used the upper layer in both directions. The time scale of the supply limits on evaporation and root uptake is five days; it was three. The implicit daily step, the hydraulic functions, the depth-dependent extraction thresholds, the two fitted parameters, the budget terms and the output variables are unchanged. See the [formulation](swb-formulation.md) and its [validation](validation.md).
+
+Use a new output directory and regenerate trajectories; refit diffusivity and root beta where a calibration is used. V4 fitted coefficients are rejected, because both settings change the response to the fitted parameters. Existing immutable GSSM p01/p99 artifacts remain accepted without rewriting their hashes. Outputs and calibration files carry the new attribute `interface_diffusivity` beside `tau_days`. Products written by v4 are evaluated with their pinned source. For comparison, a direct call with the column properties `interface_diffusivity = "upper-layer"` and `supply_tau_days = 3` reproduces a v4 trajectory exactly; configured workflows offer no such switch.
+
 ## Implicit daily step (4 December 2026)
 
 `swb-implicit-depth-extraction-2p-v4` advances each daily record with one backward-Euler step solved by Newton iteration. The hydraulic equations, depth-dependent extraction thresholds, three-day supply relaxation, physical field-capacity initialisation, zero-to-porosity physical bounds and the two fitted parameters are retained. The explicit daily update of v2 and v3 is retired. See the [integration scheme](swb-formulation.md) and its [validation](validation.md).

@@ -25,6 +25,7 @@ if str(ROOT) not in sys.path:
 
 from pysweb.swb import calibrate as calibrate_module
 from pysweb.swb.calibrate import build_parser
+from pysweb.swb.formulation import DEFAULT_DIFF_FACTOR
 
 
 def _forcing_cube(name: str, dates: list[str], value: float = 1.0) -> xr.DataArray:
@@ -193,7 +194,7 @@ def test_calibrate_domain_accepts_noon_stamped_daily_inputs(monkeypatch, tmp_pat
     )
 
     assert output_path.exists()
-    np.testing.assert_array_equal(optimizer_seeds, [[1000., .96 if root_beta is None else root_beta]])
+    np.testing.assert_array_equal(optimizer_seeds, [[DEFAULT_DIFF_FACTOR, .96 if root_beta is None else root_beta]])
 
 
 def test_calibrate_domain_rejects_invalid_rmse_outputs(monkeypatch, tmp_path: Path):
