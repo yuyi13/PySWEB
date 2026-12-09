@@ -122,6 +122,42 @@ def test_similar_pixel_bands_reject_inconsistent_donor_and_interpolate_remainder
         fill_bands(target, [partial], gap, method="kriging")
 
 
+def test_ndvi_sign_guard_withdraws_negative_ndvi_that_the_donor_does_not_show():
+    y, x = np.indices((41, 45))
+    donor = np.array([300 + 0.01 * y + 0.0 * x, np.full(y.shape, 0.20), np.full(y.shape, 0.30)])
+    # Dark pixels unlike any other pixel of the window: no similar pixel exists, so they take the fallback estimate.
+    dark = (y == 11) & (x % 9 == 4)
+    donor[1][dark], donor[2][dark] = 0.05, 0.09
+    # Open water in the donor inside another stripe: its negative NDVI is real and has to survive.
+    water = (y == 25) & (x == 20)
+    donor[1][water], donor[2][water] = 0.06, 0.02
+    # The target scene is darker than the donor, more in the NIR than in the red.
+    raw = donor.copy()
+    raw[1], raw[2] = donor[1] - 0.01, donor[2] - 0.06
+    gap = (y % 14) >= 9
+    target = raw.copy()
+    target[:, gap] = np.nan
+    options = dict(method="similar_pixel", min_common=100, min_similar=20)
+    ndvi = lambda v: (v[2] - v[1]) / (v[2] + v[1])
+    plain = fill_bands(target, [donor], gap, **options)
+    values = np.array([r["values"] for r in plain])
+    assert (plain[1]["method"][dark] == 2).all() and ((ndvi(values)[dark] < 0) & (ndvi(values)[dark] > -1)).all()  # the artefact
+    assert plain[0]["ndvi_sign_withdrawn"] == 0
+    guarded = fill_bands(target, [donor], gap, ndvi_sign_guard=True, **options)
+    for band, item in enumerate(guarded):
+        assert np.isnan(item["values"][dark]).all() and (item["provenance"][dark] == 0).all() and (item["method"][dark] == 0).all()
+        assert item["ndvi_sign_withdrawn"] == int(dark.sum())
+        assert np.isfinite(item["values"][water]).all()
+        np.testing.assert_array_equal(item["values"][~dark], plain[band]["values"][~dark])
+    assert (ndvi(np.array([r["values"] for r in guarded]))[water] < 0).all()
+    # With the interpolation inside the scene the withdrawn pixels are filled from their neighbours.
+    remainder = fill_bands(target, [donor], gap, ndvi_sign_guard=True, spatial_max_run=6, **options)
+    values = np.array([r["values"] for r in remainder])
+    assert (remainder[1]["method"][dark] == 4).all() and (ndvi(values)[dark] > 0).all()
+    with pytest.raises(ValueError, match="similar_pixel"):
+        fill_bands(target, [donor], gap, ndvi_sign_guard=True)
+
+
 def test_daily_support_uses_actual_pixel_observations():
     dates = pd.to_datetime(["2020-01-01", "2020-01-17", "2020-02-02", "2020-02-18"])
     valid = np.array([[True, True], [True, False], [True, False], [True, True]])

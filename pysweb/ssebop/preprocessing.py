@@ -7,13 +7,14 @@ Last updated: 2026-12-09
 Inputs: Immutable scene records, raw QA-bearing rasters, optical masks and acceptance rules.
 Outputs: Physical L7 bands, per-band provenance and identity-bound validation receipts.
 Usage: from pysweb.ssebop.preprocessing import prepare_l7, select_scenes
-Dependencies: numpy, pandas, rasterio, xarray, pysweb
+Dependencies: numpy, pandas, rasterio, rioxarray, xarray, pysweb
 """
 from pathlib import Path
 import numpy as np
 import pandas as pd
 import rasterio
 from rasterio.windows import Window
+import rioxarray  # noqa: F401  (registers the .rio accessor that prepare_l7 uses)
 import xarray as xr
 from pysweb.io.provenance import atomic_json, atomic_netcdf, input_manifest, sha256
 from pysweb.ssebop.gapfill import (local_linear_gapfill, similar_pixel_gapfill, stripe_interpolation,
@@ -168,7 +169,8 @@ def consistent_donors(primary, donors, maximum_sd_K, *, min_common=144):
 
 
 def fill_bands(primary, donors, gaps, *, min_common=144, max_window=31, method="local_linear",
-               min_similar=20, threshold=0.4, spatial_max_run=0, donor_lst_sd_max_K=None):
+               min_similar=20, threshold=0.4, spatial_max_run=0, donor_lst_sd_max_K=None,
+               ndvi_sign_guard=False):
     """Fill LST, red and NIR of the eligible gap pixels and return one result per band.
 
     ``method`` is "local_linear" (each band matched to each donor by local
@@ -179,9 +181,19 @@ def fill_bands(primary, donors, gaps, *, min_common=144, max_window=31, method="
     interpolated across the stripe inside the scene when the run of missing
     rows is at most that long; they carry the provenance value
     ``SPATIAL_PROVENANCE`` and method 4. Other holes remain missing.
+
+    ``ndvi_sign_guard`` (similar pixels only) withdraws a filled pixel whose
+    NDVI is negative where the NDVI of its donor is not: the retrieval reads a
+    negative NDVI as open water, and an estimate may not create that signal.
+    A withdrawn pixel loses all three bands before the interpolation inside
+    the scene, which may fill it from its neighbours; the count is returned
+    as ``ndvi_sign_withdrawn``.
     """
     if method not in ("local_linear", "similar_pixel"):
         raise ValueError("Gap-fill method must be local_linear or similar_pixel")
+    if ndvi_sign_guard and method != "similar_pixel":
+        # Local linear matching may take red and NIR of one pixel from different donors.
+        raise ValueError("The NDVI sign guard requires the similar_pixel method")
     donors = [np.asarray(d, dtype=np.float64) for d in donors]
     rejected = []
     if donor_lst_sd_max_K is not None:
@@ -197,6 +209,20 @@ def fill_bands(primary, donors, gaps, *, min_common=144, max_window=31, method="
             threshold=threshold, min_common=min_common, value_limits=BAND_LIMITS)
         results = [dict(values=joint["values"][b], **{key: joint[key].copy() for key in
                         ("provenance", "window", "common_count", "method")}) for b in range(3)]
+    withdrawn = np.zeros(gaps.shape, dtype=bool)
+    if ndvi_sign_guard:
+        # Almost all such pixels come from the fallback estimate (donor value plus the mean change of the
+        # window, band by band), which can push the NIR of a dark pixel below its red reflectance.
+        values = np.array([r["values"] for r in results])
+        number = results[1]["provenance"]
+        shown_by_donor = np.zeros(gaps.shape, dtype=bool)
+        for index, donor in enumerate(donors, start=2):
+            shown_by_donor |= (number == index) & (_ndvi(donor) < 0)
+        withdrawn = gaps & (number > 1) & (_ndvi(values) < 0) & ~shown_by_donor
+        for result in results:
+            result["values"][withdrawn] = np.nan
+            for key in ("provenance", "window", "common_count", "method"):
+                result[key][withdrawn] = 0
     if spatial_max_run:
         # Anchors are pixels that hold all three bands; a pixel is interpolated in all bands or in none.
         complete = np.all([np.isfinite(r["values"]) for r in results], axis=0)
@@ -211,6 +237,7 @@ def fill_bands(primary, donors, gaps, *, min_common=144, max_window=31, method="
         if not np.array_equal(result["values"][good], primary[b][good]) or np.any((result["provenance"] > 1) & ~gaps):
             raise ValueError("Gap-fill preservation/eligibility contract failed")
         result["rejected_donors"] = rejected
+        result["ndvi_sign_withdrawn"] = int(withdrawn.sum())
     return results
 
 
@@ -267,7 +294,7 @@ def prepare_l7(records, output_dir, config, *, development_end):
     gate_path = output_dir/"validation.json"
     gate = json.loads(gate_path.read_text()) if gate_path.exists() else {}
     options = {k: config[k] for k in ("min_common", "max_window", "method", "min_similar", "threshold",
-                                      "spatial_max_run", "donor_lst_sd_max_K") if k in config}
+                                      "spatial_max_run", "donor_lst_sd_max_K", "ndvi_sign_guard") if k in config}
     donor_options = {k: config[k] for k in ("start", "end", "max_days", "max_donors") if k in config}
     if "donor_sensors" in config:
         donor_options["sensors"] = donor_sensors
@@ -331,6 +358,7 @@ def prepare_l7(records, output_dir, config, *, development_end):
             donors=json.dumps([d["scene_id"] for d in donors]), validation_receipt=str(gate_path),
             gapfill_method=options.get("method", "local_linear"),
             rejected_donors=json.dumps([donors[i]["scene_id"] for i in results[0].get("rejected_donors", [])]),
+            ndvi_sign_withdrawn=int(results[0].get("ndvi_sign_withdrawn", 0)),
             scientific_status="spatiotemporal estimates; residual holes remain unavailable")
         ds = ds.rio.write_crs(profile["crs"]).rio.write_transform(transform)
         # Lossless compression: the uncompressed fields of one 47 km window take about 100 MB. The settings are
