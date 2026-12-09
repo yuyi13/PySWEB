@@ -37,12 +37,13 @@ SOIL_COLOURS = ("#A0522D", "#CD853F", "#F4A460", "#F5DEB3", "#98FB98", "#87CEEB"
 LAYER_EDGES_MM = (0.0, 50.0, 150.0, 300.0, 600.0, 1000.0)
 MONTH_NAMES = {1: "January", 2: "February", 3: "March", 4: "April", 5: "May", 6: "June", 7: "July",
                8: "August", 9: "September", 10: "October", 11: "November", 12: "December"}
-UNIT_SM = r"m$^{3}$ m$^{-3}$"
-UNIT_FLUX = r"mm day$^{-1}$"
+# Unicode superscripts keep the units in the page font; a glyph that the font lacks comes from the fallback.
+UNIT_SM = "m³ m⁻³"
+UNIT_FLUX = "mm day⁻¹"
 
 
 def _pyplot():
-    """Import matplotlib with the page font; mathtext superscripts use the same family."""
+    """Import matplotlib with the page font and a fallback font for glyphs that it lacks."""
     import logging
     import matplotlib
     matplotlib.use("Agg")
@@ -52,11 +53,12 @@ def _pyplot():
     logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)
     available = {f.name for f in font_manager.fontManager.ttflist}
     font = next((name for name in ("Arial", "Liberation Sans", "Arimo", "DejaVu Sans") if name in available), "DejaVu Sans")
+    # Arial has no superscript minus; matplotlib takes a missing glyph from the next family of the list.
+    family = [font] if font == "DejaVu Sans" else [font, "DejaVu Sans"]
     plt.rcParams.update({
-        "font.family": font, "font.size": FS, "axes.labelsize": FS, "axes.titlesize": FS,
+        "font.family": family, "font.size": FS, "axes.labelsize": FS, "axes.titlesize": FS,
         "xtick.labelsize": FS, "ytick.labelsize": FS, "legend.fontsize": FS,
-        "mathtext.fontset": "custom", "mathtext.rm": font, "mathtext.it": f"{font}:italic", "mathtext.bf": f"{font}:bold",
-        "mathtext.default": "regular", "pdf.fonttype": 42, "ps.fonttype": 42,
+        "pdf.fonttype": 42, "ps.fonttype": 42,
         "axes.spines.top": False, "axes.spines.right": False, "axes.linewidth": 0.6,
         "xtick.major.width": 0.6, "ytick.major.width": 0.6, "xtick.major.size": 3, "ytick.major.size": 3,
         "savefig.bbox": None})
