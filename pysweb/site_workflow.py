@@ -3,7 +3,7 @@ Script: site_workflow.py
 Objective: Compose resumable site stages around the maintained scientific APIs.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-23
-Last updated: 2026-12-09
+Last updated: 2026-12-10
 Inputs: Portable site JSON plan, scientific TOML, immutable inputs and observations.
 Outputs: Stage receipts, validated products, evaluation, figures and site manifests.
 Usage: python workflows/run_site.py --plan site.json --stages compute
@@ -117,6 +117,8 @@ def science_identity(plan):
     for section in ('soil', 'model'):
         cfg[section].pop('reference_file', None)
     cfg['landsat'].pop('manifest_file', None)
+    if cfg['landsat'].get('cross_sensor') == 'none':
+        del cfg['landsat']['cross_sensor']
     manifest = Path(plan['config_values']['landsat']['manifest_file'])
     catalogue = json.loads(manifest.read_text()) if manifest.exists() else {'scenes': []}
     if not manifest.exists() and not plan.get('acquire_missing_sources'):
@@ -330,6 +332,7 @@ def retrieve(plan):
     r = cfg['forcing']['retrieval']
     records = json.loads(Path(cfg['landsat']['manifest_file']).read_text())['scenes']
     windows = cfg['landsat'].get('sensor_windows')
+    reflectance = {'cross_sensor': cfg['landsat']['cross_sensor']} if 'cross_sensor' in cfg['landsat'] else {}
     selected = select_scenes(records, cfg['run']['sensors'], plan.get('catalogue_start','2013-01-01'),
                              cfg['run']['end'], sensor_windows=windows, wrs=cfg['landsat']['wrs'])
     products = {}
@@ -351,7 +354,7 @@ def retrieve(plan):
                              sensor_windows=windows, wrs=cfg['landsat']['wrs'])
         # Same raster cache limit as the scene processing below.
         with rasterio.Env(GDAL_CACHEMAX=256*1024**2):
-            products = prepare_l7(pool, base/'l7_preprocessed', rule, development_end=plan['development_end'])
+            products = prepare_l7(pool, base/'l7_preprocessed', rule, development_end=plan['development_end'], **reflectance)
     grid = centered_template(open_template(r['template_file']), cfg['run']['center'], cfg['run']['chip_size_m'])
     extent = cfg['run']['extent']
     if plan.get('derive_physical_reference'):
@@ -366,7 +369,7 @@ def retrieve(plan):
         run_scene_workflow(date_range=f"{cfg['run']['start']} to {cfg['run']['end']}",
             scene_files=[s['file'] for s in selected], gapfill_products=products, dem=r['dem_file'],
             output_dir=base/'ssebop', extent=extent, protocol=r,
-            reconstruction=cfg['forcing']['reconstruction'], workers=workers, tcold_options=cfg['ssebop'])
+            reconstruction=cfg['forcing']['reconstruction'], workers=workers, tcold_options=cfg['ssebop'], **reflectance)
     atomic_json(base/'selected-scenes.json', dict(scenes=selected))
     prepared = [p for p in (base/'l7_preprocessed').rglob('*') if p.is_file()] if products else []
     return [p for p in (base/'ssebop').rglob('*') if p.is_file()] + [base/'selected-scenes.json'] + prepared

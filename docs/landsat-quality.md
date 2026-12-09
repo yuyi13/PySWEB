@@ -51,8 +51,7 @@ The sensor argument to `landsat_c2_qa_mask` now supports `LT05`, `LE07`,
 thermal/red/NIR mapping. Landsat 5/7 uses ST_B6, SR_B3 and SR_B4; QA_PIXEL
 bit 2 is unused. Requiring QA_RADSAT zero excludes Landsat 7 dropped pixels.
 The scene API recognises ST_B6 as the older-sensor QA convention. These rules
-retain missing SLC/thermal support and do not perform cross-sensor spectral
-harmonisation. See the official [Landsat 5 catalogue](https://developers.google.com/earth-engine/datasets/catalog/LANDSAT_LT05_C02_T1_L2)
+retain missing SLC/thermal support. See the official [Landsat 5 catalogue](https://developers.google.com/earth-engine/datasets/catalog/LANDSAT_LT05_C02_T1_L2)
 and [Landsat 7 catalogue](https://developers.google.com/earth-engine/datasets/catalog/LANDSAT_LE07_C02_T1_L2).
 
 `pysweb.io.ee_export.download_geotiff` downloads one explicit image using
@@ -64,6 +63,24 @@ Use bounded requests within Earth Engine's direct-download limits; callers
 remain responsible for immutable scene selection, tiling, cached provenance
 and inspecting cross-sensor support.
 
+
+## Optional conversion to Landsat 8 OLI reflectance
+
+Set `cross_sensor = "roy2016"` in `[landsat]` to convert scaled Landsat 7 ETM+
+surface reflectance before calculating NDVI. Roy et al. derived the following
+ordinary least squares functions from pre-Collection data over the conterminous
+United States. [Roy et al. (2016), *Remote Sensing of Environment* 185, 57–70, doi:10.1016/j.rse.2015.12.024](https://doi.org/10.1016/j.rse.2015.12.024)
+
+| Band | OLI-equivalent surface reflectance |
+| --- | --- |
+| Red | `0.0061 + 0.9047 × ETM+ red` |
+| Near infrared | `0.0412 + 0.8462 × ETM+ near infrared` |
+
+PySWEB applies the same functions to Landsat 5 TM. Landsat 8 and 9 retain
+their native reflectance. For gap filling, the conversion applies to the
+Landsat 7 target and to Landsat 5 and 7 donors before withholding and filling.
+Retrieval uses the reflectances stored in the verified product and requires
+its method to match the request. The default is no conversion (`"none"`).
 
 ## Mixed sensors and reference ET
 

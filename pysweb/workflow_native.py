@@ -3,7 +3,7 @@ Script: workflow_native.py
 Objective: Orchestrate native downloads, GSSM calibration and shared Landsat-grid products.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-17
-Last updated: 2026-12-09
+Last updated: 2026-12-10
 Inputs: Validated workflow configuration and selected execution stages.
 Outputs: Two final NetCDFs, coarse calibration inputs, parameters and grid checks.
 Usage: pysweb workflow --config examples/workflow.toml
@@ -18,6 +18,7 @@ from pysweb.contracts import month_bounds
 from pysweb.io.grids import open_template, subset_template, centered_template
 from pysweb.io.products import crop_product, assert_identical_grids
 from pysweb.io.provenance import atomic_json
+from pysweb.ssebop.quality import validate_cross_sensor
 from pysweb.swb.spinup import enabled_spinup
 
 
@@ -110,6 +111,7 @@ def native_plan(config, stages):
         if run['state_timing'] != 'start':
             raise ValueError('Verified spin-up workflow requires start-of-day states')
     landsat = config.get('landsat', {})
+    validate_cross_sensor(landsat.get('cross_sensor', 'none'))
     if landsat.get('gapfill'):
         # With partition "both" the rule may extend into the holdout period: a target and its donors then stay
         # on one side of the development boundary (see prepare_l7), so the boundary itself is still required.
@@ -197,9 +199,12 @@ def run_native(config, stages, dry_run=False):
     download_extent = buffered_extent(extent,run.get('processing_buffer_m',14400))
     met = prepared/'met/era5land/stack'
     period = f'{start} to {end}'
+    selection = dict(config.get('landsat', {}))
+    # Reflectance conversion also applies when scenes come from the local directory without a manifest.
+    cross_sensor = selection.pop('cross_sensor', 'none')
     if 'prepare' in stages:
         retrieval = config.get('forcing', {}).get('retrieval')
-        if retrieval and config.get('landsat'):
+        if retrieval and selection:
             import os
             from pysweb.io.acquisition import prepare_native_sources
             job_directory = os.environ.get('PBS_JOBFS') or os.environ.get('TMPDIR')
@@ -227,9 +232,10 @@ def run_native(config, stages, dry_run=False):
             retrieval = config.get('forcing', {}).get('retrieval', {})
             options.setdefault('landcover', retrieval.get('landcover_file',
                 str(Path(retrieval.get('dem_file', prepared/'dem/nasadem.tif')).parent/'worldcover_v200_2021.tif')))
-        if config.get('landsat'):
+        if cross_sensor != 'none':
+            options['cross_sensor'] = cross_sensor
+        if selection:
             from pysweb.ssebop.preprocessing import select_scenes, prepare_l7
-            selection = config['landsat']
             ledger = json.loads(Path(selection['manifest_file']).read_text())
             records = ledger['scenes'] if isinstance(ledger, dict) else ledger
             selected = select_scenes(records, run['sensors'], start, end,
@@ -242,7 +248,8 @@ def run_native(config, stages, dry_run=False):
                 # The pool holds the Landsat 7 targets and the scenes of every mission the rule names as donors.
                 donors = select_scenes(records, sorted({'LE07', *rule.get('donor_sensors', ['LE07'])}), rule['start'], rule['end'],
                     sensor_windows=selection.get('sensor_windows'), wrs=selection.get('wrs'))
-                options['gapfill_products'] = prepare_l7(donors, base/'l7_preprocessed', rule, development_end=boundary)
+                options['gapfill_products'] = prepare_l7(donors, base/'l7_preprocessed', rule,
+                    development_end=boundary, cross_sensor=cross_sensor)
             atomic_json(base/'selected-scenes.json', dict(scenes=selected, rule='cloud_cover then immutable scene_id'))
         else:
             options['scene_files'] = _cached_scene_files(prepared/'landsat', run['sensors'], start, end,
@@ -258,7 +265,7 @@ def run_native(config, stages, dry_run=False):
         retrieval = config.get('forcing', {}).get('retrieval')
         if retrieval:
             from pysweb.ssebop.scene_protocol import run_scene_workflow
-            if not config.get('landsat'):
+            if not selection:
                 raise ValueError('Configured scene protocol requires an immutable scene manifest')
             scene_protocol = {**retrieval, 'development_end': boundary}
             if 'aoi_bounds' in run:
@@ -266,6 +273,7 @@ def run_native(config, stages, dry_run=False):
             run_scene_workflow(date_range=period,scene_files=options['scene_files'],
                 gapfill_products=options.get('gapfill_products',{}),dem=retrieval['dem_file'],
                 output_dir=internal,extent=extent,protocol=scene_protocol,
+                cross_sensor=cross_sensor,
                 tcold_options={key:value for key,value in options.items() if key.startswith('tcold_') or key == 'landcover'},
                 reconstruction=config['forcing']['reconstruction'],workers=run['workers'])
         else:

@@ -4,14 +4,17 @@ Script: test_multisensor_quality.py
 Objective: Check sensor-specific band mappings, unused cirrus bits and Landsat 7 dropped-pixel handling.
 Author: Yi Yu (with assistance from Codex)
 Created: 2026-10-17
-Last updated: 2026-10-22
+Last updated: 2026-12-10
 Inputs: Independently specified Collection 2 bit-field fixtures.
 Outputs: pytest assertions.
 Usage: pytest tests/ssebop/test_multisensor_quality.py
 Dependencies: numpy, pytest, pysweb.
 """
+import numpy as np
 import pytest
-from pysweb.ssebop.quality import landsat_c2_qa_mask, landsat_c2_l2_bands
+import rasterio
+import xarray as xr
+from pysweb.ssebop.quality import convert_landsat_reflectance, landsat_c2_qa_mask, landsat_c2_l2_bands
 
 
 def test_sensor_bands_and_unused_bit():
@@ -56,3 +59,61 @@ def test_reference_type_mismatch_requires_explicit_conversion():
         et_from_fraction(np.array([.5]), np.array([4.]), fraction_type="alfalfa", reference_type="grass")
     result = et_from_fraction(np.array([.5,np.nan]), np.array([6.,6.]), fraction_type="alfalfa", reference_type="alfalfa")
     np.testing.assert_equal(result, [3.,np.nan])
+
+
+@pytest.mark.parametrize("sensor", ["LT05", "LE07", "LC08", "LC09"])
+def test_cross_sensor_reflectance(sensor):
+    red, nir = np.array([0.10]), np.array([0.30])
+    for method in (None, "none"):
+        r, n = convert_landsat_reflectance(red, nir, sensor, method)
+        assert r is red and n is nir
+    r, n = convert_landsat_reflectance(red, nir, sensor, "roy2016")
+    if sensor in ("LT05", "LE07"):
+        np.testing.assert_allclose([r, n], [[0.09657], [0.29506]])
+    else:
+        assert r is red and n is nir
+    with pytest.raises(ValueError, match="cross_sensor"):
+        convert_landsat_reflectance(red, nir, sensor, "unknown")
+    with pytest.raises(ValueError, match="sensor"):
+        convert_landsat_reflectance(red, nir, "unknown", "none")
+
+
+@pytest.mark.parametrize("sensor", ["LE07", "LC08"])
+def test_cross_sensor_raw_scene(sensor, tmp_path, monkeypatch):
+    from pathlib import Path
+    from pysweb.ssebop import api
+    from tests.ssebop.test_quality import write_scene
+    path = tmp_path / f"{sensor}_2017-01-01.tif"
+    write_scene(path)
+    with rasterio.open(path, "r+") as dst:
+        dst.descriptions = (*landsat_c2_l2_bands(sensor), "QA_PIXEL", "QA_RADSAT")
+    template = api.read_geotiff_bands(str(path))[landsat_c2_l2_bands(sensor)[0]]
+    dt = xr.full_like(template, 8.).expand_dims(dayofyear=[1])
+    monkeypatch.setattr(api, "tcold_fano_simple_xr", lambda lst, ndvi, dt, **kw: lst - 4.)
+    args = dict(tif_path=str(path), lst_band="auto", ndvi_band="ndvi", red_band="auto", nir_band="auto",
+                apply_water_mask=False, water_mask=None, dt_clim=dt, template_crs=template.rio.crs,
+                etf_dir=str(tmp_path), ndvi_dir=str(tmp_path), tcold_method="legacy")
+    plain, converted = [], []
+    for options, outputs in (({}, plain), ({"cross_sensor": "roy2016"}, converted)):
+        _, etf, ndvi = api.process_landsat_scene(**args, **options)
+        method = options.get("cross_sensor", "none")
+        red, nir = .075, .13  # Scaled values of the two clear-pixel digital numbers.
+        if sensor == "LE07" and method == "roy2016":
+            red, nir = .0061 + .9047 * red, .0412 + .8462 * nir
+        with xr.open_dataset(tmp_path / "auxiliary_2017-01-01.nc") as ds:
+            assert ds.attrs["cross_sensor"] == method
+            for name, expected in (("red_reflectance", red), ("nir_reflectance", nir),
+                                   ("ndvi_observed", (nir - red) / (nir + red))):
+                np.testing.assert_allclose(ds[name][0, 0], expected, rtol=1e-6)
+                assert ds[name].count() == 1
+            outputs.extend(ds[name].values.tobytes() for name in sorted(ds.data_vars))
+        with rasterio.open(ndvi) as src:
+            np.testing.assert_allclose(src.read(1)[0, 0], (nir - red) / (nir + red), rtol=1e-6)
+        outputs.extend(Path(p).read_bytes() for p in (etf, ndvi))
+    if sensor == "LC08":
+        assert converted == plain
+    else:
+        with rasterio.open(path, "r+") as dst:
+            dst.set_band_description(2, "ndvi")
+        with pytest.raises(ValueError, match="precomputed NDVI"):
+            api.process_landsat_scene(**args, cross_sensor="roy2016")

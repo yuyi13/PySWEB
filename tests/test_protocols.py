@@ -3,7 +3,7 @@ Script: test_protocols.py
 Objective: Verify holdout isolation, donor restrictions, spin-up and evaluation contracts.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-17
-Last updated: 2026-12-09
+Last updated: 2026-12-10
 Inputs: Small deterministic synthetic scenes, forcing and observation arrays.
 Outputs: Scientific protocol regression assertions.
 Usage: python -m pytest tests/test_protocols.py
@@ -477,6 +477,88 @@ def test_l7_file_gate_and_receipt_reject_mutation(tmp_path):
         read_verified_product(outputs[records[0]['file']],records[0]['file'])
 
 
+def test_cross_sensor_gapfill_products_and_retrieval(tmp_path, monkeypatch):
+    import rasterio
+    from rasterio.transform import from_origin
+    from pysweb.ssebop.api import process_landsat_scene
+    from pysweb.ssebop.preprocessing import prepare_l7, read_verified_product
+    from pysweb.ssebop.quality import landsat_c2_l2_bands
+
+    records = []
+    profile = dict(driver="GTiff", width=13, height=9, crs="EPSG:32655", transform=from_origin(400005, 3800005, 30, 30))
+    columns = [3, 6, 9]
+    donor_sensors = ["LE07", "LT05", "LC08"]
+    for i, sensor in enumerate(["LE07", *donor_sensors]):
+        date = f"2014-01-0{i+1}"
+        raw = tmp_path / f"{sensor}_{date}.tif"
+        record = {**scene(raw.stem, date, sensor=sensor), "file": str(raw)}
+        values = np.stack([np.full((9, 13), dn, dtype="uint16") for dn in (40000, 15000, 20000, 0, 0)])
+        # Each donor has a known optical increment at exactly one of the target gaps.
+        values[:3, 3, columns] = 0
+        if i:
+            values[:3, 3, columns[i-1]] = [40000, 16000, 21000]
+        if i == 1:
+            # A known donor NIR error on the shifted stripe also tests the units used by withholding.
+            values[2, 5, columns] += 1000
+        with rasterio.open(raw, "w", count=5, dtype="uint16", **profile) as dst:
+            dst.write(values)
+            dst.descriptions = (*landsat_c2_l2_bands(sensor), "QA_PIXEL", "QA_RADSAT")
+        if sensor == "LE07":
+            gap = np.zeros((9, 13), dtype="uint8")
+            if i == 0:
+                gap[3, columns] = 1
+            mask = tmp_path / f"{raw.stem}_gap.tif"
+            with rasterio.open(mask, "w", count=2, dtype="uint8", **profile) as dst:
+                dst.write(np.stack([gap, np.ones_like(gap)]))
+            record["gap_mask_file"] = str(mask)
+        records.append(record)
+
+    config = dict(start="2014-01-01", end="2014-12-31", donor_sensors=donor_sensors,
+        min_common=4, max_window=3, skip_complete=True, validation=dict(years=[2014],
+        allow_missing_half_years=True, minimum_passed_scenes=1, stripe_shift_rows=2, border_pixels=0,
+        min_scored_pixels=3, minimum_fill_fraction=1., LST_RMSE_max_K=.001, LST_absolute_bias_max_K=.001, NDVI_RMSE_max=.05))
+    folder = tmp_path / "processed"
+    target = records[0]["file"]
+    identities = []
+    for options in ({}, {"cross_sensor": "roy2016"}, {"cross_sensor": "none"}):
+        method = options.get("cross_sensor", "none")
+        products = prepare_l7(records, folder, config, development_end=config["end"], **options)
+        product = read_verified_product(products[target], target)
+        identities.append(product.attrs["gapfill_identity"])
+        assert product.attrs["cross_sensor"] == method
+        assert product.scan_gap_candidate.sum() == 3
+        for name, base, intercept, slope in (("red_reflectance", .2125, .0061, .9047),
+                                             ("nir_reflectance", .35, .0412, .8462)):
+            level = intercept + slope * base if method == "roy2016" else base
+            np.testing.assert_allclose(product[name][0, 0], level)
+            gain = slope if method == "roy2016" else 1.
+            np.testing.assert_allclose(product[name][3, columns], level + .0275 * np.array([gain, gain, 1.]))
+        r, n = float(product.red_reflectance[0, 0]), float(product.nir_reflectance[0, 0])
+        n_est = n + .0275 * (.8462 if method == "roy2016" else 1.)
+        expected_rmse = (n_est - r) / (n_est + r) - (n - r) / (n + r)
+        gate = json.loads((folder / "validation.json").read_text())
+        np.testing.assert_allclose(gate["checks"][0]["NDVI_RMSE"], expected_rmse)
+        delta = xr.full_like(product.lst_K, 10.).expand_dims(dayofyear=[1])
+        args = dict(tif_path=target, lst_band="auto", ndvi_band="ndvi", red_band="auto", nir_band="auto",
+            apply_water_mask=False, water_mask=None, dt_clim=delta, template_crs=product.rio.crs,
+            etf_dir=str(tmp_path), ndvi_dir=str(tmp_path), gapfill_product=products[target], tcold_method="legacy")
+        if options.get("cross_sensor") == "none":
+            # Legacy products carried the same numerical fields without a method attribute.
+            del product.attrs["cross_sensor"]
+            monkeypatch.setattr("pysweb.ssebop.preprocessing.read_verified_product", lambda *args: product)
+        other = "roy2016" if method == "none" else "none"
+        with pytest.raises(ValueError, match="cross_sensor"):
+            process_landsat_scene(**args, cross_sensor=other)
+        process_landsat_scene(**args, **options)
+        with xr.open_dataset(tmp_path / "auxiliary_2014-01-01.nc") as ds:
+            assert ds.attrs["cross_sensor"] == method
+            np.testing.assert_array_equal(ds.red_reflectance, product.red_reflectance)
+            np.testing.assert_array_equal(ds.nir_reflectance, product.nir_reflectance)
+            red, nir = product.red_reflectance, product.nir_reflectance
+            np.testing.assert_allclose(ds.ndvi_observed, (nir - red) / (nir + red))
+    assert identities[0] == identities[2] and identities[0] != identities[1]
+
+
 def test_l7_similar_pixel_products_use_other_missions_on_both_sides_of_the_boundary(tmp_path):
     import rasterio
     from rasterio import Affine
@@ -635,6 +717,15 @@ def test_screened_scene_workflow_offline(tmp_path):
             dem=str(dem),output_dir=tmp_path/'early',extent=extent,
             protocol={**protocol,'require_supported_start':True},
             reconstruction=dict(acquisition_max_gap_days=64,boundary_carry=True),workers=1)
+    previous = json.loads(receipt.read_text())
+    assert 'cross_sensor' not in previous['config']
+    converted = run_scene_workflow(date_range='2014-06-01 to 2014-06-05', scene_files=scenes, gapfill_products={},
+        dem=str(dem), output_dir=tmp_path/'converted', extent=extent, protocol=protocol, cross_sensor='roy2016',
+        reconstruction=dict(acquisition_max_gap_days=64, boundary_carry=True))
+    current = json.loads(receipt.read_text())
+    assert current['config']['cross_sensor'] == 'roy2016' and current['fingerprint'] != previous['fingerprint']
+    with xr.open_dataset(converted) as ds:
+        assert ds.attrs['cross_sensor'] == 'roy2016'
 
 
 @pytest.mark.parametrize("spinup_enabled", [True, False])

@@ -1,5 +1,9 @@
 # Changelog
 
+## Landsat 5 and 7 reflectance conversion — 2026-12-10
+
+- Add the optional `landsat.cross_sensor = "roy2016"` conversion of scaled red and near-infrared reflectance to the Landsat 8 OLI equivalent before gap filling and NDVI calculation. The default is `"none"`.
+
 ## Landsat 7 scan-gap module for the site workflow — 2026-12-09
 
 - Add `pysweb.ssebop.gapfill.similar_pixel_gapfill`, a similar-pixel fill after the neighbourhood similar pixel interpolator of Chen et al. (2011): all bands of a gap pixel are estimated together from the pixels of the window that resemble it in a donor scene, as a blend of their target values and of the donor value corrected by their change. Add `stripe_interpolation`, a linear interpolation across short runs of missing rows inside one scene. Both keep original pixels exactly, record the donor, the estimator, the window and the support of every pixel, and leave other holes missing. The kernel is compiled with Numba when it is installed and runs the same statements interpreted without it.

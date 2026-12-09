@@ -3,7 +3,7 @@ Script: scene_protocol.py
 Objective: Retrieve padded native scenes using bounded development climatology and acceptance gates.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-17
-Last updated: 2026-12-07
+Last updated: 2026-12-10
 Inputs: Native meteorology, DEM, Landsat fields and configured padding/climatology rules.
 Outputs: Calendar-day dT, local-anchor fractions and independently screened retrievals.
 Usage: from pysweb.ssebop.scene_protocol import calendar_day_dt, screened_fraction
@@ -149,6 +149,8 @@ def _retrieve_scene_impl(path):
         paths.append(gapfill)
     config = dict(tcold=context['tcold_options'], padding=context['padding'], climatology_start=context['meteorology']['start'],
                   climatology_end=context['meteorology']['end'], template=context['template_identity'])
+    if context['cross_sensor'] != 'none':
+        config['cross_sensor'] = context['cross_sensor']
     manifest = input_manifest(config, paths)
     outputs = [folder/'etf'/f'auxiliary_{date}.nc', folder/'etf'/f'etf_{date}.tif', folder/'ndvi'/f'ndvi_{date}.tif']
     receipt = folder/f'{date}.json'
@@ -161,7 +163,7 @@ def _retrieve_scene_impl(path):
         None, context['template'].rio.crs, str(folder/'etf'), str(folder/'ndvi'),
         tcold_config=config_from_options(context['tcold_options']),
         tcold_method=context['tcold_options']['tcold_method'], landcover=context['landcover'],
-        gapfill_product=gapfill, output_template=context['template'],
+        gapfill_product=gapfill, output_template=context['template'], cross_sensor=context['cross_sensor'],
         meteorology_context=context['meteorology'], padding_protocol=context['padding'])
     atomic_json(receipt, {**manifest, 'outputs': {str(p): sha256(p) for p in outputs}})
     return result
@@ -186,7 +188,7 @@ def scene_support_calendar(fractions, support_aoi=None):
 
 
 def run_scene_workflow(*, date_range, scene_files, gapfill_products, dem,
-                       output_dir, extent, protocol, reconstruction, workers=1, tcold_options=None):
+                       output_dir, extent, protocol, reconstruction, workers=1, tcold_options=None, cross_sensor='none'):
     """Configured bounded-memory retrieval with persistent shared scene caching.
 
     The meteorology files explicitly cover the climatology and actual model
@@ -226,7 +228,7 @@ def run_scene_workflow(*, date_range, scene_files, gapfill_products, dem,
     context = dict(template=template, template_identity=dict(crs=str(template.rio.crs),
         transform=list(template.rio.transform())[:6], shape=list(template.shape)),
         cache=str(cache), met_paths=met_paths, gapfill_products=gapfill_products,
-        tcold_options=tcold_options, landcover=landcover,
+        tcold_options=tcold_options, landcover=landcover, cross_sensor=cross_sensor,
         meteorology=dict(fields={k:meteorology[k] for k in ('tmax','tmin','rs','ea')},
             dem=str(dem), start=protocol['climatology_start'], end=protocol['climatology_end']),
         padding=protocol['padding'])
@@ -287,7 +289,7 @@ def run_scene_workflow(*, date_range, scene_files, gapfill_products, dem,
     from pysweb.components import COMPONENT_SCHEMA
     result = result.rio.write_crs(template.rio.crs).rio.write_transform(template.rio.transform())
     result.attrs.update(component_schema=COMPONENT_SCHEMA, selected_scenes='\n'.join(map(str,scene_files)),
-        tcold_method=tcold_options['tcold_method'],
+        tcold_method=tcold_options['tcold_method'], cross_sensor=cross_sensor,
         tcold_algorithm=FANO_VERSION if tcold_options['tcold_method'] == 'worldcover_fano' else 'legacy-local-fano',
         climatology_start=protocol['climatology_start'], climatology_end=protocol['climatology_end'],
         climatology_calendar='month/day; Feb29 uses Feb28/Mar1', development_end=boundary,
@@ -311,6 +313,9 @@ def run_scene_workflow(*, date_range, scene_files, gapfill_products, dem,
             field.attrs.pop('_FillValue', None)
             encoding[name]['_FillValue'] = None
     atomic_netcdf(result,path,encoding=encoding)
-    save_output_manifest(path,input_manifest(dict(protocol=protocol,reconstruction=reconstruction,tcold=tcold_options),
+    config = dict(protocol=protocol, reconstruction=reconstruction, tcold=tcold_options)
+    if cross_sensor != 'none':
+        config['cross_sensor'] = cross_sensor
+    save_output_manifest(path,input_manifest(config,
         [*scene_files,*met_paths,dem,*gapfill_products.values(), *([landcover] if landcover else [])]))
     return path

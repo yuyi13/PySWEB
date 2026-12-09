@@ -1,5 +1,18 @@
 # Validation
 
+## Landsat cross-sensor reflectance
+
+| Test | Cases passed |
+| --- | ---: |
+| `test_cross_sensor_reflectance` | 4 |
+| `test_cross_sensor_raw_scene` | 2 |
+| `test_cross_sensor_gapfill_products_and_retrieval` | 1 |
+| `test_cross_sensor_plan_validation` | 1 |
+| `test_landsat7_enters_retrieval_only_through_the_gap_rule` | 1 |
+| `test_screened_scene_workflow_offline` | 1 |
+
+The full suite had 631 passed, 0 failed and 28 skipped.
+
 ## Landsat 7 scan-gap module, 9 December 2026
 
 Status: on branch `feat/landsat7-scan-gap-20261209`. The module has been run on the downloaded Landsat 7 scenes of six pilot sites. No site has run the complete workflow with Landsat 7, and the accuracy of the retrieved evapotranspiration over filled pixels has not been evaluated.

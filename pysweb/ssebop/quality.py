@@ -1,16 +1,22 @@
 #!/usr/bin/env python3
 """
 Script: quality.py
-Objective: Decode Landsat Collection 2 pixel and saturation quality consistently for local workflows.
+Objective: Map Landsat Collection 2 bands, decode pixel quality and convert scaled optical reflectance.
 Author: Yi Yu (with assistance from Codex)
 Created: 2026-10-16
-Last updated: 2026-10-17
-Inputs: QA_PIXEL and QA_RADSAT arrays from Landsat 5/7/8/9 Collection 2 Level 2.
-Outputs: Boolean valid-pixel mask without changing or filling source observations.
+Last updated: 2026-12-10
+Inputs: Landsat 5/7/8/9 sensor code, QA arrays or scaled red and near-infrared reflectance.
+Outputs: Band names, valid-pixel mask or red and near-infrared surface reflectance.
 Usage: from pysweb.ssebop.quality import landsat_c2_qa_mask
 Dependencies: numpy
 """
 import numpy as np
+
+
+# Intercept and slope for scaled surface reflectance (Roy et al. 2016, ETM+ to OLI OLS).
+CROSS_SENSOR_COEFFICIENTS = {
+    "roy2016": {"red": (0.0061, 0.9047), "nir": (0.0412, 0.8462)},
+}
 
 
 def landsat_c2_l2_bands(sensor):
@@ -21,6 +27,25 @@ def landsat_c2_l2_bands(sensor):
     if sensor not in names:
         raise ValueError(f'Unsupported Landsat Collection 2 sensor: {sensor}')
     return names[sensor]
+
+
+def validate_cross_sensor(method):
+    if method not in ("none", *CROSS_SENSOR_COEFFICIENTS):
+        raise ValueError(f"Unknown Landsat cross_sensor method: {method!r}")
+
+
+def convert_landsat_reflectance(red, nir, sensor, method="none"):
+    """Convert scaled TM/ETM+ red and NIR reflectance to the OLI equivalent."""
+    thermal, _, _ = landsat_c2_l2_bands(sensor)
+    if method is None:
+        method = "none"
+    validate_cross_sensor(method)
+    if method == "none" or thermal == "ST_B10":
+        return red, nir
+    coefficients = CROSS_SENSOR_COEFFICIENTS[method]
+    red_intercept, red_slope = coefficients["red"]
+    nir_intercept, nir_slope = coefficients["nir"]
+    return red_intercept + red_slope * red, nir_intercept + nir_slope * nir
 
 
 def landsat_c2_qa_mask(qa_pixel, qa_radsat, *, exclude_water=True, sensor="LC08"):
