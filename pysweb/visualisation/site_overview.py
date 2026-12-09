@@ -85,24 +85,29 @@ def operator_layer(operator):
     return "other"
 
 
-def read_package(package):
-    """Read the evaluation records of one site package."""
+def read_package(package, maps_dir=None):
+    """Read the evaluation records of one site package.
+
+    ``maps_dir`` names a folder with ``map_metadata.json`` and ``maps_<year>.npz`` that replace the maps of the
+    package (for example maps recomputed for another storage depth).
+    """
     package = Path(package)
     data = package / "evaluation"
+    maps_dir = Path(maps_dir) if maps_dir is not None else data
     evaluation = json.loads((data / "observation_evaluation.json").read_text())
     frame = pd.read_csv(data / "point_series.csv", index_col=0, parse_dates=True, float_precision="round_trip")
     for column in ("continuous_trajectory_valid", "paired_valid"):
         frame[column] = frame[column].astype(str).eq("True")
     pairs = pd.read_csv(data / "observation_pairs.csv.gz", parse_dates=["date"], float_precision="round_trip")
     table = data / "observation_metrics.csv"
-    maps_meta = json.loads((data / "map_metadata.json").read_text())
+    maps_meta = json.loads((maps_dir / "map_metadata.json").read_text())
     return dict(
         metadata=json.loads((package / "metadata.json").read_text()), evaluation=evaluation, frame=frame,
         pairs=pairs[pairs.qc.eq("clean")].copy(),
         scores=pd.read_csv(table) if table.exists() else None,
         point=json.loads((data / "point_operator.json").read_text()),
         hydraulics=json.loads((data / "hydraulics.json").read_text()),
-        maps=dict(np.load(data / f"maps_{maps_meta['year']}.npz")), maps_meta=maps_meta)
+        maps=dict(np.load(maps_dir / f"maps_{maps_meta['year']}.npz")), maps_meta=maps_meta)
 
 
 def check_scores(pairs, scores, tolerance=1e-9):
@@ -171,7 +176,7 @@ def nice_upper(value, steps=(1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10)):
     return float(next(step * power for step in steps if step * power >= value - 1e-12))
 
 
-def render_site_overview(package, output_dir, *, formats=("png", "pdf"), dpi=DPI):
+def render_site_overview(package, output_dir, *, formats=("png", "pdf"), dpi=DPI, maps_dir=None):
     """Draw the overview figure of one site package and return the plotted statistics."""
     plt, font = _pyplot()
     import matplotlib.dates as mdates
@@ -182,7 +187,7 @@ def render_site_overview(package, output_dir, *, formats=("png", "pdf"), dpi=DPI
     from matplotlib.ticker import MaxNLocator
     from matplotlib.text import Text
 
-    site = read_package(package)
+    site = read_package(package, maps_dir)
     frame, pairs, evaluation = site["frame"], site["pairs"], site["evaluation"]
     metadata, hydraulics, point = site["metadata"], site["hydraulics"], site["point"]
     checked = check_scores(pairs, site["scores"])
@@ -522,6 +527,7 @@ def main(argv=None):
     parser.add_argument("--output-dir", help="Folder for the figures (default: <collection>/Figures).")
     parser.add_argument("--formats", nargs="+", default=["png", "pdf"])
     parser.add_argument("--skip-existing", action="store_true", help="Leave a site whose figures already exist.")
+    parser.add_argument("--maps-root", help="Folder with one subfolder per site key holding replacement map files.")
     args = parser.parse_args(argv)
     packages = [Path(p) for p in args.package]
     if args.collection:
@@ -537,7 +543,9 @@ def main(argv=None):
         if args.skip_existing and all((output / f"{key}.{suffix}").exists() for suffix in args.formats):
             continue
         try:
-            result = render_site_overview(package, output, formats=tuple(args.formats))
+            replacement = Path(args.maps_root) / key if args.maps_root else None
+            result = render_site_overview(package, output, formats=tuple(args.formats),
+                                          maps_dir=replacement if replacement is not None and replacement.exists() else None)
         except Exception as problem:  # one site must not stop a collection; the reason is listed at the end
             failures.append((key, f"{type(problem).__name__}: {problem}"))
             print(f"FAILED {key}: {type(problem).__name__}: {problem}", flush=True)

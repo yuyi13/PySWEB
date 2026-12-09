@@ -8,6 +8,7 @@
 - Before drawing, the scores of every probe and phase are recomputed from the exported pairs and compared with `observation_metrics.csv`; a difference stops the figure.
 - Command line: `python -m pysweb.visualisation.site_overview --package PACKAGE --output-dir DIR`, or `--collection ROOT` for every delivered package of a collection (default output `ROOT/Figures`, with `site_overview_index.csv`). Site folders without evaluation records are left out.
 - The site workflow still writes its separate pages into the `figures` folder of each package; this entry adds the overview without changing a stage.
+- The monthly storage maps of the site evaluation (`export_maps`) integrate the whole model column, 0 to 1000 mm for the five layers. Until now every site used 30 to 750 mm, the probe interval of the Yanco comparison of October 2026 (probes at 3, 15, 45 and 75 cm), which was written into the site workflow as a constant and fits no other site. Products, point series and scores were not affected: they use the layers and the 0 to 1000 mm profile. `storage_interval_mm` keeps another interval available, `map_metadata.json` records the interval used, and the figure titles read it from there. `site_overview` accepts replacement map files (`maps_dir`, `--maps-root`) for packages whose maps were exported with the earlier interval.
 
 ## Landsat 7 scan-gap module for the site workflow — 2026-12-09
 

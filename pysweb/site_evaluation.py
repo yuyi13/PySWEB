@@ -1,9 +1,9 @@
 """
 Script: site_evaluation.py
 Objective: Evaluate one site against processed observations with explicit support operators.
-Author: Yi Yu (with assistance from Codex)
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-23
-Last updated: 2026-10-23
+Last updated: 2026-12-10
 Inputs: Accepted default product, frozen mask, processed daily observations and site plan.
 Outputs: Exact paired samples, metrics, exclusions, point series and native 2025 map arrays.
 Usage: from pysweb.site_evaluation import evaluate_site
@@ -92,15 +92,22 @@ def observation_groups(raw, source):
     return groups, excluded
 
 
-def export_maps(product, mask, destination, location, year):
-    """Stream complete-history masks and monthly means; retain missing cells."""
+def export_maps(product, mask, destination, location, year, storage_interval_mm=None):
+    """Stream complete-history masks and monthly means; retain missing cells.
+
+    Storage is integrated over the whole model column (0 to the bottom of the
+    last layer) unless ``storage_interval_mm`` names another depth interval.
+    Until 10 December 2026 every site used 30-750 mm, the probe interval of the
+    Yanco comparison of October 2026, which fits no other site.
+    """
     months = [1,4,7,10]
     with xr.open_dataset(product,decode_coords='all') as ds:
         dates = pd.DatetimeIndex(ds.time.values)
         continuous = mask.values.copy()
         totals = {m:np.zeros((3,)+continuous.shape) for m in months}
         counts = {m:np.zeros(continuous.shape,dtype='int32') for m in months}
-        weights = depth_weights(ds.layer_bottom.values,[30.,750.])
+        interval = [0.,float(ds.layer_bottom.values[-1])] if storage_interval_mm is None else [float(v) for v in storage_interval_mm]
+        weights = depth_weights(ds.layer_bottom.values,interval)
         for begin in range(0,len(dates),32):
             stop = min(begin+32,len(dates))
             flags = ds.valid_forcing_fraction_default.isel(time=slice(begin,stop)).values
@@ -140,7 +147,7 @@ def export_maps(product, mask, destination, location, year):
             marker_xy_m=list(marker),marker_lonlat=location,
             extent_km=[(bounds[0]-marker[0])/1000,(bounds[2]-marker[0])/1000,
                        (bounds[1]-marker[1])/1000,(bounds[3]-marker[1])/1000],
-            storage_depth_mm=[30,750],year=year,shape=list(continuous.shape),
+            storage_depth_mm=interval,year=year,shape=list(continuous.shape),
             statistic='Monthly mean start-of-day storage and daily ET; complete-month history support',
             finite_cells_per_month={k:np.isfinite(arrays[k]).sum(axis=(1,2)).tolist() for k in ('storage','actual_et','et_forcing')})
         dictionary = {name:dict(dimensions=list(var.dims),dtype=str(var.dtype),attributes={k:str(v) for k,v in var.attrs.items()}) for name,var in ds.variables.items()}
