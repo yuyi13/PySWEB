@@ -97,7 +97,7 @@ period or state timing is inferred by this API.
 
 ## Site overview figure
 
-`pysweb.visualisation.site_overview` draws one page per delivered site package from its `evaluation` folder: the soil-moisture profile, daily ET and precipitation, the five model layers against the station probes, density scatter plots of model against observation, and monthly maps of ET and storage.
+`pysweb.visualisation.site_overview` draws one page per delivered site package from its `evaluation` folder: the soil-moisture profile, daily ET and precipitation, the five model layers against the station probes, hexagon density plots of model against observation (ET, each layer and the 0 to 100 cm root zone), and monthly maps of ET and storage.
 
 ```bash
 python -m pysweb.visualisation.site_overview --package /path/to/site_package --output-dir Figures

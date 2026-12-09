@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Script: site_overview.py
-Objective: Render one all-in-one overview figure per site from the evaluation folder of a delivered site package: soil-moisture profile, daily ET and precipitation, the five model layers against station observations, density scatter plots of model against observation, and monthly maps of ET and storage.
+Objective: Render one all-in-one overview figure per site from the evaluation folder of a delivered site package: soil-moisture profile, daily ET and precipitation, the five model layers against station observations, hexagon density plots of model against observation (ET, each layer and the 0–100 cm root zone), and monthly maps of ET and storage.
 Author: Yi Yu (with assistance from Claude)
 Created: 2026-12-10
 Last updated: 2026-12-10
@@ -24,14 +24,17 @@ from pysweb.evaluation import metrics
 # Layout in inches. Positions are measured from the left and from the top of the page.
 PAGE_W, PAGE_H = 17.0, 12.6
 LEFT_X, LEFT_W = 0.80, 7.55
-RIGHT_X, RIGHT_W = 9.70, 7.05
+RIGHT_X, RIGHT_W = 9.70, 6.90
 FS, TS, DPI = 9, 18, 300
 
-# Colour semantics: model target red, alternative target (ET forcing) blue, observations black,
+# Colour semantics (Yi Yu, 10 December 2026): SWEB in NEJM red, ET forcing blue, observations as black lines,
 # supporting variable (precipitation) green, probe range light grey.
 COLOURS = dict(sweb="#BC3C29", forcing="#0072B5", observed="#000000", precipitation="#20854E",
                band="#D9D9D9", bound="#9A9A9A", missing="#E5E5E5", divider="#4D4D4D")
 ALPHA = 0.60
+# Density ramp of the hexagon plots: tints and shades of the NEJM blue, light for few days and dark for many.
+DENSITY_COLOURS = ("#D6E6F2", "#9CC7E0", "#0072B5", "#00395B")
+HEX_GRID = 34
 # Soil-moisture colours of the repository heatmap (plot_heatmap, "esa_soil"), dry to wet.
 SOIL_COLOURS = ("#A0522D", "#CD853F", "#F4A460", "#F5DEB3", "#98FB98", "#87CEEB", "#4682B4", "#191970")
 LAYER_EDGES_MM = (0.0, 50.0, 150.0, 300.0, 600.0, 1000.0)
@@ -66,7 +69,10 @@ def _pyplot():
 
 
 def operator_layer(operator):
-    """Return 1 to 5 for a soil operator on one model layer, "et" for a flux, "other" for another interval."""
+    """Return 1 to 5 for a soil operator on one model layer, "et" for a flux, "other" for another interval.
+
+    Operators of another interval are scored in the package tables and are not drawn in the overview.
+    """
     if operator["interval_mm"] is None:
         return "et"
     if operator["units"] != "m3 m-3":
@@ -139,19 +145,22 @@ def statistic_text(stat):
     r = "NA" if stat["r"] is None else f"{stat['r']:.2f}"
     if stat["probes"] == 1:
         return f"R = {r} (N = {stat['pairs']:,})"
-    return f"median R = {r}\n({stat['probes']} probes)"
+    return f"median R = {r} ({stat['probes']} probes)"
 
 
-def point_density(x, y, limits, bins=48, sigma=1.3):
-    """Relative density of the points on a smoothed grid over the panel, one value per point (0 to 1)."""
-    from scipy.ndimage import gaussian_filter
-    edges = np.linspace(limits[0], limits[1], bins + 1)
-    counts, _, _ = np.histogram2d(x, y, bins=[edges, edges])
-    smooth = gaussian_filter(counts, sigma=sigma, mode="constant")
-    i = np.clip(np.digitize(x, edges) - 1, 0, bins - 1)
-    j = np.clip(np.digitize(y, edges) - 1, 0, bins - 1)
-    density = smooth[i, j]
-    return density / density.max() if density.size and density.max() > 0 else density
+def plot_observed(ax, days, values, index, **style):
+    """Draw daily observations as a line that breaks at missing days.
+
+    A day without an observed neighbour would vanish from a line, so it is added as a dot.
+    """
+    series = pd.Series(np.asarray(values, float), index=pd.DatetimeIndex(days)).groupby(level=0).median().reindex(index)
+    ax.plot(index, series, **style)
+    finite = series.notna().to_numpy()
+    alone = finite & ~np.r_[False, finite[:-1]] & ~np.r_[finite[1:], False]
+    if alone.any():
+        ax.scatter(index[alone], series[alone], s=1.6, c=style.get("color"), linewidths=0,
+                   zorder=style.get("zorder", 3), rasterized=True)
+    return series
 
 
 def nice_upper(value, steps=(1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10)):
@@ -166,7 +175,7 @@ def render_site_overview(package, output_dir, *, formats=("png", "pdf"), dpi=DPI
     """Draw the overview figure of one site package and return the plotted statistics."""
     plt, font = _pyplot()
     import matplotlib.dates as mdates
-    from matplotlib.colors import LinearSegmentedColormap, Normalize
+    from matplotlib.colors import LinearSegmentedColormap, PowerNorm
     from matplotlib.cm import ScalarMappable
     from matplotlib.lines import Line2D
     from matplotlib.patches import Patch
@@ -266,13 +275,16 @@ def render_site_overview(package, output_dir, *, formats=("png", "pdf"), dpi=DPI
     tower = pairs[pairs.group.eq("et")]
     flux_values = np.concatenate([forcing.to_numpy(float), realised.to_numpy(float), tower.observed.to_numpy(float)])
     flux_top = nice_upper(np.nanpercentile(flux_values, 99.9) if np.isfinite(flux_values).any() else 1.0)
+    # Tower ET can be slightly negative; the axis then starts below zero so that no matched day is hidden.
+    flux_min = float(np.nanmin(tower.observed)) if len(tower) else 0.0
+    flux_low = -nice_upper(-flux_min) if flux_min < 0 else 0.0
     flux.plot(frame.index, forcing, color=COLOURS["forcing"], lw=0.6, zorder=2)
-    flux.plot(frame.index, realised, color=COLOURS["sweb"], lw=0.6, zorder=3)
     if len(tower):
-        flux.scatter(tower.date, tower.observed, s=2.2, c=COLOURS["observed"], linewidths=0, zorder=4, rasterized=True)
+        plot_observed(flux, tower.date, tower.observed, frame.index, color=COLOURS["observed"], lw=0.7, zorder=3)
+    flux.plot(frame.index, realised, color=COLOURS["sweb"], lw=0.7, zorder=4)
     # The precipitation bars hang from the top of the panel; the ET scale leaves them the upper third
     # on all but the most extreme days, and its ticks cover the whole axis.
-    flux.set_ylim(0, flux_top * 1.55)
+    flux.set_ylim(flux_low, flux_top * 1.55)
     flux.yaxis.set_major_locator(MaxNLocator(5, steps=[1, 2, 2.5, 4, 5, 10]))
     flux.set_ylabel(f"ET ({UNIT_FLUX})")
     time_axis(flux)
@@ -290,30 +302,30 @@ def render_site_overview(package, output_dir, *, formats=("png", "pdf"), dpi=DPI
     # (c) to (g) The five model layers against the probes of the same layer.
     soil = pairs[pairs.group.isin([1, 2, 3, 4, 5])]
     soil_top = max(hydraulics["porosity"]) + 0.02
-    other = pairs[pairs.group.eq("other")]
-    for values in (soil.observed, other.observed, other.default):
-        if len(values) and np.isfinite(values).any():
-            soil_top = max(soil_top, float(np.nanmax(values)) + 0.02)
+    if len(soil) and np.isfinite(soil.observed).any():
+        soil_top = max(soil_top, float(np.nanmax(soil.observed)) + 0.02)
     soil_top = float(np.ceil(soil_top * 20) / 20)
     has_band = False
     layer_axes = []
+    layer_observed = {}
     for layer in range(1, 6):
         ax = axes(LEFT_X, 5.07 + (layer - 1) * 1.31, LEFT_W, 1.05)
         layer_axes.append(ax)
         for bound in (hydraulics["porosity"][layer - 1], hydraulics["wilting_point"][layer - 1]):
             ax.axhline(bound, color=COLOURS["bound"], lw=0.6, zorder=1)
         sample = soil[soil.group.eq(layer)]
+        layer_observed[layer] = pd.Series(np.nan, index=frame.index)
         if sample.operator_id.nunique() > 1:
-            # Several probes in one layer: daily median as points, daily range as a band.
-            daily = sample.groupby("date")["observed"].agg(["median", "min", "max", "count"])
+            # Several probes in one layer: daily median as a line, daily range as a band.
+            daily = sample.groupby("date")["observed"].agg(["min", "max", "count"])
             full = daily.reindex(frame.index)
             ax.fill_between(full.index, full["min"], full["max"], where=full["count"].gt(1).to_numpy(),
                             color=COLOURS["band"], lw=0, zorder=2, rasterized=True)
-            ax.scatter(daily.index, daily["median"], s=2.2, c=COLOURS["observed"], linewidths=0, zorder=4, rasterized=True)
             has_band = has_band or bool(full["count"].gt(1).any())
-        elif len(sample):
-            ax.scatter(sample.date, sample.observed, s=2.2, c=COLOURS["observed"], linewidths=0, zorder=4, rasterized=True)
-        ax.plot(frame.index, frame[f"aligned_layer_{layer}"].where(valid), color=COLOURS["sweb"], lw=0.7, zorder=3)
+        if len(sample):
+            layer_observed[layer] = plot_observed(ax, sample.date, sample.observed, frame.index,
+                                                  color=COLOURS["observed"], lw=0.8, zorder=3)
+        ax.plot(frame.index, frame[f"aligned_layer_{layer}"].where(valid), color=COLOURS["sweb"], lw=0.8, zorder=4)
         ax.set_ylim(0, soil_top)
         ax.yaxis.set_major_locator(MaxNLocator(4, steps=[1, 2, 2.5, 5, 10]))
         ax.set_ylabel(f"θ ({UNIT_SM})")
@@ -327,7 +339,7 @@ def render_site_overview(package, output_dir, *, formats=("png", "pdf"), dpi=DPI
                Line2D([], [], color=COLOURS["forcing"], lw=2.2, label="SSEBop ET forcing")]
     # A legend key appears only when the figure holds the corresponding mark.
     if len(tower) or len(soil):
-        handles.append(Line2D([], [], color=COLOURS["observed"], ls="none", marker="o", ms=5.5, label="Observation"))
+        handles.append(Line2D([], [], color=COLOURS["observed"], lw=2.2, label="Observation"))
     if has_band:
         handles.append(Patch(facecolor=COLOURS["band"], edgecolor="none", label="Range of probes"))
     handles += [Patch(facecolor=COLOURS["precipitation"], alpha=ALPHA, edgecolor="none", label="Precipitation"),
@@ -335,38 +347,51 @@ def render_site_overview(package, output_dir, *, formats=("png", "pdf"), dpi=DPI
     fig.legend(handles=handles, ncol=len(handles), loc="center", frameon=False, handlelength=2.0, columnspacing=1.6,
                bbox_to_anchor=((LEFT_X + LEFT_W / 2) / PAGE_W, (PAGE_H - 11.80) / PAGE_H))
 
-    # (h) to (o) Density scatter plots of model against observation.
-    panel, gap = 1.48, (RIGHT_W - 4 * 1.48) / 3
-    flux_limits = [0.0, nice_upper(np.nanmax(np.concatenate([tower.observed, tower.default, tower.SSEBop_ET_forcing]))
-                                   if len(tower) else flux_top)]
-    density_cmap = plt.get_cmap("viridis")
+    # Root-zone soil moisture (0-100 cm): thickness-weighted mean of the five layers, for the model and for the
+    # observations (daily median of the probes of each layer), on the days with an observation in every layer.
+    weights = np.diff(LAYER_EDGES_MM) / LAYER_EDGES_MM[-1]
+    observed_layers = pd.DataFrame({k: layer_observed[k] for k in range(1, 6)})
+    model_layers = pd.DataFrame({k: frame[f"aligned_layer_{k}"].where(valid) for k in range(1, 6)})
+    complete = observed_layers.notna().all(axis=1) & model_layers.notna().all(axis=1)
+    root_zone = pd.DataFrame(dict(observed=(observed_layers * weights).sum(axis=1), default=(model_layers * weights).sum(axis=1),
+                                  operator_id="root_zone"))[complete]
+
+    # (h) to (o) Hexagon density plots of model against observation.
+    panel, gap = 1.42, (RIGHT_W - 4 * 1.42) / 3
+    flux_limits = [flux_low, nice_upper(np.nanmax(np.concatenate([tower.observed, tower.default, tower.SSEBop_ET_forcing]))
+                                        if len(tower) else flux_top)]
+    density_cmap = LinearSegmentedColormap.from_list("sweb_density", DENSITY_COLOURS)
+    # Colour is the number of matched days in a hexagon relative to the fullest hexagon of the panel, on a
+    # square-root scale: the core of a cloud is dark and its sparse outskirts stay visible in a light tone.
+    density_norm = PowerNorm(0.5, vmin=0, vmax=1)
     slots = [("ET, SWEB", tower, "default", flux_limits, UNIT_FLUX, "et"),
              ("ET, forcing", tower, "SSEBop_ET_forcing", flux_limits, UNIT_FLUX, "et_forcing")]
     slots += [(f"θ, {LAYER_EDGES_MM[k - 1] / 10:g}–{LAYER_EDGES_MM[k] / 10:g} cm", soil[soil.group.eq(k)], "default",
                [0.0, soil_top], UNIT_SM, f"layer_{k}") for k in range(1, 6)]
-    slots.append(("θ, other depths", other, "default", [0.0, soil_top], UNIT_SM, "other"))
+    slots.append(("RZSM, 0–1 m", root_zone, "default", [0.0, soil_top], UNIT_SM, "rzsm"))
     statistics = []
     for index, (name, sample, column, limits, unit, key) in enumerate(slots):
         row, col = divmod(index, 4)
-        ax = axes(RIGHT_X + col * (panel + gap), 1.30 + row * (panel + 0.62), panel, panel)
+        ax = axes(RIGHT_X + col * (panel + gap), 1.30 + row * (panel + 0.74), panel, panel)
         ax.set_xlim(limits)
         ax.set_ylim(limits)
         ax.set_aspect("equal", adjustable="box")
         ax.plot(limits, limits, color=COLOURS["bound"], lw=0.7, zorder=1)
         ax.xaxis.set_major_locator(MaxNLocator(3, steps=[1, 2, 2.5, 4, 5, 10]))
         ax.yaxis.set_major_locator(MaxNLocator(3, steps=[1, 2, 2.5, 4, 5, 10]))
-        ax.set_title(f"({chr(104 + index)}) {name} ({unit})", loc="left", pad=4)
         keep = sample[np.isfinite(sample[column]) & np.isfinite(sample.observed)] if len(sample) else sample
         stat = group_statistics(keep, column) if len(keep) else dict(probes=0, probes_with_r=0, pairs=0, r=None)
         statistics.append(dict(panel=key, **stat))
+        # The statistic is the second line of the panel name, above the axes, so that it never covers a hexagon.
+        ax.set_title(f"({chr(104 + index)}) {name} ({unit})" + (f"\n{statistic_text(stat)}" if len(keep) else ""),
+                     loc="left", pad=4)
         if len(keep):
             x, y = keep.observed.to_numpy(float), keep[column].to_numpy(float)
-            density = point_density(x, y, limits)
-            order = np.argsort(density)
-            ax.scatter(x[order], y[order], c=density[order], cmap=density_cmap, vmin=0, vmax=1, s=3.0, linewidths=0,
-                       zorder=2, rasterized=True)
-            ax.text(0.04, 0.965, statistic_text(stat), transform=ax.transAxes, va="top", ha="left", fontsize=FS,
-                    bbox=dict(facecolor="white", edgecolor="none", alpha=0.85, pad=1.5), zorder=5)
+            hexes = ax.hexbin(x, y, gridsize=HEX_GRID, extent=(*limits, *limits), mincnt=1, cmap=density_cmap,
+                              linewidths=0.2, edgecolors="face", zorder=2)
+            counts = np.asarray(hexes.get_array(), dtype=float)
+            hexes.set_array(counts / counts.max())
+            hexes.set_norm(density_norm)
         else:
             ax.text(0.5, 0.5, "No observation", transform=ax.transAxes, va="center", ha="center", fontsize=FS,
                     color=COLOURS["bound"])
@@ -374,10 +399,11 @@ def render_site_overview(package, output_dir, *, formats=("png", "pdf"), dpi=DPI
             ax.set_xlabel("Observation")
         if col == 0:
             ax.set_ylabel("Model")
-    density_bar = fig.colorbar(ScalarMappable(norm=Normalize(0, 1), cmap=density_cmap),
+    density_bar = fig.colorbar(ScalarMappable(norm=density_norm, cmap=density_cmap),
                                cax=axes(RIGHT_X + (RIGHT_W - 3.0) / 2, 5.37, 3.0, 0.10), orientation="horizontal")
-    density_bar.set_label("Relative density of matched days")
-    density_bar.set_ticks([0, 0.5, 1])
+    density_bar.set_label("Matched days per hexagon, relative to the fullest hexagon of the panel")
+    density_bar.set_ticks([0, 0.1, 0.25, 0.5, 1])
+    density_bar.set_ticklabels(["0", "0.1", "0.25", "0.5", "1"])
     density_bar.outline.set_linewidth(0.6)
 
     # (p) to (r) Monthly maps: ET forcing, realised ET and storage.
@@ -397,12 +423,13 @@ def render_site_overview(package, output_dir, *, formats=("png", "pdf"), dpi=DPI
     else:
         storage_limits = [0.0, 1.0]
     depth = meta.get("storage_depth_mm", [0, 1000])
-    map_cmap = plt.get_cmap("YlGnBu").with_extremes(bad=COLOURS["missing"])
-    rows = [("(p) ET forcing", "et_forcing", [0.0, flux_map_top], 6.20),
-            ("(q) Realised ET", "actual_et", [0.0, flux_map_top], 6.20 + chip + gutter),
-            ("(r) Storage", "storage", storage_limits, 6.20 + 2 * (chip + gutter) + 0.62)]
+    # ET maps use the Spectral ramp (low red, high blue); storage uses the ramp of the profile in panel (a).
+    flux_cmap = plt.get_cmap("Spectral").with_extremes(bad=COLOURS["missing"])
+    rows = [("(p) ET forcing", "et_forcing", [0.0, flux_map_top], 6.20, flux_cmap),
+            ("(q) Realised ET", "actual_et", [0.0, flux_map_top], 6.20 + chip + gutter, flux_cmap),
+            ("(r) Storage", "storage", storage_limits, 6.20 + 2 * (chip + gutter) + 0.62, soil_cmap)]
     images = {}
-    for label, variable, limits, top in rows:
+    for label, variable, limits, top, map_cmap in rows:
         for col, month in enumerate(months):
             ax = axes(RIGHT_X + label_w + col * (chip + gutter), top, chip, chip)
             images[variable] = ax.imshow(maps[variable][col], origin="upper", extent=extent, vmin=limits[0], vmax=limits[1],
@@ -440,8 +467,9 @@ def render_site_overview(package, output_dir, *, formats=("png", "pdf"), dpi=DPI
     last_analysis = pd.Timestamp(windows["evaluation"][1])
     footer = ("Observations are the matched station records of the primary quality class. With several probes in one layer, "
               "the time series show their daily median and range.\n"
-              f"R is the Pearson correlation of each probe over {analysis_start:%Y}–{last_analysis:%Y} "
-              "(N: matched days); with several probes, the median across probes.\n"
+              f"R is the Pearson correlation of each probe over {analysis_start:%Y}–{last_analysis:%Y} (N: matched days); "
+              "with several probes, the median across probes. RZSM: thickness-weighted mean of\n"
+              "the five layers on days with an observation in every layer. "
               "Map colour scales end at the 99th percentile (storage: 1st and 99th percentiles); cross: station.")
     page_text(LEFT_X - 0.55, 12.02, footer)
 
