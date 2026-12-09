@@ -28,6 +28,6 @@ allow_unconverged = false
 [model]
 # reference_file = "site_gssm_reference.json" # Freeze study references before fitting.
 max_root_depth = 1000.0
-diff_factor = 1000.0
+diff_factor = 1500.0
 root_beta = 0.96
 solver_backend = "numba"

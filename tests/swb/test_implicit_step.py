@@ -1,11 +1,11 @@
 """
 Script: test_implicit_step.py
 Objective: Verify the implicit daily soil-water step against independent derivatives, balances and a finely integrated reference.
-Author: Yi Yu (with assistance from Codex)
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-12-04
-Last updated: 2026-12-04
+Last updated: 2026-12-09
 Inputs: Synthetic layered columns, storm and drydown forcing, and an independent ODE integration.
-Outputs: Assertions on the Jacobian, the implicit equations, saturation routing, timestep convergence and step refinement.
+Outputs: Assertions on the Jacobian, the implicit equations, the interface law, saturation routing, timestep convergence and step refinement.
 Usage: python -m pytest tests/swb/test_implicit_step.py
 Dependencies: numpy, pandas, scipy, pytest; pysweb and optional numba.
 """
@@ -43,7 +43,14 @@ def properties(n=5, **overrides):
     return result
 
 
-def system(z, full, start, h, rain, evap, trans, p, dry, roots, diff, tau=3.):
+def interface_diffusivity(diffus, theta, upstream=True):
+    """Diffusivity at each interface: that of the layer the diffusive flux leaves."""
+    if not upstream:
+        return diffus[..., :-1]
+    return np.where(theta[..., :-1] >= theta[..., 1:], diffus[..., :-1], diffus[..., 1:])
+
+
+def system(z, full, start, h, rain, evap, trans, p, dry, roots, diff, tau=5., upstream=True):
     """Assemble the kernel residual and its analytical Jacobian as a matrix."""
     n = len(z)
     thick = p["layer_thickness"]
@@ -51,14 +58,15 @@ def system(z, full, start, h, rain, evap, trans, p, dry, roots, diff, tau=3.):
     theta, gain, uptake, transfer, residual, lower, diagonal, upper = work
     conservative.step_system(np.asarray(z, dtype=float), full, start, h, rain, evap, trans,
         p["porosity"] * thick, p["porosity"], p["b_coefficient"], p["conductivity_sat"],
-        thick, dry, roots, diff, p["drainage_slope"], p["drainage_upper_limit"],
+        thick, dry, roots, diff, upstream, p["drainage_slope"], p["drainage_upper_limit"],
         h / tau, theta, gain, uptake, transfer, residual, lower, diagonal, upper)
     return residual, np.diag(diagonal) + np.diag(lower[1:], -1) + np.diag(upper[:-1], 1)
 
 
+@pytest.mark.parametrize("upstream", [True, False])
 @pytest.mark.parametrize("case", ["supply_limited", "demand_limited", "saturated_layers",
                                   "above_capacity_and_empty", "drainage_capped"])
-def test_analytical_jacobian_matches_central_differences(case):
+def test_analytical_jacobian_matches_central_differences(case, upstream):
     p = properties()
     thick = p["layer_thickness"]
     capacity = p["porosity"] * thick
@@ -80,13 +88,18 @@ def test_analytical_jacobian_matches_central_differences(case):
     elif case == "drainage_capped":
         p["conductivity_sat"] = np.full(5, 900.)
         z[4] = .41 * thick[4]
-    _, analytical = system(z, full, start, 1., rain, evap, trans, p, dry, roots, diff)
+    # The trial state holds interfaces with downward and with upward gradients,
+    # so both branches of the interface law are differentiated.
+    wetness = np.where(full, p["porosity"], np.clip(z / thick, 0., None))
+    assert np.any(np.diff(wetness) > 0) and np.any(np.diff(wetness) < 0)
+    law = dict(upstream=upstream)
+    _, analytical = system(z, full, start, 1., rain, evap, trans, p, dry, roots, diff, **law)
     numerical = np.zeros((5, 5))
     for k in range(5):
         step = np.zeros(5)
         step[k] = 1e-6 * thick[k]
-        plus = system(z + step, full, start, 1., rain, evap, trans, p, dry, roots, diff)[0]
-        minus = system(z - step, full, start, 1., rain, evap, trans, p, dry, roots, diff)[0]
+        plus = system(z + step, full, start, 1., rain, evap, trans, p, dry, roots, diff, **law)[0]
+        minus = system(z - step, full, start, 1., rain, evap, trans, p, dry, roots, diff, **law)[0]
         numerical[:, k] = (plus - minus) / (2. * step[k])
     np.testing.assert_allclose(analytical, numerical, rtol=2e-6, atol=2e-7)
     # Only neighbouring layers are coupled.
@@ -97,7 +110,7 @@ def test_end_state_satisfies_independently_written_implicit_equations(solve):
     p = properties(3)
     thick = p["layer_thickness"]
     initial = np.array([.34, .22, .30])
-    rain, et, tr, diff, tau = 9., 7., 4.5, 2500., 3.
+    rain, et, tr, diff, tau = 9., 7., 4.5, 2500., 5.
     result = solve([rain], [et], p, ["2020-01-01"], transpiration_data=[tr],
                    initial_soil_moisture=initial, diff_factor=diff, state_timing="end")
     theta = result.values[0]
@@ -108,7 +121,9 @@ def test_end_state_satisfies_independently_written_implicit_equations(solve):
     saturation = theta / p["porosity"]
     cond = p["conductivity_sat"] * saturation ** (2 * p["b_coefficient"] + 3)
     diffus = diff * p["conductivity_sat"] * saturation ** (p["b_coefficient"] + 2)
-    interface = cond[:-1] + diffus[:-1] * (theta[:-1] - theta[1:]) / (.5 * (thick[:-1] + thick[1:]))
+    # The end state has one interface of each direction.
+    assert theta[0] > theta[1] and theta[1] < theta[2]
+    interface = cond[:-1] + interface_diffusivity(diffus, theta) * (theta[:-1] - theta[1:]) / (.5 * (thick[:-1] + thick[1:]))
     evaporation = min(et - tr, thick[0] * theta[0] ** 2 / (theta[0] + dry[0]) * release)
     uptake = np.minimum(tr * roots, thick * np.maximum(theta - dry, 0.) * release)
     drainage = min(.5 * cond[-1], 25.)
@@ -170,7 +185,7 @@ def test_near_saturated_clay_profile_completes_each_day_in_one_step(solve):
     saturation = theta / p["porosity"]
     cond = p["conductivity_sat"] * saturation ** (2 * p["b_coefficient"] + 3)
     diffus = 1000. * p["conductivity_sat"] * saturation ** (p["b_coefficient"] + 2)
-    hydraulic = cond[:, :-1] + diffus[:, :-1] * (theta[:, :-1] - theta[:, 1:]) / (.5 * (thick[:-1] + thick[1:]))
+    hydraulic = cond[:, :-1] + interface_diffusivity(diffus, theta) * (theta[:, :-1] - theta[:, 1:]) / (.5 * (thick[:-1] + thick[1:]))
     reported = np.column_stack([budget[f"interface_flux_{i}"] for i in range(1, 5)])
     excess = reported - hydraulic
     at_capacity = p["porosity"] - theta < 1e-12
@@ -179,7 +194,7 @@ def test_near_saturated_clay_profile_completes_each_day_in_one_step(solve):
     assert np.all(budget["overflow"][~at_capacity[:, -1]] < 1e-8)
 
 
-def continuous_reference(p, rain, et, tr, initial, diff, tau=3.):
+def continuous_reference(p, rain, et, tr, initial, diff, tau=5.):
     """Integrate the same rate equations in continuous time with tight tolerances."""
     thick, por = p["layer_thickness"], p["porosity"]
     bottoms = p["layer_depth"]
@@ -192,7 +207,7 @@ def continuous_reference(p, rain, et, tr, initial, diff, tau=3.):
         saturation = theta / por
         cond = p["conductivity_sat"] * saturation ** (2 * p["b_coefficient"] + 3)
         diffus = diff * p["conductivity_sat"] * saturation ** (p["b_coefficient"] + 2)
-        interface = cond[:-1] + diffus[:-1] * (theta[:-1] - theta[1:]) / (.5 * (thick[:-1] + thick[1:]))
+        interface = cond[:-1] + interface_diffusivity(diffus, theta) * (theta[:-1] - theta[1:]) / (.5 * (thick[:-1] + thick[1:]))
         evaporation = min(evap_rate, thick[0] * theta[0] ** 2 / (theta[0] + dry[0]) / tau)
         uptake = np.minimum(trans_rate * roots, thick * np.maximum(theta - dry, 0.) / tau)
         flow = np.r_[rain_rate - evaporation, interface, min(.5 * cond[-1], 25.)]
@@ -282,3 +297,67 @@ def test_failed_iterations_refine_the_interval_and_keep_the_budget(monkeypatch):
     monkeypatch.setattr(conservative, "MAX_EVALUATIONS", 1)
     with pytest.raises(ValueError, match="smallest step"):
         soil_water_balance_1d(rain, et, p, times, **arguments)
+
+
+def storm_drydown_forcing(days=60):
+    index = np.arange(days)
+    rain = np.where(index % 9 == 2, 14., 0.) + np.where(index == 40, 30., 0.)
+    et = 3.5 + 1.5 * np.sin(index / 9.)
+    return rain, et, .7 * et
+
+
+def test_upper_layer_law_and_three_day_scale_reproduce_the_v4_trajectory(solve):
+    # End state, evapotranspiration and first-interface transfer of this run
+    # under swb-implicit-depth-extraction-2p-v4 (main at 7bf27d8), in hexadecimal.
+    expected = [float.fromhex(value) for value in (
+        "0x1.6dc5aae58dc4ap-3", "0x1.97ae87c0f3425p-3", "0x1.1384b554b8ba2p-3",
+        "0x1.85fc81dfa44a1p-3", "0x1.989e2466cc56ep-3")]
+    rain, et, tr = storm_drydown_forcing()
+    arguments = dict(transpiration_data=tr, initial_soil_moisture=np.array([.12, .30, .18, .33, .20]),
+                     diff_factor=1000., state_timing="end")
+    times = pd.date_range("2020-01-01", periods=len(rain))
+    previous = solve(rain, et, properties(supply_tau_days=3., interface_diffusivity="upper-layer"),
+                     times, **arguments)
+    np.testing.assert_allclose(previous.values[-1], expected, rtol=0, atol=1e-13)
+    budget = previous.attrs["water_balance"]
+    assert budget["actual_et"].sum() == pytest.approx(float.fromhex("0x1.701399be0ea8bp+7"), abs=1e-10)
+    assert budget["interface_flux_1"].sum() == pytest.approx(float.fromhex("0x1.939e70501d94ap+5"), abs=1e-10)
+    assert previous.attrs["supply_tau_days"] == 3. and previous.attrs["interface_diffusivity"] == "upper-layer"
+    # The default settings follow another trajectory and are recorded with it.
+    current = solve(rain, et, properties(), times, **arguments)
+    assert np.max(np.abs(current.values[-1] - expected)) > 5e-3
+    assert current.attrs["supply_tau_days"] == 5. and current.attrs["interface_diffusivity"] == "upstream"
+    assert np.max(np.abs(current.attrs["water_balance"]["balance_residual"])) < 1e-10
+    with pytest.raises(ValueError, match="interface_diffusivity"):
+        solve(rain, et, properties(interface_diffusivity="mean"), times, **arguments)
+
+
+def test_dry_upper_layer_is_replenished_from_the_wetter_layer_below(solve):
+    p = properties(2, drainage_slope=0.)
+    thick = p["layer_thickness"]
+    initial = np.array([0., .40])
+    arguments = dict(initial_soil_moisture=initial, diff_factor=1000., state_timing="end")
+    result = solve([0.], [0.], p, ["2020-01-01"], **arguments)
+    upper, lower = result.values[0]
+    transfer = result.attrs["water_balance"]["interface_flux_1"][0]
+    # The exchange uses the diffusivity of the lower layer at the end of the
+    # day, so an empty layer above a wet one gains water without rain.
+    saturation = result.values[0] / p["porosity"]
+    cond = p["conductivity_sat"] * saturation ** (2 * p["b_coefficient"] + 3)
+    diffus = 1000. * p["conductivity_sat"] * saturation ** (p["b_coefficient"] + 2)
+    assert transfer == pytest.approx(cond[0] + diffus[1] * (upper - lower) / 75., abs=1e-9)
+    assert transfer < -1. and 0. < upper < lower < initial[1]
+    np.testing.assert_allclose([upper * thick[0], lower * thick[1]],
+                               [-transfer, initial[1] * thick[1] + transfer], rtol=0, atol=1e-9)
+    # Under the law of v4 the coefficients of the empty layer are zero and nothing moves.
+    still = solve([0.], [0.], dict(p, interface_diffusivity="upper-layer"), ["2020-01-01"], **arguments)
+    np.testing.assert_array_equal(still.values[0], initial)
+    assert still.attrs["water_balance"]["interface_flux_1"][0] == 0.
+
+
+def test_recorded_identity_names_the_interface_law_and_time_scale():
+    from pysweb.swb.formulation import FORMULATION_VERSION, settings_identity
+    identity = settings_identity()
+    assert FORMULATION_VERSION == "swb-implicit-upstream-diffusivity-2p-v5"
+    assert identity["formulation_version"] == FORMULATION_VERSION
+    assert identity["tau_days"] == 5. and identity["interface_diffusivity"] == "upstream"

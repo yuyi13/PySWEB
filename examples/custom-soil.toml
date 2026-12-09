@@ -23,7 +23,7 @@ max_iter = 100
 spinup_days = 7
 
 [model]
-diff_factor = 1000.0
+diff_factor = 1500.0
 root_beta = 0.96
 
 [ssebop]

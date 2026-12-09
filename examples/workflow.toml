@@ -29,7 +29,7 @@ spinup_days = 7
 [model]
 # reference_file = "site_gssm_reference.json"  # Frozen artifact shared by both scenarios.
 max_root_depth = 1000.0
-diff_factor = 1000.0
+diff_factor = 1500.0
 root_beta = 0.96
 
 [ssebop]

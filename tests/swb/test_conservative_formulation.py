@@ -1,9 +1,9 @@
 """
 Script: test_conservative_formulation.py
 Objective: Independently verify physical storage, analytical limits, conservative budgets and migration.
-Author: Yi Yu (with assistance from Codex)
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-18
-Last updated: 2026-12-04
+Last updated: 2026-12-09
 Inputs: Synthetic columns, extreme forcing and fitted float64 coefficient fixtures.
 Outputs: Numerical assertions for the revised SWB contract.
 Usage: python -m pytest tests/swb/test_conservative_formulation.py
@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from pysweb.swb.solver import soil_water_balance_1d, _compute_root_distribution_beta
-from pysweb.swb.formulation import load_calibration, settings_identity
+from pysweb.swb.formulation import DEFAULT_DIFF_FACTOR, load_calibration, settings_identity
 
 
 def props(n=5, **overrides):
@@ -37,7 +37,8 @@ def test_drydown_zero_reference_follows_implicit_relaxation_and_exponential_limi
     output = solver(np.zeros(15), np.full(15, 100.), props(1, dry_reference_factor=0.),
         pd.date_range("2020-01-01", periods=15), transpiration_data=np.zeros(15),
         initial_soil_moisture=[.12], state_timing="end")
-    np.testing.assert_allclose(output.values[:, 0], .12*.75**np.arange(1, 16), atol=2e-15)
+    # tau = 5 days, so one implicit day retains 1/1.2 of the storage.
+    np.testing.assert_allclose(output.values[:, 0], .12/1.2**np.arange(1, 16), atol=2e-15)
     assert output.attrs["water_balance"]["storage_adjustment"].sum() == 0
     # Shorter steps approach the continuous relaxation exp(-t/tau).
     parts = 64
@@ -45,7 +46,7 @@ def test_drydown_zero_reference_follows_implicit_relaxation_and_exponential_limi
         pd.date_range("2020-01-01", periods=15*parts, freq=pd.Timedelta(days=1/parts)),
         time_step=1/parts, transpiration_data=np.zeros(15*parts),
         initial_soil_moisture=[.12], state_timing="end")
-    np.testing.assert_allclose(fine.values[parts-1::parts, 0], .12*np.exp(-np.arange(1, 16)/3.), rtol=.02)
+    np.testing.assert_allclose(fine.values[parts-1::parts, 0], .12*np.exp(-np.arange(1, 16)/5.), rtol=.02)
 
 
 def test_evaporation_crosses_wp_and_reference_without_adding_water():
@@ -129,7 +130,7 @@ def test_subcycling_settings_and_prior_calibrations_are_rejected(tmp_path):
     path = tmp_path / "subcycled.csv"
     identity = settings_identity()
     for previous in ["swb-conservative-2p-v1", "swb-daily-conservative-2p-v2",
-                     "swb-daily-depth-extraction-2p-v3"]:
+                     "swb-daily-depth-extraction-2p-v3", "swb-implicit-depth-extraction-2p-v4"]:
         identity["formulation_version"] = previous
         pd.DataFrame([dict(diff_factor=1000., root_beta=.96, **identity)]).to_csv(path, index=False)
         with pytest.raises(ValueError, match="formulation_version"):
@@ -199,3 +200,32 @@ def test_calibration_csv_preserves_exact_optimized_coefficients(tmp_path, diff_f
     restored = load_calibration(path)
     assert {key:value.hex() for key,value in restored.items()} == {
         key:value.hex() for key,value in expected.items()}
+
+
+def test_default_diffusivity_scale_is_one_value_everywhere():
+    """A run without a calibration uses 1,500 mm in the solvers, on the command line and in a workflow."""
+    import inspect
+    import importlib.util
+    from pysweb.swb import solver
+    from pysweb.swb.run import _parser_defaults
+    from pysweb.workflow_protocol import default_parameters
+    assert DEFAULT_DIFF_FACTOR == 1500.0
+    functions = [solver.soil_water_balance_1d, solver._solve]
+    if importlib.util.find_spec("numba"):  # the compiled backend exists only with the compiler
+        from pysweb.swb import accelerated
+        functions.append(accelerated.soil_water_balance_1d)
+    for function in functions:
+        assert inspect.signature(function).parameters["diff_factor"].default == DEFAULT_DIFF_FACTOR
+    assert _parser_defaults()["diff_factor"] == DEFAULT_DIFF_FACTOR
+    assert default_parameters({}) == dict(diff_factor=DEFAULT_DIFF_FACTOR, root_beta=.96)
+    assert default_parameters(dict(diff_factor=1000.)) == dict(diff_factor=1000., root_beta=.96)
+    # The default changes the trajectory: an explicit 1,000 mm differs from a call without the argument.
+    soil = props(2, conductivity_sat=np.full(2, 100.))
+    days = pd.date_range("2020-01-01", periods=20)
+    arguments = dict(transpiration_data=np.zeros(20), initial_soil_moisture=[.16, .40], state_timing="end")
+    rain, et = np.zeros(20), np.full(20, 1.)
+    plain = soil_water_balance_1d(rain, et, soil, days, **arguments)
+    explicit = soil_water_balance_1d(rain, et, soil, days, diff_factor=DEFAULT_DIFF_FACTOR, **arguments)
+    earlier = soil_water_balance_1d(rain, et, soil, days, diff_factor=1000., **arguments)
+    np.testing.assert_array_equal(plain.values, explicit.values)
+    assert np.abs(plain.values - earlier.values).max() > 1e-4

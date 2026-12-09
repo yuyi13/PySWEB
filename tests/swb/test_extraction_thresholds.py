@@ -1,9 +1,9 @@
 """
 Script: test_extraction_thresholds.py
 Objective: Verify depth-dependent extraction, continuous relaxation and conserved water independently.
-Author: Yi Yu (with assistance from Codex)
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-21
-Last updated: 2026-12-04
+Last updated: 2026-12-09
 Inputs: Analytical drydowns and synthetic layered columns with known hydraulic properties.
 Outputs: Assertions for threshold transfer, extraction, physical bounds and both numerical backends.
 Usage: python -m pytest tests/swb/test_extraction_thresholds.py
@@ -32,15 +32,15 @@ def properties():
         conductivity_sat=np.zeros(5), root_beta=.96, dry_reference_factor=.4)
 
 
-def test_all_layers_follow_analytical_three_day_extraction_relaxation(solve):
+def test_all_layers_follow_analytical_five_day_extraction_relaxation(solve):
     p = properties()
     initial = np.full(5, .35)
     thresholds = np.array([.06, .072, .14, .25, .30])
     result = solve(np.zeros(60), np.full(60, 1e5), p,
         pd.date_range("2020-01-01", periods=60), transpiration_data=np.full(60, 1e5),
         initial_soil_moisture=initial, state_timing="end")
-    # One implicit day retains 1/(1 + 1/3) of the storage above each threshold.
-    expected = thresholds + (initial-thresholds)*.75**np.arange(1, 61)[:, None]
+    # One implicit day retains 1/(1 + 1/5) of the storage above each threshold.
+    expected = thresholds + (initial-thresholds)/1.2**np.arange(1, 61)[:, None]
     np.testing.assert_allclose(result, expected, rtol=0, atol=3e-16)
     np.testing.assert_allclose(result.attrs["extraction_threshold"], thresholds, rtol=0, atol=1e-16)
     np.testing.assert_array_equal(result.attrs["hydraulic_wilting_point"], p["wilting_point"])

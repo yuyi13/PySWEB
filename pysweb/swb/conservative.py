@@ -1,9 +1,9 @@
 """
 Script: conservative.py
 Objective: Advance a soil column with one implicit conservative step per forcing interval and separate ET sinks.
-Author: Yi Yu (with assistance from Codex)
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-18
-Last updated: 2026-12-04
+Last updated: 2026-12-09
 Inputs: Validated float64 column properties, forcing and fixed closure settings.
 Outputs: States, interval budgets, interface fluxes, exposure durations and final state.
 Usage: Called by solver.py directly or compiled by accelerated.py.
@@ -30,7 +30,7 @@ MAX_REFINEMENT = 1024
 
 @register_jitable
 def step_system(z, full, start, h, rain, evap, trans, capacity, por, bcoef, ks,
-                thick, dry, roots, diff, slope, dhigh, rho, theta, gain, uptake,
+                thick, dry, roots, diff, upstream, slope, dhigh, rho, theta, gain, uptake,
                 transfer, residual, lower, diagonal, upper):
     """Residual and tridiagonal Jacobian of one implicit step; volumes in mm.
 
@@ -41,7 +41,10 @@ def step_system(z, full, start, h, rain, evap, trans, capacity, por, bcoef, ks,
     continued smoothly above capacity, which only intermediate iterates use.
     Every rate uses the end-of-step storage. ``rain``, ``evap`` and ``trans``
     are step totals, and ``rho = h / tau`` scales the supply limits that relax
-    storage towards its threshold. ``lower[j]`` and ``upper[j]`` are the
+    storage towards its threshold. With ``upstream`` the diffusive exchange
+    across an interface uses the diffusivity of the layer the water leaves:
+    the upper layer when it is the wetter one, the lower layer otherwise.
+    Without it the upper layer sets the diffusivity in both directions. ``lower[j]`` and ``upper[j]`` are the
     derivatives of row j with respect to ``z[j-1]`` and ``z[j+1]``. Returns
     step evaporation and bottom drainage; ``uptake`` and ``transfer`` receive
     layer uptake and hydraulic transfers.
@@ -95,14 +98,26 @@ def step_system(z, full, start, h, rain, evap, trans, capacity, por, bcoef, ks,
         cond = ks[j] * power * power * saturation
         dcond = ks[j] * (2. * bcoef[j] + 3.) * power * power / por[j]
         if j < nl - 1:
-            diffus = diff * ks[j] * power * saturation
-            ddiffus = diff * ks[j] * (bcoef[j] + 2.) * power / por[j]
-            # Upper-layer coefficients set the flux across the lower interface.
             distance = .5 * (thick[j] + thick[j+1])
             gradient = theta[j] - theta[j+1]
+            if upstream and gradient < 0.:
+                # Upward diffusion is supplied by the wetter lower layer, so its
+                # diffusivity sets the exchange; conductivity stays with the
+                # upper layer, which is the source of the gravity flux.
+                below = theta[j+1] / por[j+1]
+                power_below = below ** (bcoef[j+1] + 1.)
+                diffus = diff * ks[j+1] * power_below * below
+                ddiffus = diff * ks[j+1] * (bcoef[j+1] + 2.) * power_below / por[j+1]
+                own = h * (dcond + diffus / distance) * gain[j]
+                other = h * (ddiffus * gradient - diffus) / distance * gain[j+1]
+            else:
+                # Downward diffusion, and every exchange under the upper-layer
+                # law, uses the coefficients of the upper layer.
+                diffus = diff * ks[j] * power * saturation
+                ddiffus = diff * ks[j] * (bcoef[j] + 2.) * power / por[j]
+                own = h * (dcond + (ddiffus * gradient + diffus) / distance) * gain[j]
+                other = -h * diffus / distance * gain[j+1]
             flux = h * (cond + diffus / distance * gradient)
-            own = h * (dcond + (ddiffus * gradient + diffus) / distance) * gain[j]
-            other = -h * diffus / distance * gain[j+1]
             transfer[j] = flux
             residual[j] += flux
             residual[j+1] -= flux
@@ -147,7 +162,7 @@ def solve_tridiagonal(lower, diagonal, upper, rhs, scratch, solution):
 
 @register_jitable
 def newton_solve(z, full, start, h, rain, evap, trans, capacity, por, bcoef, ks,
-                 thick, dry, roots, diff, slope, dhigh, rho, theta, gain, uptake,
+                 thick, dry, roots, diff, upstream, slope, dhigh, rho, theta, gain, uptake,
                  transfer, residual, lower, diagonal, upper, base, direction,
                  scratch):
     """Damped Newton iteration for a fixed set of saturated layers.
@@ -164,7 +179,7 @@ def newton_solve(z, full, start, h, rain, evap, trans, capacity, por, bcoef, ks,
     for _ in range(MAX_EVALUATIONS):
         evaporation, drainage = step_system(
             z, full, start, h, rain, evap, trans, capacity, por, bcoef, ks, thick,
-            dry, roots, diff, slope, dhigh, rho, theta, gain, uptake, transfer,
+            dry, roots, diff, upstream, slope, dhigh, rho, theta, gain, uptake, transfer,
             residual, lower, diagonal, upper)
         error = 0.
         finite = True
@@ -200,7 +215,7 @@ def newton_solve(z, full, start, h, rain, evap, trans, capacity, por, bcoef, ks,
 
 @register_jitable
 def implicit_step(start, h, rain, evap, trans, capacity, por, bcoef, ks, thick,
-                  dry, roots, diff, slope, dhigh, tau, z, full, theta, gain,
+                  dry, roots, diff, upstream, slope, dhigh, tau, z, full, theta, gain,
                   uptake, transfer, residual, lower, diagonal, upper, base,
                   direction, scratch):
     """Solve one backward-Euler step with storage limited by pore capacity.
@@ -219,7 +234,7 @@ def implicit_step(start, h, rain, evap, trans, capacity, por, bcoef, ks, thick,
     for _ in range(2 * nl + 4):
         solved, evaporation, drainage = newton_solve(
             z, full, start, h, rain, evap, trans, capacity, por, bcoef, ks, thick,
-            dry, roots, diff, slope, dhigh, rho, theta, gain, uptake, transfer,
+            dry, roots, diff, upstream, slope, dhigh, rho, theta, gain, uptake, transfer,
             residual, lower, diagonal, upper, base, direction, scratch)
         if not solved:
             return False, 0., 0.
@@ -238,14 +253,16 @@ def implicit_step(start, h, rain, evap, trans, capacity, por, bcoef, ks, thick,
 
 
 def column_kernel(rain, et, tr, theta, por, wp, bcoef, ks, thick, dry, wet,
-                  roots, diff, dt, slope, dhigh, tau, end):
+                  roots, diff, upstream, dt, slope, dhigh, tau, end):
     """Finite volumes; interface flux positive downward, all budget volumes in mm.
 
     Each forcing interval (one day in workflows) is advanced by one implicit
     backward-Euler step: hydraulic rates, extraction limits and saturation
     excess all use the end-of-step storage, and the coupled layer balances are
-    solved together. Hydraulic K and D at the upper layer retain the previous
-    interface law. An interval is divided into equal shorter implicit steps
+    solved together. Conductivity at an interface is that of the upper layer.
+    Diffusivity is that of the layer the diffusive flux leaves when
+    ``upstream`` is set, and that of the upper layer otherwise (the law of
+    formulations up to v4). An interval is divided into equal shorter implicit steps
     only when the iteration fails, and the step count is reported. Storage is
     updated from the accepted fluxes, so every reported transfer appears with
     equal magnitude in both neighbouring layers.
@@ -299,7 +316,7 @@ def column_kernel(rain, et, tr, theta, por, wp, bcoef, ks, thick, dry, wet,
             h = dt * size / MAX_REFINEMENT
             solved, e, drain = implicit_step(
                 water, h, p * h, evap * h, trans * h, capacity, por, bcoef, ks,
-                thick, dry, roots, diff, slope, dhigh, tau, z, full, state, gain,
+                thick, dry, roots, diff, upstream, slope, dhigh, tau, z, full, state, gain,
                 uptake, transfer, residual, lower, diagonal, upper, base,
                 direction, scratch)
             if not solved:
