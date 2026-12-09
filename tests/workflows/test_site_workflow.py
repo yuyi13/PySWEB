@@ -44,6 +44,21 @@ def test_explicit_actual_prefix(tmp_path):
         native_plan(c,['run'])
 
 
+def test_gap_rule_may_cross_the_boundary_only_with_partition_both(tmp_path):
+    # The campaign rule of the Landsat 7 module covers both periods; the plan check has to load it.
+    c=config(tmp_path)
+    c['landsat']['gapfill']=dict(start='2013-03-18',end='2024-06-30')
+    with pytest.raises(ValueError,match='within development'):
+        native_plan(c,['run'])
+    c['landsat']['gapfill']['partition']='both'
+    assert native_plan(c,['run'])['analysis_window']==['2016-01-01','2025-12-31']
+    c['landsat']['gapfill']['partition']='holdout'
+    with pytest.raises(ValueError,match='partition'):
+        native_plan(c,['run'])
+    c['landsat']['gapfill']=dict(start='2013-03-18',end='2020-12-31')
+    assert native_plan(c,['run'])['analysis_window']==['2016-01-01','2025-12-31']
+
+
 def test_defaults_preserved(tmp_path):
     c=config(tmp_path);c['run'].pop('analysis_start')
     assert native_plan(c,['run'])['initialization']['analysis_start']=='2014-01-01'
