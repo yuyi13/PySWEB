@@ -1,9 +1,9 @@
 """
 Script: solver.py
 Objective: Solve daily soil-water balances and vertical redistribution for a layered soil column.
-Author: Yi Yu (with assistance from Codex)
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-04-17
-Last updated: 2026-12-04
+Last updated: 2026-12-09
 Inputs: Daily forcing, per-layer hydraulic properties, initial states and solver settings.
 Outputs: Layer moisture and final states, hydraulic coefficients, water-budget terms and quality flags.
 Usage: import pysweb.swb.solver
@@ -17,7 +17,8 @@ import pandas as pd
 from pysweb.contracts import layer_bottoms
 
 from pysweb.swb.formulation import (DEFAULT_ROOT_BETA, EXTRACTION_PROFILE, FORMULATION_VERSION,
-    TAU_DAYS, TIME_INTEGRATION, budget_names, extraction_thresholds, reject_legacy)
+    INTERFACE_DIFFUSIVITY, INTERFACE_DIFFUSIVITY_OPTIONS, TAU_DAYS, TIME_INTEGRATION, budget_names,
+    extraction_thresholds, reject_legacy)
 from pysweb.swb.conservative import column_kernel
 
 
@@ -97,8 +98,13 @@ def _solve(precip_data, et_data, soil_properties, time, time_step=1.,
     upper = float(props.get("drainage_upper_limit", 25.))
     if props.get("drainage_lower_limit", 0.) != 0.:
         raise ValueError("A positive drainage floor violates the zero-water hydraulic limit")
-    # Tau overrides are for sensitivity experiments, never optimizer parameters.
+    # Tau and interface-law overrides are for sensitivity experiments and for
+    # reproducing earlier formulations, never optimizer parameters.
     tau = float(props.get("supply_tau_days", TAU_DAYS))
+    law = props.get("interface_diffusivity", INTERFACE_DIFFUSIVITY)
+    if law not in INTERFACE_DIFFUSIVITY_OPTIONS:
+        raise ValueError(f"interface_diffusivity must be one of {INTERFACE_DIFFUSIVITY_OPTIONS}")
+    upstream = law == "upstream"
     if not (np.isfinite(tau) and tau > 0) or not np.isfinite(slope) or slope < 0 or not np.isfinite(upper) or upper < 0:
         raise ValueError("Invalid drainage or fixed closure settings")
     original_initial = initial.copy()
@@ -113,7 +119,7 @@ def _solve(precip_data, et_data, soil_properties, time, time_step=1.,
         for _ in range(spinup_metadata["repeats"] - 1):
             _, _, warm_valid, initial = kernel(
                 rain[:count], et[:count], tr[:count], initial.copy(), por, wp, b, ks,
-                thick, dry, wet, roots, float(diff_factor), float(time_step),
+                thick, dry, wet, roots, float(diff_factor), upstream, float(time_step),
                 slope, upper, tau, False)
             if not np.all(warm_valid):
                 raise ValueError("Repeated spin-up forcing contains invalid values")
@@ -121,12 +127,13 @@ def _solve(precip_data, et_data, soil_properties, time, time_step=1.,
                 and np.isfinite(tr[:count]).all()):
             raise ValueError("Repeated spin-up forcing contains invalid values")
     states, budgets, valid, final = kernel(rain, et, tr, initial.copy(), por, wp, b, ks,
-        thick, dry, wet, roots, float(diff_factor), float(time_step), slope, upper,
+        thick, dry, wet, roots, float(diff_factor), upstream, float(time_step), slope, upper,
         tau, state_timing == "end")
     result = pd.DataFrame(states, index=times, columns=[f"layer_{i+1}" for i in range(len(bottoms))])
     result.attrs.update(state_timing=state_timing, initial_state=initial,
         final_state=final, final_state_time=times[-1]+pd.Timedelta(days=time_step),
-        formulation_version=FORMULATION_VERSION, supply_tau_days=tau, time_integration=TIME_INTEGRATION, time_step_days=float(time_step),
+        formulation_version=FORMULATION_VERSION, supply_tau_days=tau, interface_diffusivity=law,
+        time_integration=TIME_INTEGRATION, time_step_days=float(time_step),
         water_balance={key: budgets[:, i] for i, key in enumerate(budget_names(len(bottoms)))},
         forcing_valid=valid, dry_reference=dry, wet_reference=wet,
         extraction_threshold=dry.copy(), extraction_threshold_profile=EXTRACTION_PROFILE,

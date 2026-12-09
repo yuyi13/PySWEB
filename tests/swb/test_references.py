@@ -3,7 +3,7 @@ Script: test_references.py
 Objective: Verify temporal-before-spatial GSSM quantiles, support integrity and artifact identity.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-18
-Last updated: 2026-12-08
+Last updated: 2026-12-09
 Inputs: Synthetic geographic cells with anticorrelated temporal moisture extremes.
 Outputs: Exact reference order, coverage and tamper-rejection assertions.
 Usage: python -m pytest tests/swb/test_references.py
@@ -62,7 +62,8 @@ def test_missing_soil_or_incomplete_reference_cannot_shrink_frozen_support():
 
 
 @pytest.mark.parametrize("previous", ["swb-conservative-2p-v1", "swb-daily-conservative-2p-v2",
-                                      "swb-daily-depth-extraction-2p-v3"])
+                                      "swb-daily-depth-extraction-2p-v3",
+                                      "swb-implicit-depth-extraction-2p-v4"])
 def test_daily_model_reuses_unchanged_observation_reference(tmp_path, previous):
     from pysweb.swb.formulation import canonical_id
     gssm, mask, hyd = inputs()

@@ -1,9 +1,9 @@
 """
 Script: test_conservative_formulation.py
 Objective: Independently verify physical storage, analytical limits, conservative budgets and migration.
-Author: Yi Yu (with assistance from Codex)
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-18
-Last updated: 2026-12-04
+Last updated: 2026-12-09
 Inputs: Synthetic columns, extreme forcing and fitted float64 coefficient fixtures.
 Outputs: Numerical assertions for the revised SWB contract.
 Usage: python -m pytest tests/swb/test_conservative_formulation.py
@@ -37,7 +37,8 @@ def test_drydown_zero_reference_follows_implicit_relaxation_and_exponential_limi
     output = solver(np.zeros(15), np.full(15, 100.), props(1, dry_reference_factor=0.),
         pd.date_range("2020-01-01", periods=15), transpiration_data=np.zeros(15),
         initial_soil_moisture=[.12], state_timing="end")
-    np.testing.assert_allclose(output.values[:, 0], .12*.75**np.arange(1, 16), atol=2e-15)
+    # tau = 5 days, so one implicit day retains 1/1.2 of the storage.
+    np.testing.assert_allclose(output.values[:, 0], .12/1.2**np.arange(1, 16), atol=2e-15)
     assert output.attrs["water_balance"]["storage_adjustment"].sum() == 0
     # Shorter steps approach the continuous relaxation exp(-t/tau).
     parts = 64
@@ -45,7 +46,7 @@ def test_drydown_zero_reference_follows_implicit_relaxation_and_exponential_limi
         pd.date_range("2020-01-01", periods=15*parts, freq=pd.Timedelta(days=1/parts)),
         time_step=1/parts, transpiration_data=np.zeros(15*parts),
         initial_soil_moisture=[.12], state_timing="end")
-    np.testing.assert_allclose(fine.values[parts-1::parts, 0], .12*np.exp(-np.arange(1, 16)/3.), rtol=.02)
+    np.testing.assert_allclose(fine.values[parts-1::parts, 0], .12*np.exp(-np.arange(1, 16)/5.), rtol=.02)
 
 
 def test_evaporation_crosses_wp_and_reference_without_adding_water():
@@ -129,7 +130,7 @@ def test_subcycling_settings_and_prior_calibrations_are_rejected(tmp_path):
     path = tmp_path / "subcycled.csv"
     identity = settings_identity()
     for previous in ["swb-conservative-2p-v1", "swb-daily-conservative-2p-v2",
-                     "swb-daily-depth-extraction-2p-v3"]:
+                     "swb-daily-depth-extraction-2p-v3", "swb-implicit-depth-extraction-2p-v4"]:
         identity["formulation_version"] = previous
         pd.DataFrame([dict(diff_factor=1000., root_beta=.96, **identity)]).to_csv(path, index=False)
         with pytest.raises(ValueError, match="formulation_version"):

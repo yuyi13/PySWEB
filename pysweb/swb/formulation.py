@@ -3,7 +3,7 @@ Script: formulation.py
 Objective: Define the versioned two-parameter SWB contract and reject incompatible calibrations.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-18
-Last updated: 2026-12-08
+Last updated: 2026-12-09
 Inputs: Fixed reference artifacts, model settings and calibration CSV files.
 Outputs: Validated fixed settings, artifact identities and fitted coefficients.
 Usage: import pysweb.swb.formulation
@@ -16,18 +16,23 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-FORMULATION_VERSION = "swb-implicit-depth-extraction-2p-v4"
+FORMULATION_VERSION = "swb-implicit-upstream-diffusivity-2p-v5"
 TIME_INTEGRATION = "backward-euler-newton"
 EXTRACTION_PROFILE = "gssm-wp-depth-blend-0-150-300mm-v1"
 # These observation-derived scalars are independent of the integration scheme.
 REFERENCE_COMPATIBLE_FORMULATIONS = {
     "swb-conservative-2p-v1", "swb-daily-conservative-2p-v2",
-    "swb-daily-depth-extraction-2p-v3", FORMULATION_VERSION}
+    "swb-daily-depth-extraction-2p-v3", "swb-implicit-depth-extraction-2p-v4", FORMULATION_VERSION}
 REFERENCE_VERSION = "gssm-native-p01-p99-v1"
 AVAILABLE_REFERENCE_VERSION = "gssm-native-p01-p99-support-v2"
 PARAMETER_NAMES = ("diff_factor", "root_beta")
 DEFAULT_ROOT_BETA = 0.96
-TAU_DAYS = 3.0
+# Time scale of the supply limits on evaporation and root uptake (3 days up to v4).
+TAU_DAYS = 5.0
+# Diffusivity at a layer interface: "upstream" takes it from the layer the diffusive
+# flux leaves; "upper-layer" is the law of formulations up to v4, kept for comparison.
+INTERFACE_DIFFUSIVITY = "upstream"
+INTERFACE_DIFFUSIVITY_OPTIONS = ("upstream", "upper-layer")
 LEGACY_KEYS = {"sm_max_factor", "sm_min_factor", "sm_max_bounds", "sm_min_bounds",
                "sm_min_bound", "sm_max_bound", "sm_min_relax_tau_days",
                "sm_min_relax_trigger_factor", "sm_min_factor_max_depth_mm",
@@ -78,6 +83,7 @@ def settings_identity(reference_file=None, *, max_root_depth=1000., drainage_slo
                       drainage_upper_limit=25., drainage_lower_limit=0.):
     reference = load_reference(reference_file)
     return dict(formulation_version=FORMULATION_VERSION, tau_days=TAU_DAYS,
+                interface_diffusivity=INTERFACE_DIFFUSIVITY,
                 extraction_threshold_profile=EXTRACTION_PROFILE,
                 physical_upper_bound="hydraulic_porosity",
                 time_integration=TIME_INTEGRATION, time_step_days=1.,

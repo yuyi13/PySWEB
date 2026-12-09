@@ -1,5 +1,13 @@
 # Changelog
 
+## Upstream interface law and five-day supply scale — 2026-12-09
+
+- Use the diffusivity of the layer the water leaves for diffusive exchange across a layer interface (upstream law). Upward flux now follows the wetter lower layer; formulations up to v4 used the upper layer in both directions, so a dry layer was rewetted from below at the diffusivity of its own dry state and an empty layer was not rewetted at all. Conductivity stays with the upper layer. The analytical Jacobian covers both branches.
+- Lengthen the fixed time scale of the supply limits on evaporation and root uptake from three to five days.
+- Rationale: the station-pixel pilot of 9 December 2026 at the 322 retained sites tested per-site calibration against shared structural settings. These two settings, with one value for all sites and no fitting, raised the median correlation with each of four references (surface probes, deeper probes, GSSM and tower evapotranspiration), at 64% to 82% of the sites per reference. Per-site calibration of the two fitted parameters against GSSM gave no such gain. Approved by Yi Yu on 9 December 2026.
+- Version the formulation as `swb-implicit-upstream-diffusivity-2p-v5`, record `interface_diffusivity` beside `tau_days` in output and calibration identities, reject v4 calibrations and keep v4 GSSM reference artifacts valid. The diffusivity scale `diff_factor` (default 1,000 mm), the root coefficient, the hydraulic functions, the extraction thresholds, the budget terms and the output variables are unchanged.
+- For comparison, the column properties `interface_diffusivity = "upper-layer"` and `supply_tau_days = 3` reproduce v4 trajectories exactly in direct calls. Configured workflows always run the defaults.
+
 ## Tolerance step of the soil-support rule — 2026-12-08
 
 - Add the optional `partial_hydraulic_area_tolerance` key (a number above 0 and below 1) to `reference_coverage_policy`; it requires `exclude_cells_without_hydraulics`. The key adds a second step that acts only when the strict soil-support rule retains less than the minimum area fraction: a candidate GSSM cell is then also retained when at least the tolerated share of its area has native hydraulic estimates. The hydraulic means integrate over the area with estimates, the GSSM quantiles use the full retained cells, and nothing is filled or capped.
