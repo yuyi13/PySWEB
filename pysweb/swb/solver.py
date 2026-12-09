@@ -16,7 +16,7 @@ import pandas as pd
 
 from pysweb.contracts import layer_bottoms
 
-from pysweb.swb.formulation import (DEFAULT_ROOT_BETA, EXTRACTION_PROFILE, FORMULATION_VERSION,
+from pysweb.swb.formulation import (DEFAULT_DIFF_FACTOR, DEFAULT_ROOT_BETA, EXTRACTION_PROFILE, FORMULATION_VERSION,
     INTERFACE_DIFFUSIVITY, INTERFACE_DIFFUSIVITY_OPTIONS, TAU_DAYS, TIME_INTEGRATION, budget_names,
     extraction_thresholds, reject_legacy)
 from pysweb.swb.conservative import column_kernel
@@ -40,7 +40,7 @@ def _resolve_sm_bounds(soil_properties):
 
 
 def _solve(precip_data, et_data, soil_properties, time, time_step=1.,
-           initial_soil_moisture=None, evap_fraction=None, diff_factor=1e3,
+           initial_soil_moisture=None, evap_fraction=None, diff_factor=DEFAULT_DIFF_FACTOR,
            transpiration_data=None, state_timing="start", *, kernel=column_kernel,
            spinup=None):
     """Validate once outside either numerical backend; retain missing-forcing states."""
@@ -144,7 +144,7 @@ def _solve(precip_data, et_data, soil_properties, time, time_step=1.,
 
 
 def soil_water_balance_1d(precip_data, et_data, soil_properties, time, time_step=1.,
-                          initial_soil_moisture=None, evap_fraction=None, diff_factor=1e3,
+                          initial_soil_moisture=None, evap_fraction=None, diff_factor=DEFAULT_DIFF_FACTOR,
                           transpiration_data=None, state_timing="start", spinup=None):
     """One implicit conservative step per interval; daily by default, initialised at FC."""
     return _solve(precip_data, et_data, soil_properties, time, time_step,

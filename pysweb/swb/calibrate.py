@@ -2,9 +2,9 @@
 """
 Script: calibrate.py
 Objective: Calibrate domain SWB parameters against reference surface soil moisture.
-Author: Yi Yu (with assistance from Codex)
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-04-19
-Last updated: 2026-10-21
+Last updated: 2026-12-09
 Inputs: Forcing and soil NetCDFs, reference SSM, calibration dates, bounds and random seed.
 Outputs: A CSV of converged parameters and fit diagnostics, with a provenance manifest.
 Usage: pysweb swb-calibrate --help
@@ -32,7 +32,7 @@ from pysweb.components import (
 )
 
 from pysweb.swb.solver import soil_water_balance_1d
-from pysweb.swb.formulation import (DEFAULT_ROOT_BETA, PARAMETER_NAMES, settings_identity, reference_properties,
+from pysweb.swb.formulation import (DEFAULT_DIFF_FACTOR, DEFAULT_ROOT_BETA, PARAMETER_NAMES, settings_identity, reference_properties,
     load_calibration, reject_legacy)
 from pysweb.swb.core import ensure_matching_grid, infer_layer_bottoms
 from pysweb.contracts import geographic_weights, layer_bottoms
@@ -755,7 +755,7 @@ def calibrate_domain(*, benchmark_output=None, polish_file=None, **kwargs):
         tuple(args.diff_bounds),
         tuple(args.beta_bounds),
     ]
-    de_x0 = np.array([1e3, float(args.root_beta)], dtype=float)
+    de_x0 = np.array([DEFAULT_DIFF_FACTOR, float(args.root_beta)], dtype=float)
     for idx, (low, high) in enumerate(bounds):
         x0_i = float(np.clip(de_x0[idx], low, high))
         if np.isfinite(low) and np.isfinite(high) and high > low:

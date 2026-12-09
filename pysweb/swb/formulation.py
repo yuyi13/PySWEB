@@ -27,6 +27,9 @@ REFERENCE_VERSION = "gssm-native-p01-p99-v1"
 AVAILABLE_REFERENCE_VERSION = "gssm-native-p01-p99-support-v2"
 PARAMETER_NAMES = ("diff_factor", "root_beta")
 DEFAULT_ROOT_BETA = 0.96
+# Diffusivity scale (mm) of a run without a calibration: 1,000 mm up to v4. Under the upstream law the
+# calibration of values shared by all sites against station series (9 December 2026) selects 1,500 mm.
+DEFAULT_DIFF_FACTOR = 1500.0
 # Time scale of the supply limits on evaporation and root uptake (3 days up to v4).
 TAU_DAYS = 5.0
 # Diffusivity at a layer interface: "upstream" takes it from the layer the diffusive

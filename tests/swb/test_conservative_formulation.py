@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from pysweb.swb.solver import soil_water_balance_1d, _compute_root_distribution_beta
-from pysweb.swb.formulation import load_calibration, settings_identity
+from pysweb.swb.formulation import DEFAULT_DIFF_FACTOR, load_calibration, settings_identity
 
 
 def props(n=5, **overrides):
@@ -200,3 +200,32 @@ def test_calibration_csv_preserves_exact_optimized_coefficients(tmp_path, diff_f
     restored = load_calibration(path)
     assert {key:value.hex() for key,value in restored.items()} == {
         key:value.hex() for key,value in expected.items()}
+
+
+def test_default_diffusivity_scale_is_one_value_everywhere():
+    """A run without a calibration uses 1,500 mm in the solvers, on the command line and in a workflow."""
+    import inspect
+    import importlib.util
+    from pysweb.swb import solver
+    from pysweb.swb.run import _parser_defaults
+    from pysweb.workflow_protocol import default_parameters
+    assert DEFAULT_DIFF_FACTOR == 1500.0
+    functions = [solver.soil_water_balance_1d, solver._solve]
+    if importlib.util.find_spec("numba"):  # the compiled backend exists only with the compiler
+        from pysweb.swb import accelerated
+        functions.append(accelerated.soil_water_balance_1d)
+    for function in functions:
+        assert inspect.signature(function).parameters["diff_factor"].default == DEFAULT_DIFF_FACTOR
+    assert _parser_defaults()["diff_factor"] == DEFAULT_DIFF_FACTOR
+    assert default_parameters({}) == dict(diff_factor=DEFAULT_DIFF_FACTOR, root_beta=.96)
+    assert default_parameters(dict(diff_factor=1000.)) == dict(diff_factor=1000., root_beta=.96)
+    # The default changes the trajectory: an explicit 1,000 mm differs from a call without the argument.
+    soil = props(2, conductivity_sat=np.full(2, 100.))
+    days = pd.date_range("2020-01-01", periods=20)
+    arguments = dict(transpiration_data=np.zeros(20), initial_soil_moisture=[.16, .40], state_timing="end")
+    rain, et = np.zeros(20), np.full(20, 1.)
+    plain = soil_water_balance_1d(rain, et, soil, days, **arguments)
+    explicit = soil_water_balance_1d(rain, et, soil, days, diff_factor=DEFAULT_DIFF_FACTOR, **arguments)
+    earlier = soil_water_balance_1d(rain, et, soil, days, diff_factor=1000., **arguments)
+    np.testing.assert_array_equal(plain.values, explicit.values)
+    assert np.abs(plain.values - earlier.values).max() > 1e-4
