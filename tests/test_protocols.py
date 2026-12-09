@@ -1,9 +1,9 @@
 """
 Script: test_protocols.py
 Objective: Verify holdout isolation, donor restrictions, spin-up and evaluation contracts.
-Author: Yi Yu (with assistance from Codex)
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-17
-Last updated: 2026-10-22
+Last updated: 2026-12-09
 Inputs: Small deterministic synthetic scenes, forcing and observation arrays.
 Outputs: Scientific protocol regression assertions.
 Usage: python -m pytest tests/test_protocols.py
@@ -11,6 +11,7 @@ Dependencies: numpy, pandas, pytest, xarray, pysweb
 """
 import importlib.util
 import json
+from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
@@ -69,6 +70,56 @@ def test_gapfill_preserves_original_and_unrequested_holes():
         assert item["values"][10, 10] == pytest.approx(raw[band, 10, 10])
         assert np.isnan(item["values"][2, 2])
         assert item["provenance"][10, 10] == 2
+
+
+def test_other_missions_donate_nearest_first_and_never_across_the_boundary():
+    target = scene("target", "2020-12-20")
+    records = [target, scene("l7_before", "2020-12-04"), scene("l8_before", "2020-12-12", "LC08"),
+        scene("l8_after", "2020-12-28", "LC08"), scene("l9_holdout", "2021-01-05", "LC09"),
+        scene("l5_same_distance", "2020-12-04", "LT05"), scene("other_wrs", "2020-12-12", "LC08", path=91)]
+    kwargs = dict(start="2010-01-01", end="2025-12-31", sensors=("LE07", "LT05", "LC08", "LC09"))
+    # Eight days before Landsat 7 at sixteen; at sixteen days the missions without scan gaps come first.
+    assert [r["scene_id"] for r in donors_for(target, records, **kwargs)] == [
+        "l8_after", "l8_before", "l5_same_distance", "l9_holdout", "l7_before"]
+    assert [r["scene_id"] for r in donors_for(target, records, boundary="2020-12-31", **kwargs)] == [
+        "l8_after", "l8_before", "l5_same_distance", "l7_before"]
+    late = scene("late", "2021-01-13")
+    assert [r["scene_id"] for r in donors_for(late, records, boundary="2020-12-31", **kwargs)] == ["l9_holdout"]
+    assert [r["scene_id"] for r in donors_for(target, records, start="2010-01-01", end="2025-12-31")] == ["l7_before"]
+    with pytest.raises(ValueError, match="Donor sensors"):
+        donors_for(target, records, start="2010-01-01", end="2025-12-31", sensors=("S2A",))
+
+
+def test_similar_pixel_bands_reject_inconsistent_donor_and_interpolate_remainder():
+    y, x = np.indices((41, 45))
+    field = np.where((x // 9) % 2 == 0, 1.0, 3.0)
+    raw = np.array([290 + 5 * field + 0.01 * y, 0.05 * field, 0.2 + 0.1 * field])
+    gap = (y % 14) >= 9
+    target = raw.copy()
+    target[:, gap] = np.nan
+    corrupt = raw.copy()
+    corrupt[0] = 150 + 200 * ((x * 7 + y * 13) % 11) / 10  # thermal noise with clear quality flags
+    partial = raw.copy()
+    partial[:, :, 30:] = np.nan
+    options = dict(method="similar_pixel", min_common=100)
+    spoiled = fill_bands(target, [corrupt, partial], gap, **options)
+    screened = fill_bands(target, [corrupt, partial], gap, donor_lst_sd_max_K=8., **options)
+    inside = gap & (x < 30)
+    assert (spoiled[0]["provenance"][inside] == 2).all() and spoiled[0]["rejected_donors"] == []
+    assert screened[0]["rejected_donors"] == [0]
+    assert (screened[0]["provenance"][inside] == 3).all()  # the second donor keeps its index
+    for band, item in enumerate(screened):
+        np.testing.assert_allclose(item["values"][inside], raw[band][inside], atol=0.1)
+        assert np.isnan(item["values"][gap & (x >= 30)]).all()
+    remainder = fill_bands(target, [corrupt, partial], gap, donor_lst_sd_max_K=8., spatial_max_run=6, **options)
+    outside = gap & (x >= 30) & (y < 37)
+    for band, item in enumerate(remainder):
+        assert (item["provenance"][outside] == 65535).all() and (item["method"][outside] == 4).all()
+        np.testing.assert_allclose(item["values"][outside], raw[band][outside], atol=0.1)
+        assert np.isnan(item["values"][gap & (x >= 30) & (y >= 37)]).all()  # the last stripe has no lower bound
+        np.testing.assert_array_equal(item["values"][~gap], raw[band][~gap])
+    with pytest.raises(ValueError, match="method"):
+        fill_bands(target, [partial], gap, method="kriging")
 
 
 def test_daily_support_uses_actual_pixel_observations():
@@ -388,6 +439,78 @@ def test_l7_file_gate_and_receipt_reject_mutation(tmp_path):
         dst.write(data,1)
     with pytest.raises(ValueError,match='inputs changed'):
         read_verified_product(outputs[records[0]['file']],records[0]['file'])
+
+
+def test_l7_similar_pixel_products_use_other_missions_on_both_sides_of_the_boundary(tmp_path):
+    import rasterio
+    from rasterio import Affine
+    from pysweb.ssebop.preprocessing import prepare_l7, read_verified_product
+    y, x = np.indices((40, 40))
+    profile = dict(driver='GTiff', width=40, height=40, crs='EPSG:32655', transform=Affine(30, 0, 400005, 0, -30, -3800005))
+    records = []
+
+    def write(sensor, date, gap=None, shift=0, grid=profile):
+        names = ('ST_B6', 'SR_B3', 'SR_B4') if sensor == 'LE07' else ('ST_B10', 'SR_B4', 'SR_B5')
+        raw = tmp_path/f'{sensor}_092084_{pd.Timestamp(date):%Y%m%d}.tif'
+        # Landsat 8 quality value 21824 is clear; zero is clear for Landsat 7 in this fixture.
+        quality = np.full(x.shape, 21824 if sensor != 'LE07' else 0)
+        values = np.array([40000 + x + y + shift, 15000 + 2*x + y, 20000 + 2*x + y, quality, np.zeros_like(x)], dtype='uint16')
+        record = {**scene(str(raw.stem), date, sensor=sensor), 'file': str(raw)}
+        if gap is not None:
+            values[:3, gap.astype(bool)] = 0
+            mask = tmp_path/f'{raw.stem}_gap.tif'
+            with rasterio.open(mask, 'w', count=2, dtype='uint8', **grid) as dst:
+                dst.write(np.array([gap, np.ones_like(gap)]))
+            record['gap_mask_file'] = str(mask)
+        with rasterio.open(raw, 'w', count=5, dtype='uint16', **grid) as dst:
+            dst.write(values)
+            dst.descriptions = (*names, 'QA_PIXEL', 'QA_RADSAT')
+        records.append(record)
+        return record
+
+    stripes = np.zeros((40, 40), dtype='uint8')
+    stripes[15:19] = 1
+    none = np.zeros((40, 40), dtype='uint8')
+    early = write('LE07', '2020-06-01', stripes)
+    # The same pixels under the southern definition of the zone: the false northing differs by 10,000,000 m.
+    southern = {**profile, 'crs': 'EPSG:32755', 'transform': Affine(30, 0, 400005, 0, -30, -3800005 + 1e7)}
+    write('LC08', '2020-06-09', shift=300, grid=southern)
+    complete = write('LE07', '2020-11-20', none)
+    late = write('LE07', '2021-02-01', stripes)
+    write('LC09', '2021-02-09', shift=-200)
+    config = dict(start='2020-01-01', end='2021-12-31', method='similar_pixel', donor_sensors=['LE07', 'LC08', 'LC09'],
+        partition='both', skip_complete=True, min_common=100, max_window=15, spatial_max_run=6, donor_lst_sd_max_K=8.,
+        validation=dict(years=[2020, 2021], allow_missing_half_years=True, minimum_passed_scenes=2, crop_pixels=40,
+            stripe_shift_rows=7, border_pixels=2, min_scored_pixels=5, minimum_fill_fraction=.8,
+            LST_RMSE_max_K=1., LST_absolute_bias_max_K=.5, NDVI_RMSE_max=.05))
+    with pytest.raises(ValueError, match='holdout'):
+        prepare_l7(records, tmp_path/'refused', {**config, 'partition': 'development'}, development_end='2020-12-31')
+    outputs = prepare_l7(records, tmp_path/'processed', config, development_end='2020-12-31')
+    assert set(outputs) == {early['file'], late['file']} and complete['file'] not in outputs
+    with xr.open_dataset(tmp_path/'processed'/(Path(early['file']).stem+'.nc')) as written:
+        assert written.lst_K.encoding['zlib'] and written.lst_K_provenance.encoding['zlib']  # lossless compression
+    for record, donor in ((early, 'LC08_092084_20200609'), (late, 'LC09_092084_20210209')):
+        product = read_verified_product(outputs[record['file']], record['file'])
+        assert json.loads(product.attrs['donors']) == [donor]  # never a donor from the other side of 2020-12-31
+        assert product.attrs['gapfill_method'] == 'similar_pixel'
+        assert (product.lst_K_provenance.values[15:19] == 2).all()
+        expected = (40000 + x + y)*.00341802 + 149
+        np.testing.assert_allclose(product.lst_K.values[15:19], expected[15:19], atol=0.05)
+        assert product.original_support.values[16, 5] == 0 and product.original_support.values[5, 5] == 1
+    gate = json.loads((tmp_path/'processed/validation.json').read_text())
+    assert gate['passed'] and sum(bool(c.get('missing_scene')) for c in gate['checks']) == 1
+    # A donor of another zone cannot be placed on the target grid without resampling and stops the site.
+    foreign = write('LC08', '2020-05-24', shift=300, grid={**profile, 'crs': 'EPSG:32656'})
+    with pytest.raises(ValueError, match='share source CRS'):
+        prepare_l7(records, tmp_path/'foreign', config, development_end='2020-12-31')
+    records.remove(foreign)
+    donor_file = next(r['file'] for r in records if r['sensor'] == 'LC08')
+    with rasterio.open(donor_file, 'r+') as dst:
+        data = dst.read(1)
+        data[0, 0] += 1
+        dst.write(data, 1)
+    with pytest.raises(ValueError, match='inputs changed'):
+        read_verified_product(outputs[early['file']], early['file'])
 
 
 def test_calendar_climatology_requires_full_source_and_ignores_holdout():

@@ -1,31 +1,39 @@
 # Explicit scan-gap reconstruction
 
-`pysweb.ssebop.gapfill.local_linear_gapfill` provides adaptive local matching
-for a floating-point primary band, ordered donor bands and an explicit
-eligible-gap mask. It follows the radiometric matching in the public-domain
-[USGS Landsat 7 Phase Two methodology](https://www.usgs.gov/media/files/landsat-7-slc-gap-filled-products-phase-two-methodology).
+The scan-line corrector of Landsat 7 failed on 31 May 2003. Every later scene lacks wedge-shaped stripes that widen from the scene centre to about 14 pixels at the scene edge. `pysweb.ssebop.gapfill` holds three estimators for these pixels, and `pysweb.ssebop.preprocessing.prepare_l7` applies them to land surface temperature (LST) and to red and near-infrared reflectance before the retrieval, with donor selection, an acceptance check on withheld pixels and identity receipts. No filling is enabled without a `[landsat.gapfill]` rule. See [configured protocols](configured-protocols.md) for the keys.
 
-The smallest odd window up to 31 pixels requires 144 common observed samples.
-OLS gains outside [1/3, 3] trigger standard-deviation matching, followed by a
-mean-offset fallback. The result retains original finite values, residual
-missing values, per-pixel donor indices, support counts, window sizes and
-estimator flags. Donor indices are 0 for missing, 1 for original and 2 onward
-for supplied donors; method flags are 1 for OLS, 2 for standard-deviation
-matching and 3 for mean-offset matching.
+## Similar-pixel fill (`method = "similar_pixel"`)
 
-This implementation requires sufficient support even at the largest window
-and fits every donor against original target observations. It operates in
-supplied units without historical 8-bit clipping. These are explicit local
-adaptations. The function does not select dates, identify scan gaps, apply QA,
-register grids, harmonise sensors, or establish thermal/field accuracy.
-Callers must verify those contracts, restrict temporal donors to allowed
-periods, retain provenance and validate estimates on withheld observations.
-Cloud masks and persistent temperature-only holes should not be mistaken for
-scan-gap eligibility. Suggested physical bounds reject implausible predictions
-without clipping them into apparently valid values.
+`similar_pixel_gapfill` follows the neighbourhood similar pixel interpolator of Chen et al. (2011, Remote Sensing of Environment 115, 1053–1064). For a gap pixel and a donor scene that observes it, the similar pixels are the pixels of a window that are observed in both scenes and whose donor values lie within `threshold` (0.4 by default) standard deviations of the donor value at the gap pixel in every band; the standard deviations are those of the donor over the common pixels of the scene. Two estimates are formed from the similar pixels with weights that decrease with spectral distance and with distance on the ground: the weighted mean of their target values, and the donor value at the gap pixel plus their weighted change between donor and target. The two are blended in inverse proportion to the mean spectral distance and to the mean change of the similar pixels, so the first dominates where the scene changed much and the second where the neighbourhood is heterogeneous. The window grows through widths of 11, 17, 23 and `max_window` (31) pixels until `min_similar` (20) similar pixels are found. With fewer than three similar pixels in the largest window, the donor value plus the mean change of at least 30 common pixels is used (method flag 2).
 
-The kernel remains an explicit preprocessing option. Configured native workflows
-can invoke `pysweb.ssebop.preprocessing.prepare_l7` through `[landsat.gapfill]`.
-That integration performs donor selection, source-mask/grid checks, prospective
-withholding acceptance and identity verification before retrieval. No filling is
-enabled without this configuration. See [configured protocols](configured-protocols.md).
+All bands of a pixel are estimated together from one donor, the first in the given order that observes the pixel and yields values inside the physical limits (LST 200 to 370 K, reflectance −0.2 to 1.6). A pixel never mixes donors between bands, and a pixel observed in some bands only is left as it is.
+
+## Donors
+
+Donors lie on the path and row of the target within `max_days` (64) and are taken nearest in time first, up to `max_donors` (5). `donor_sensors` names the missions that may donate. Landsat 5 (until 2011) and Landsat 8 and 9 (from 2013) pass eight days before and after Landsat 7 and have no scan gaps, so they come before a Landsat 7 donor at equal distance. In 2012 only Landsat 7 flew, and its own scenes, 16 days apart with shifted stripes, are the donors. With `partition = "both"` a target and its donors stay on one side of the development boundary.
+
+`donor_lst_sd_max_K` rejects a donor when the standard deviation of its LST difference from the target over the common pixels exceeds the value. The screen exists because some Landsat 5 scenes of 2001 and 2002 carry unusable surface temperature (150 to 370 K inside one 23 km window) under clear quality flags, and one such donor spoils every estimate drawn from it; it also removes donors with undetected cloud. A rejected donor keeps its index in the provenance and fills nothing; its scene identifier is written to the product attribute `rejected_donors`.
+
+Donor grids must be congruent with the target grid: same CRS, same pixel basis and integer pixel offsets. The northern and southern definitions of one UTM zone (EPSG:326zz and EPSG:327zz) count as the same CRS, because they differ only by the false northing of 10,000,000 m; the offset is applied and no pixel is resampled.
+
+## Remainder inside the scene (`spatial_max_run`)
+
+Gap pixels that no donor filled are interpolated linearly along the column, across the stripe, when the run of missing rows is bounded by pixels that hold all three bands and is at most `spatial_max_run` rows long. These pixels carry the provenance value 65535 and method flag 4. Used alone, this interpolation is the most accurate estimator for stripes of one to three pixels and the least accurate for wide stripes, because it carries no information on features narrower than the gap.
+
+## Local linear matching (`method = "local_linear"`, the default)
+
+`local_linear_gapfill` provides adaptive local matching for a floating-point primary band, ordered donor bands and an explicit eligible-gap mask. It follows the radiometric matching in the public-domain [USGS Landsat 7 Phase Two methodology](https://www.usgs.gov/media/files/landsat-7-slc-gap-filled-products-phase-two-methodology). The smallest odd window up to 31 pixels requires 144 common observed samples. OLS gains outside [1/3, 3] trigger standard-deviation matching, followed by a mean-offset fallback. Method flags are 1 for OLS, 2 for standard-deviation matching and 3 for mean-offset matching. This implementation requires sufficient support even at the largest window, fits every donor against original target observations and operates in supplied units without historical 8-bit clipping. One regression per window cannot follow a change that differs between the land-cover classes inside the window, which is the case the similar-pixel fill handles.
+
+## Contracts shared by all estimators
+
+Original finite values are returned unchanged, and the written float32 values are compared with them after writing. Only pixels of the explicit scan-gap mask (source optical mask absent inside the scene footprint, corroborated by zero raw red and near-infrared values) are eligible; cloud, shadow, snow, saturation and temperature-only holes remain missing. Each band carries the donor index (0 for missing, 1 for original, 2 onward for the donors in order, 65535 for interpolation inside the scene), the estimator flag, the window width and the number of supporting pixels. `original_support` marks the pixels with original values, and the retrieval carries it into the daily support fields. Residual holes remain unavailable and are handled like cloud holes by the time reconstruction of the retrieved fraction. Products are written with lossless compression. With `skip_complete`, a scene without eligible gap pixels, or acquired before the scan-line corrector failed, gets no product and the retrieval reads its raw file; the few pixels without optical data inside the footprint of those early scenes are no scan gaps and stay missing.
+
+The functions do not select dates, identify scan gaps, apply quality masks, register grids or harmonise sensors. `prepare_l7` owns these steps: it reads original Collection 2 values, applies the quality mask of each mission, checks the grids, runs the acceptance check below before any product is written and binds every product to its inputs by checksum.
+
+## Acceptance check per site
+
+For each configured year, the least cloudy Landsat 7 scene of each half-year is tested: the scan-gap mask is shifted by `stripe_shift_rows` onto observed pixels, these pixels are withheld and filled with the configured method and donors, and LST RMSE, LST bias and NDVI RMSE are compared with the configured limits. The withheld stripes add to the real ones, so the test is harder than the task. Failure withholds every Landsat 7 product of the site. With `allow_missing_half_years`, a half-year without a scene is recorded as a failed check and a year without any scene does not block the site.
+
+## Evidence and limits
+
+The [validation record](validation.md) gives the withheld-pixel comparison of 9 December 2026 that led to the similar-pixel default for the site campaigns. The estimates are spatiotemporal estimates of the surface state on the target date; they are not observations. Their error grows with the distance in time to the donor (RMSE of a normalised thermal index of 0.07 with a donor at 8 days and 0.14 at 48 to 64 days in that comparison) and with the stripe width. Field accuracy of the retrieved evapotranspiration over filled pixels has not been evaluated.
