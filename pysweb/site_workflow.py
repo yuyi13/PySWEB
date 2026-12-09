@@ -349,7 +349,9 @@ def retrieve(plan):
             raise ValueError(f'Landsat 7 scenes outside the gap-fill rule window: {outside[:3]}')
         pool = select_scenes(records, sorted({'LE07', *rule.get('donor_sensors', ['LE07'])}), rule['start'], rule['end'],
                              sensor_windows=windows, wrs=cfg['landsat']['wrs'])
-        products = prepare_l7(pool, base/'l7_preprocessed', rule, development_end=plan['development_end'])
+        # Same raster cache limit as the scene processing below.
+        with rasterio.Env(GDAL_CACHEMAX=256*1024**2):
+            products = prepare_l7(pool, base/'l7_preprocessed', rule, development_end=plan['development_end'])
     grid = centered_template(open_template(r['template_file']), cfg['run']['center'], cfg['run']['chip_size_m'])
     extent = cfg['run']['extent']
     if plan.get('derive_physical_reference'):
