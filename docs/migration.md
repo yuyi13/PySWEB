@@ -1,5 +1,11 @@
 # Migration to the maintained package
 
+## Storage maps of the site evaluation cover the whole column (10 December 2026)
+
+`export_maps` integrated the monthly storage maps over 30 to 750 mm at every site; the default is now the whole model column (0 to 1000 mm for the five layers), and `map_metadata.json` records the interval. A package written before this change holds storage maps of the earlier interval in `evaluation/maps_<year>.npz`; its ET maps, products, point series and scores are not affected. To reproduce an earlier map, pass `storage_interval_mm=[30, 750]`. The 322 packages of the SWEB global collection were amended on 10 December 2026 (see `provenance/amendment_20261210_storage_maps.json` in each package).
+
+`pysweb.visualisation.site_overview` draws one figure per site from the evaluation folder of a package; the site workflow still writes its separate figure pages until its figure stage is changed.
+
 ## Tolerance step of the soil-support rule (8 December 2026)
 
 `reference_coverage_policy` accepts the optional number `partial_hydraulic_area_tolerance` together with `exclude_cells_without_hydraulics`. Existing plans and artifacts are unaffected. A plan that adds the key has a new science identity and recomputes its stages; where the strict rule retains the minimum area, the derived reference is the same `available-native-cells-v2` artifact as before, and where it does not, the reference is a new `available-native-cells-v3` artifact. Readers of reference artifacts accept all three policy versions. See the [workflow notes](../workflows/README.md).

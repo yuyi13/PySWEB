@@ -1,9 +1,9 @@
 """
 Script: site_figures.py
 Objective: Render concise, numerically checked figures for one accepted site trajectory.
-Author: Yi Yu (with assistance from Codex)
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-23
-Last updated: 2026-12-04
+Last updated: 2026-12-10
 Inputs: Exact evaluated series, pairs, native maps and five-layer heatmap input.
 Outputs: PDF and 300-dpi PNG pages, inspection crops and automatic render receipts.
 Usage: from pysweb.visualisation.site_figures import make_figures
@@ -260,8 +260,9 @@ def make_figures(plan):
         save_figure(fig,out,f'scatter_{page:02d}',checks)
     maps=dict(np.load(data/f'maps_{plan.get("map_year",2025)}.npz'))
     meta=json.loads((data/'map_metadata.json').read_text())
+    depth=meta.get('storage_depth_mm',[30,750])
     for name,variables,titles,unit,cmap in [
-        ('storage_maps',['storage'],['Storage · 3–75 cm'],'Storage (mm)','YlGnBu'),
+        ('storage_maps',['storage'],[f'Storage · {depth[0]/10:g}–{depth[1]/10:g} cm'],'Storage (mm)','YlGnBu'),
         ('et_maps',['et_forcing','actual_et'],['SSEBop ET forcing','Realised SWEB ET'],'ET (mm day⁻¹)','YlGnBu')]:
         limits=finite_limits([maps[v] for v in variables])
         limits[0]=max(0,limits[0])

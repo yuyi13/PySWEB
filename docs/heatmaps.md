@@ -93,3 +93,15 @@ layer values, `flux_<label>` columns and `soil_water_storage_mm`. Input indices
 must be unique, timezone-naive daily timestamps in the caller's chosen day
 convention; the API does not silently convert local days to UTC. No reference
 period or state timing is inferred by this API.
+
+
+## Site overview figure
+
+`pysweb.visualisation.site_overview` draws one page per delivered site package from its `evaluation` folder: the soil-moisture profile, daily ET and precipitation, the five model layers against the station probes, hexagon density plots of model against observation (ET, each layer and the 0 to 100 cm root zone), and monthly maps of ET and storage.
+
+```bash
+python -m pysweb.visualisation.site_overview --package /path/to/site_package --output-dir Figures
+python -m pysweb.visualisation.site_overview --collection /path/to/collection
+```
+
+The statistics in the figure are computed from the pairs that each panel shows (primary quality class, analysis period). A probe gives its Pearson correlation and the number of matched days; several probes in one model layer give the median of their correlations. The function stops when the scores recomputed from the exported pairs differ from `observation_metrics.csv`.
