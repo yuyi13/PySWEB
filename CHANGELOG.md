@@ -3,6 +3,8 @@
 ## Landsat 5 and 7 reflectance conversion — 2026-12-10
 
 - Add the optional `landsat.cross_sensor = "roy2016"` conversion of scaled red and near-infrared reflectance to the Landsat 8 OLI equivalent before gap filling and NDVI calculation. The default is `"none"`.
+- 2026-12-11, after an independent read of the change: the attribute `cross_sensor` is written to gap-filled products, scene auxiliary files and daily products only where a conversion acted, so default products are unchanged; scene cache entries and products of Landsat 8 and 9 no longer depend on the key; an explicit `"none"` gives the same calibration identity and manifest fingerprint as an absent key; the key is validated before any work starts in `run_scene_workflow` and `run_ssebop_workflow`; the direct scene interface refuses a conversion for files without Collection 2 band names. The conversion itself is unchanged.
+- The residual NDVI difference after the conversion and its behaviour on dark pixels are documented in `docs/landsat-quality.md`.
 
 ## All-in-one site overview figure — 2026-12-10
 

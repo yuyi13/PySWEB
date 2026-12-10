@@ -2,9 +2,9 @@
 """
 Script: quality.py
 Objective: Map Landsat Collection 2 bands, decode pixel quality and convert scaled optical reflectance.
-Author: Yi Yu (with assistance from Codex)
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-16
-Last updated: 2026-12-10
+Last updated: 2026-12-11
 Inputs: Landsat 5/7/8/9 sensor code, QA arrays or scaled red and near-infrared reflectance.
 Outputs: Band names, valid-pixel mask or red and near-infrared surface reflectance.
 Usage: from pysweb.ssebop.quality import landsat_c2_qa_mask
@@ -34,13 +34,19 @@ def validate_cross_sensor(method):
         raise ValueError(f"Unknown Landsat cross_sensor method: {method!r}")
 
 
-def convert_landsat_reflectance(red, nir, sensor, method="none"):
-    """Convert scaled TM/ETM+ red and NIR reflectance to the OLI equivalent."""
+def scene_cross_sensor(sensor, method):
+    """Return the conversion that acts on a sensor: none for OLI, the requested method for TM and ETM+."""
     thermal, _, _ = landsat_c2_l2_bands(sensor)
     if method is None:
         method = "none"
     validate_cross_sensor(method)
-    if method == "none" or thermal == "ST_B10":
+    return "none" if thermal == "ST_B10" else method
+
+
+def convert_landsat_reflectance(red, nir, sensor, method="none"):
+    """Convert scaled TM/ETM+ red and NIR reflectance to the OLI equivalent."""
+    method = scene_cross_sensor(sensor, method)
+    if method == "none":
         return red, nir
     coefficients = CROSS_SENSOR_COEFFICIENTS[method]
     red_intercept, red_slope = coefficients["red"]

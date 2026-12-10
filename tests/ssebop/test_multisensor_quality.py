@@ -2,9 +2,9 @@
 """
 Script: test_multisensor_quality.py
 Objective: Check sensor-specific band mappings, unused cirrus bits and Landsat 7 dropped-pixel handling.
-Author: Yi Yu (with assistance from Codex)
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-17
-Last updated: 2026-12-10
+Last updated: 2026-12-11
 Inputs: Independently specified Collection 2 bit-field fixtures.
 Outputs: pytest assertions.
 Usage: pytest tests/ssebop/test_multisensor_quality.py
@@ -72,8 +72,14 @@ def test_cross_sensor_reflectance(sensor):
         np.testing.assert_allclose([r, n], [[0.09657], [0.29506]])
     else:
         assert r is red and n is nir
+    from pysweb.ssebop.quality import scene_cross_sensor
+    # The method that acts on a sensor is "none" for Landsat 8 and 9, whatever is requested.
+    assert scene_cross_sensor(sensor, "roy2016") == ("roy2016" if sensor in ("LT05", "LE07") else "none")
+    assert scene_cross_sensor(sensor, None) == scene_cross_sensor(sensor, "none") == "none"
     with pytest.raises(ValueError, match="cross_sensor"):
         convert_landsat_reflectance(red, nir, sensor, "unknown")
+    with pytest.raises(ValueError, match="cross_sensor"):
+        convert_landsat_reflectance(red, nir, sensor, ["roy2016"])
     with pytest.raises(ValueError, match="sensor"):
         convert_landsat_reflectance(red, nir, "unknown", "none")
 
@@ -101,7 +107,11 @@ def test_cross_sensor_raw_scene(sensor, tmp_path, monkeypatch):
         if sensor == "LE07" and method == "roy2016":
             red, nir = .0061 + .9047 * red, .0412 + .8462 * nir
         with xr.open_dataset(tmp_path / "auxiliary_2017-01-01.nc") as ds:
-            assert ds.attrs["cross_sensor"] == method
+            # The attribute is written only where a conversion acted: never for Landsat 8, never by default.
+            if sensor == "LE07" and method == "roy2016":
+                assert ds.attrs["cross_sensor"] == "roy2016"
+            else:
+                assert "cross_sensor" not in ds.attrs
             for name, expected in (("red_reflectance", red), ("nir_reflectance", nir),
                                    ("ndvi_observed", (nir - red) / (nir + red))):
                 np.testing.assert_allclose(ds[name][0, 0], expected, rtol=1e-6)
@@ -110,6 +120,19 @@ def test_cross_sensor_raw_scene(sensor, tmp_path, monkeypatch):
         with rasterio.open(ndvi) as src:
             np.testing.assert_allclose(src.read(1)[0, 0], (nir - red) / (nir + red), rtol=1e-6)
         outputs.extend(Path(p).read_bytes() for p in (etf, ndvi))
+    # Generic band names do not identify the sensor: a requested conversion is refused, the default still runs.
+    (tmp_path / "generic").mkdir()
+    generic = tmp_path / "generic" / f"{sensor}_2017-01-01.tif"
+    write_scene(generic)
+    with rasterio.open(generic, "r+") as dst:
+        dst.descriptions = ("lst", "red", "nir", "QA_PIXEL", "QA_RADSAT")
+    named = dict(args, tif_path=str(generic), lst_band="lst", red_band="red", nir_band="nir",
+                 etf_dir=str(tmp_path / "generic"), ndvi_dir=str(tmp_path / "generic"))
+    with pytest.raises(ValueError, match="Collection 2 band names"):
+        api.process_landsat_scene(**named, cross_sensor="roy2016")
+    api.process_landsat_scene(**named)
+    with pytest.raises(ValueError, match="cross_sensor"):
+        api.process_landsat_scene(**args, cross_sensor="unknown")
     if sensor == "LC08":
         assert converted == plain
     else:

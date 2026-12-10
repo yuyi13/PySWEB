@@ -3,7 +3,7 @@ Script: preprocessing.py
 Objective: Apply configured Landsat restrictions and independently gated L7 gap filling.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-17
-Last updated: 2026-12-10
+Last updated: 2026-12-11
 Inputs: Immutable scene records, raw QA-bearing rasters, optical masks and acceptance rules.
 Outputs: Physical L7 bands, per-band provenance and identity-bound validation receipts.
 Usage: from pysweb.ssebop.preprocessing import prepare_l7, select_scenes
@@ -361,7 +361,10 @@ def prepare_l7(records, output_dir, config, *, development_end, cross_sensor="no
                 ds[name+"_"+key] = xr.DataArray(results[b][key], dims=("y", "x"))
         ds["scan_gap_candidate"] = xr.DataArray(gaps.astype("uint8"), dims=("y", "x"))
         ds["original_support"] = xr.DataArray(np.isfinite(original).all(axis=0).astype("uint8"), dims=("y", "x"))
-        ds.attrs.update(gapfill_identity=identity, source_scene=target["scene_id"], cross_sensor=cross_sensor,
+        if cross_sensor != "none":
+            # Written only where a conversion acted; an absent attribute means unconverted reflectance.
+            ds.attrs["cross_sensor"] = cross_sensor
+        ds.attrs.update(gapfill_identity=identity, source_scene=target["scene_id"],
             donors=json.dumps([d["scene_id"] for d in donors]), validation_receipt=str(gate_path),
             gapfill_method=options.get("method", "local_linear"),
             rejected_donors=json.dumps([donors[i]["scene_id"] for i in results[0].get("rejected_donors", [])]),

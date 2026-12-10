@@ -2,9 +2,9 @@
 """
 Script: api.py
 Objective: Provide package-owned SSEBop input-preparation and model-run APIs.
-Author: Yi Yu (with assistance from Codex)
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-04-17
-Last updated: 2026-12-10
+Last updated: 2026-12-11
 Inputs: API parameters, optional Landsat config templates, local Landsat GeoTIFFs, meteorology NetCDFs, and DEM rasters.
 Outputs: Prepared inputs plus SSEBop ET GeoTIFF and NetCDF products in the requested output directory.
 Usage: import pysweb.ssebop.api
@@ -47,7 +47,7 @@ from pysweb.ssebop.grid import reproject_match, reproject_match_crop_first
 from pysweb.io.grids import align_to_grid
 from pysweb.ssebop import landsat
 from pysweb.ssebop.quality import (convert_landsat_reflectance, landsat_c2_qa_mask,
-                                   landsat_c2_l2_bands, validate_cross_sensor)
+                                   landsat_c2_l2_bands, scene_cross_sensor, validate_cross_sensor)
 from pysweb.ssebop.landcover import (
     load_worldcover_landcover,
     worldcover_masks,
@@ -571,6 +571,11 @@ def process_landsat_scene(
         raise ValueError(f"LST band '{lst_band}' not found in {tif_path}")
     # The two ST_B6 missions share the same optical conversion and QA convention.
     sensor = "LE07" if lst_band == "ST_B6" else "LC08"
+    if cross_sensor != "none" and lst_band not in ("ST_B6", "ST_B10"):
+        # Without Collection 2 band names the sensor is unknown, and a silent pass would label unconverted values.
+        raise ValueError("Landsat cross_sensor conversion requires Collection 2 band names to identify the sensor")
+    # Conversion that acts on this scene: Landsat 8 and 9 are never converted and carry no method.
+    scene_method = scene_cross_sensor(sensor, cross_sensor)
     has_ndvi = ndvi_band in bands
     if has_ndvi and sensor == "LE07" and cross_sensor != "none":
         raise ValueError("Landsat 5/7 cross_sensor conversion requires red and NIR bands without precomputed NDVI")
@@ -596,8 +601,8 @@ def process_landsat_scene(
         from pysweb.ssebop.preprocessing import read_verified_product
         gapfilled = read_verified_product(gapfill_product, tif_path)
         product_method = gapfilled.attrs.get("cross_sensor", "none")
-        if product_method != cross_sensor:
-            raise ValueError(f"Gap-fill product cross_sensor={product_method!r}, requested {cross_sensor!r}")
+        if product_method != scene_method:
+            raise ValueError(f"Gap-fill product cross_sensor={product_method!r}, requested {scene_method!r}")
         xr.align(lst, gapfilled.lst_K, join="exact")
         if lst.rio.crs != gapfilled.rio.crs or not np.allclose(lst.rio.transform(), gapfilled.rio.transform(), rtol=0, atol=1e-8):
             raise ValueError('L7 preprocessed grid differs from raw source')
@@ -691,8 +696,11 @@ def process_landsat_scene(
             fields[name].attrs.pop('_FillValue', None)
             fields[name].encoding.pop('_FillValue', None)
     auxiliary = xr.Dataset(fields)
-    auxiliary.attrs.update(source_scene=str(Path(tif_path).resolve()), cross_sensor=cross_sensor,
+    auxiliary.attrs.update(source_scene=str(Path(tif_path).resolve()),
                            source_crs=str(lst.rio.crs), source_transform=list(lst.rio.transform())[:6])
+    if scene_method != "none":
+        # The attribute is written only where a conversion acted, so that default products stay as before.
+        auxiliary.attrs["cross_sensor"] = scene_method
     auxiliary.attrs.update(tcold_method=tcold_method,
                            tcold_algorithm=FANO_VERSION if fano is not None else 'legacy-local-fano')
     if fano is not None:
@@ -837,6 +845,7 @@ def run_ssebop_workflow(
     apply_water_mask = bool(_cfg_value(cfg, args, "apply_water_mask", default=False))
     landsat_qa = _cfg_value(cfg, args, "landsat_qa", default="required")
     cross_sensor = _cfg_value(cfg, args, "cross_sensor", default="none")
+    validate_cross_sensor(cross_sensor)
     if landsat_qa not in {"required", "pre_masked"}:
         raise ValueError("landsat_qa must be 'required' or 'pre_masked'.")
     met_temp_units = _cfg_value(
@@ -1128,7 +1137,12 @@ def run_ssebop_workflow(
         source_paths.append(landcover_path)
     for values in met_paths.values():
         source_paths.extend([values] if isinstance(values, (str, Path)) else values)
-    manifest = input_manifest({"config": cfg, "arguments": args}, source_paths)
+    def requested(part):
+        # An explicit "none" is the same request as an absent key and gives the same fingerprint.
+        if not isinstance(part, dict):
+            return part
+        return {key: value for key, value in part.items() if not (key == "cross_sensor" and value == "none")}
+    manifest = input_manifest({"config": requested(cfg), "arguments": requested(args)}, source_paths)
     for stack, stem in ((etf_stack, "etf_stack"), (ndvi_stack, "ndvi_stack")):
         stack_path = os.path.join(output_dir, f"{stem}{suffix}.nc")
         atomic_netcdf(stack, stack_path)
@@ -1175,8 +1189,10 @@ def run_ssebop_workflow(
             "f_t": transpiration_fraction_daily,
         }
     )
-    result.attrs.update(tcold_method=tcold_method, cross_sensor=cross_sensor,
+    result.attrs.update(tcold_method=tcold_method,
                         tcold_algorithm=FANO_VERSION if tcold_method == 'worldcover_fano' else 'legacy-local-fano')
+    if cross_sensor != "none":
+        result.attrs["cross_sensor"] = cross_sensor
     if reconstruction_flags is not None:
         for name, value in reconstruction_flags.data_vars.items():
             result[name] = value

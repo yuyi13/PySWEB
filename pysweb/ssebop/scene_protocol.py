@@ -3,7 +3,7 @@ Script: scene_protocol.py
 Objective: Retrieve padded native scenes using bounded development climatology and acceptance gates.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-17
-Last updated: 2026-12-10
+Last updated: 2026-12-11
 Inputs: Native meteorology, DEM, Landsat fields and configured padding/climatology rules.
 Outputs: Calendar-day dT, local-anchor fractions and independently screened retrievals.
 Usage: from pysweb.ssebop.scene_protocol import calendar_day_dt, screened_fraction
@@ -110,6 +110,15 @@ def _initialize_context(context):
     _CONTEXT = context
 
 
+def _scene_method(path, method):
+    """Conversion that acts on one scene file; Landsat 8 and 9 hold ST_B10 and are never converted."""
+    if method == 'none':
+        return method
+    import rasterio
+    with rasterio.open(path) as src:
+        return 'none' if 'ST_B10' in src.descriptions else method
+
+
 def _retrieve_scene(path):
     """Release temporary arrays after every scene, including failed retrievals."""
     try:
@@ -149,8 +158,10 @@ def _retrieve_scene_impl(path):
         paths.append(gapfill)
     config = dict(tcold=context['tcold_options'], padding=context['padding'], climatology_start=context['meteorology']['start'],
                   climatology_end=context['meteorology']['end'], template=context['template_identity'])
-    if context['cross_sensor'] != 'none':
-        config['cross_sensor'] = context['cross_sensor']
+    # Landsat 8 and 9 are never converted, so their cache identity and products do not depend on the key.
+    method = _scene_method(path, context['cross_sensor'])
+    if method != 'none':
+        config['cross_sensor'] = method
     manifest = input_manifest(config, paths)
     outputs = [folder/'etf'/f'auxiliary_{date}.nc', folder/'etf'/f'etf_{date}.tif', folder/'ndvi'/f'ndvi_{date}.tif']
     receipt = folder/f'{date}.json'
@@ -163,7 +174,7 @@ def _retrieve_scene_impl(path):
         None, context['template'].rio.crs, str(folder/'etf'), str(folder/'ndvi'),
         tcold_config=config_from_options(context['tcold_options']),
         tcold_method=context['tcold_options']['tcold_method'], landcover=context['landcover'],
-        gapfill_product=gapfill, output_template=context['template'], cross_sensor=context['cross_sensor'],
+        gapfill_product=gapfill, output_template=context['template'], cross_sensor=method,
         meteorology_context=context['meteorology'], padding_protocol=context['padding'])
     atomic_json(receipt, {**manifest, 'outputs': {str(p): sha256(p) for p in outputs}})
     return result
@@ -197,6 +208,8 @@ def run_scene_workflow(*, date_range, scene_files, gapfill_products, dem,
     """
     from pathlib import Path
     import json
+    from pysweb.ssebop.quality import validate_cross_sensor
+    validate_cross_sensor(cross_sensor)
     from concurrent.futures import ProcessPoolExecutor
     from pysweb.ssebop.api import parse_date_range, load_output_stack, _pool_context
     from pysweb.io.grids import open_template, subset_template, spatial
@@ -289,12 +302,15 @@ def run_scene_workflow(*, date_range, scene_files, gapfill_products, dem,
     from pysweb.components import COMPONENT_SCHEMA
     result = result.rio.write_crs(template.rio.crs).rio.write_transform(template.rio.transform())
     result.attrs.update(component_schema=COMPONENT_SCHEMA, selected_scenes='\n'.join(map(str,scene_files)),
-        tcold_method=tcold_options['tcold_method'], cross_sensor=cross_sensor,
+        tcold_method=tcold_options['tcold_method'],
         tcold_algorithm=FANO_VERSION if tcold_options['tcold_method'] == 'worldcover_fano' else 'legacy-local-fano',
         climatology_start=protocol['climatology_start'], climatology_end=protocol['climatology_end'],
         climatology_calendar='month/day; Feb29 uses Feb28/Mar1', development_end=boundary,
         same_day_selection='configured immutable catalogue: cloud cover then scene id',
         dt_provenance='Each scene_time dt_K is the directly used development calendar-day climatology')
+    if cross_sensor != 'none':
+        # Written only when a conversion was requested, so that default products stay as before.
+        result.attrs['cross_sensor'] = cross_sensor
     path = output_dir/f'et_daily_ssebop_{start}_{end}.nc'
     # Supplying encoding replaces xarray's per-variable encoding; preserve the
     # CF grid-mapping link written by rioxarray for every spatial auxiliary.
