@@ -13,6 +13,25 @@
 
 The full suite had 631 passed, 0 failed and 28 skipped.
 
+## Site overview figure and storage map depth, 10 December 2026
+
+Status: on branch `feat/site-overview-figure-20261210`. The figure was drawn for all 322 delivered sites of the SWEB global collection and reviewed by Yi Yu in a first and a revised version. The 322 figures have not been inspected one by one.
+
+Overview figure (`pysweb.visualisation.site_overview`; run `20261210_site_overview_figures`, PBS job `186534251`):
+
+- 322 sites rendered as PNG and PDF without a failed site. Before drawing, the function recomputed the score of every probe and phase from the exported pairs and found them equal to `observation_metrics.csv` at every site.
+- The statistics printed in the figures were recomputed with separate code from the pairs files for 54 sites (40 random sites and 15 with a root-zone panel): 212 panels, 17 of them root-zone, equal pair counts, largest difference in R 9e-16.
+- The index of the collection gives pairs for a soil layer at 289 sites, for tower ET at 82 and for none at 23, the counts of the score tables. The root-zone comparison (an observation in every layer on the same day) exists at 36 sites.
+- Figures drawn from four packages after their map files had been replaced are identical, pixel by pixel, to the figures drawn from the recomputed map files.
+- A first version spaced unit superscripts badly under matplotlib 3.10 on Gadi while it was correct under 3.11 on macOS (mathtext with a custom font set); units are now Unicode superscripts with a fallback font, checked on Gadi at full resolution.
+
+Storage map depth (`pysweb.site_evaluation.export_maps`):
+
+- With the whole-column default the maps of all 322 sites were recomputed from the delivered products. At every site the ET maps, the day counts and the grid equal the delivered map file, and storage is larger at every pixel (smallest increase 12 mm). The median storage across sites is 274 mm for 0 to 1000 mm and 196 mm for 30 to 750 mm, a ratio of 1.39, as 1000 to 720.
+- At FLUXNET OzFlux AU-Lon the delivered storage map was reproduced exactly with `storage_interval_mm=[30, 750]`.
+
+Tests: `tests/visualisation/test_site_overview.py` (five tests) and `tests/test_storage_map_depth.py` (one test); 629 passed and 28 skipped with the interpreted backend on macOS. Compiled suite on Gadi: see the merge record.
+
 ## Landsat 7 scan-gap module, 9 December 2026
 
 Status: on branch `feat/landsat7-scan-gap-20261209`. The module has been run on the downloaded Landsat 7 scenes of six pilot sites. No site has run the complete workflow with Landsat 7, and the accuracy of the retrieved evapotranspiration over filled pixels has not been evaluated.
