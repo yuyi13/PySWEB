@@ -4,6 +4,10 @@ The native workflow can enforce an explicit scene inventory, validated L7 prepro
 
 ## Scene inventory and preprocessing
 
+The optional `landsat.cross_sensor` key accepts `"none"` (default) or `"roy2016"`.
+The latter converts Landsat 5 and 7 red and near-infrared surface reflectance
+before gap filling and NDVI calculation. [Conversion equations and limits](landsat-quality.md#optional-conversion-to-landsat-8-oli-reflectance)
+
 `[landsat]` accepts `manifest_file`, `wrs = [path, row]`, per-sensor `sensor_windows`, and a `gapfill` table. The JSON manifest has a `scenes` list with `scene_id`, `product_id`, `sensor`, ISO `date`, `path`, `row`, `cloud_cover`, and `file`; L7 records also have `gap_mask_file`. Files contain original C2 DN and named QA bands. The acquisition API verifies product ID, date, WRS and L2SP status against the service. Selection uses lowest catalogue cloud cover then immutable ID per date, overriding the generic workflow's sensor priority. Paths in a JSON scene manifest should be absolute.
 
 `gapfill` specifies `start`, `end`, `max_days`, `max_donors`, `min_common`, `max_window` and `validation`. By default donors are original LE07 observations from the same WRS, matched by local linear regression, and the development boundary rejects later donors. Source optical-mask absence within the footprint, corroborated by zero raw red/NIR, identifies eligible scan gaps; cloud and temperature-only holes remain unavailable. Native donor grids must have the same CRS and affine basis and integer pixel offsets; the northern and southern definitions of one UTM zone count as the same CRS.

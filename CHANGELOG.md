@@ -1,5 +1,11 @@
 # Changelog
 
+## Landsat 5 and 7 reflectance conversion — 2026-12-10
+
+- Add the optional `landsat.cross_sensor = "roy2016"` conversion of scaled red and near-infrared reflectance to the Landsat 8 OLI equivalent before gap filling and NDVI calculation. The default is `"none"`.
+- 2026-12-11, after an independent read of the change: the attribute `cross_sensor` is written to gap-filled products, scene auxiliary files and daily products only where a conversion acted, so default products are unchanged; scene cache entries and products of Landsat 8 and 9 no longer depend on the key; an explicit `"none"` gives the same calibration identity and manifest fingerprint as an absent key; the key is validated before any work starts in `run_scene_workflow` and `run_ssebop_workflow`; the direct scene interface refuses a conversion for files without Collection 2 band names. The conversion itself is unchanged.
+- The residual NDVI difference after the conversion and its behaviour on dark pixels are documented in `docs/landsat-quality.md`.
+
 ## All-in-one site overview figure — 2026-12-10
 
 - Add `pysweb.visualisation.site_overview`: one figure per site that combines the views of the separate site pages (daily series, scatter pages, five-layer trajectory, ET maps and storage maps). It reads the `evaluation` folder and `metadata.json` of a delivered site package and writes `<site key>.png` (300 dpi) and `<site key>.pdf`. Panels: the soil-moisture profile with the scoring phases; daily ET forcing, realised ET, tower ET and precipitation; the five model layers against the probes of the same layer, with porosity and wilting point; density scatter plots of model against observation for ET (realised and forcing) and for each layer; monthly maps of ET forcing, realised ET and storage for the map year.

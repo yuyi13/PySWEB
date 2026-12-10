@@ -51,8 +51,7 @@ The sensor argument to `landsat_c2_qa_mask` now supports `LT05`, `LE07`,
 thermal/red/NIR mapping. Landsat 5/7 uses ST_B6, SR_B3 and SR_B4; QA_PIXEL
 bit 2 is unused. Requiring QA_RADSAT zero excludes Landsat 7 dropped pixels.
 The scene API recognises ST_B6 as the older-sensor QA convention. These rules
-retain missing SLC/thermal support and do not perform cross-sensor spectral
-harmonisation. See the official [Landsat 5 catalogue](https://developers.google.com/earth-engine/datasets/catalog/LANDSAT_LT05_C02_T1_L2)
+retain missing SLC/thermal support. See the official [Landsat 5 catalogue](https://developers.google.com/earth-engine/datasets/catalog/LANDSAT_LT05_C02_T1_L2)
 and [Landsat 7 catalogue](https://developers.google.com/earth-engine/datasets/catalog/LANDSAT_LE07_C02_T1_L2).
 
 `pysweb.io.ee_export.download_geotiff` downloads one explicit image using
@@ -64,6 +63,65 @@ Use bounded requests within Earth Engine's direct-download limits; callers
 remain responsible for immutable scene selection, tiling, cached provenance
 and inspecting cross-sensor support.
 
+
+## Optional conversion to Landsat 8 OLI reflectance
+
+Set `cross_sensor = "roy2016"` in `[landsat]` to convert scaled Landsat 7 ETM+
+surface reflectance before calculating NDVI. Roy et al. derived the following
+ordinary least squares functions from pre-Collection data over the conterminous
+United States. [Roy et al. (2016), *Remote Sensing of Environment* 185, 57–70, doi:10.1016/j.rse.2015.12.024](https://doi.org/10.1016/j.rse.2015.12.024)
+
+| Band | OLI-equivalent surface reflectance |
+| --- | --- |
+| Red | `0.0061 + 0.9047 × ETM+ red` |
+| Near infrared | `0.0412 + 0.8462 × ETM+ near infrared` |
+
+PySWEB applies the same functions to Landsat 5 TM. Landsat 8 and 9 retain
+their native reflectance. For gap filling, the conversion applies to the
+Landsat 7 target and to Landsat 5 and 7 donors before withholding and filling.
+Retrieval uses the reflectances stored in the verified product and requires
+its method to match the request. The default is no conversion (`"none"`).
+
+The method is recorded only where a conversion acted. Gap-filled products,
+scene auxiliary files and daily products carry the attribute `cross_sensor`
+when it is `"roy2016"`; an absent attribute means unconverted reflectance, so
+default products are unchanged. Scene products and cache entries of Landsat 8
+and 9 do not depend on the key. An explicit `"none"` is the same request as an
+absent key. The direct scene interface refuses a conversion for a file whose
+bands do not carry Collection 2 names, because the sensor cannot be identified.
+
+Residual after the conversion (11,692 pairs of a Landsat 7 scene with the
+Landsat 8 or 9 scene eight days before or after, 210 sites of the SWEB global
+collection, 2013 to 2019, original Landsat 7 pixels, every site weighted
+equally; Landsat 7 minus partner by NDVI level of the pixels):
+
+| NDVI level | No conversion | `"roy2016"` |
+| --- | ---: | ---: |
+| 0.1 to 0.2 | -0.032 | +0.019 |
+| 0.2 to 0.3 | -0.037 | +0.008 |
+| 0.3 to 0.4 | -0.040 | -0.007 |
+| 0.4 to 0.5 | -0.043 | -0.022 |
+| 0.5 to 0.6 | -0.045 | -0.036 |
+| 0.6 to 0.7 | -0.042 | -0.044 |
+| 0.7 to 0.8 | -0.034 | -0.047 |
+
+The functions are used as published. At one sparse grassland site (FLUXNET
+OzFlux AU-Lon) the ET fraction of Landsat 7 stays 0.05 below its partner scene
+with the conversion (0.08 without it), because the cold boundary of dry
+reference-class pixels is taken from pixels with an NDVI of at least 0.4.
+
+Dark pixels. The near-infrared intercept (0.0412) exceeds the red intercept
+(0.0061), so the conversion raises the NDVI of dark pixels and can change its
+sign: red 0.020 with near infrared 0.008 moves from -0.43 to +0.33. The
+negative-NDVI rule of the cold boundary, the NDVI range test and the sign guard
+of the gap fill act on the converted values. Water flagged by the Landsat
+quality band or by the WorldCover water class is removed before these steps.
+In the same scene pairs a negative NDVI occurs at 0.022% of the Landsat 8 and 9
+pixels; Landsat 7 shows 577,484 such pixels without the conversion and 116,030
+with it among 2.0 billion comparisons, most of them at two rice sites with
+flooded fields. This behaviour is a stated limitation of the published
+functions; a wall-to-wall application over water or flooded cropland would
+need the sign test taken from the unconverted reflectance.
 
 ## Mixed sensors and reference ET
 

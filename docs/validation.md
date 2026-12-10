@@ -1,5 +1,27 @@
 # Validation
 
+## Landsat cross-sensor reflectance, 10 and 11 December 2026
+
+| Test | Cases passed |
+| --- | ---: |
+| `test_cross_sensor_reflectance` | 4 |
+| `test_cross_sensor_raw_scene` | 2 |
+| `test_cross_sensor_gapfill_products_and_retrieval` | 1 |
+| `test_cross_sensor_plan_validation` | 1 |
+| `test_landsat7_enters_retrieval_only_through_the_gap_rule` | 1 |
+| `test_screened_scene_workflow_offline` | 1 |
+| `test_explicit_none_cross_sensor_keeps_calibration_identity` | 1 |
+
+The full suite has 638 passed, 0 failed and 28 skipped with the interpreted backend (11 December).
+
+Real scenes, 10 December (run `20261210_cross_sensor_roy2016`, retrieval stage of the site workflow with Landsat 7 added to the end of 2019 and `cross_sensor = "roy2016"`): the scene products of Landsat 8 and 9 are identical to the delivered ones in 361 of 361 scenes at FLUXNET OzFlux AU-Lon and 247 of 247 at FLUXNET ICOS DK-Vng. The NDVI difference of Landsat 7 to its partner scene at AU-Lon falls from -0.043 to -0.005 (49 pairs); its ET fraction stays 0.053 lower (0.085 without the conversion). The residual was traced on 11 December (run `20261211_l7_offset_diagnosis`) to the NDVI of the green reference pixels and measured at 210 sites; the table is in `docs/landsat-quality.md`.
+
+Independent read, 11 December. A second reader compared the branch with `main` by reading, by a differential run of both revisions on synthetic scenes, by an end-to-end run of the scene workflow that switched the key against one shared cache, and by 18 single-line mutations. No double conversion, no missing conversion on the site and native workflow paths, no change to Landsat 8 or 9 values, no stale reuse of cached results and identical default numerics were found. The findings were corrected the same day: the method attribute was written by default (default products were not byte-identical to `main`); Landsat 8 and 9 cache entries depended on the key and their auxiliary files were labelled with it; an explicit `"none"` changed the calibration identity and the direct manifest fingerprint; the key was validated late in two direct entry points; the direct scene interface left a file with generic band names unconverted while labelling it; and four hand-overs of the key had no test that failed without them. Six mutations, each of which the earlier tests survived, now make a test fail: the scene workflow does not forward the key; the manifest of the daily product ignores the key; the Landsat 8 cache identity depends on the key; the default writes the attribute; generic band names are accepted with a conversion; an explicit `"none"` changes the calibration identity. Not covered by a test: the hand-over of the key inside `pysweb.workflow_native` and through the worker context of `run_ssebop_workflow`; the site workflow does not use these paths.
+
+Real scenes after the corrections, 11 December (run `20261211_l7_offset_diagnosis`, PBS job `186609577`, tree `c859d1f`; retrieval stage of the site workflow at FLUXNET ICOS DK-Vng with 247 Landsat 8 and 9 scenes and 89 Landsat 7 scenes to the end of 2019, `cross_sensor = "roy2016"`): all 336 scene products are numerically identical to those of the run of 10 December, and the daily ET is identical; the 247 Landsat 8 and 9 scene products are identical to the delivered ones; no Landsat 8 or 9 auxiliary file or cache receipt carries the key, every Landsat 7 one carries `roy2016`, and the daily product is labelled `roy2016`. Compiled tests on Gadi: 689 passed (job `186609568`). CI passed on the branch.
+
+Known behaviour, kept as published: the conversion raises the NDVI of dark pixels and can change its sign (`docs/landsat-quality.md`).
+
 ## Site overview figure and storage map depth, 10 December 2026
 
 Status: on branch `feat/site-overview-figure-20261210`. The figure was drawn for all 322 delivered sites of the SWEB global collection and reviewed by Yi Yu in a first and a revised version. The 322 figures have not been inspected one by one.

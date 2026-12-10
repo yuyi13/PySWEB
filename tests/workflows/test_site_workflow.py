@@ -3,7 +3,7 @@ Script: test_site_workflow.py
 Objective: Verify explicit scoring, portable operators, restart integrity and site isolation.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-23
-Last updated: 2026-12-09
+Last updated: 2026-12-10
 Inputs: Small synthetic fixtures and mocked stage calls; no external data or downloads.
 Outputs: Assertions for the portable site workflow contracts.
 Usage: python -m pytest tests/workflows/test_site_workflow.py
@@ -62,6 +62,32 @@ def test_gap_rule_may_cross_the_boundary_only_with_partition_both(tmp_path):
 def test_defaults_preserved(tmp_path):
     c=config(tmp_path);c['run'].pop('analysis_start')
     assert native_plan(c,['run'])['initialization']['analysis_start']=='2014-01-01'
+
+
+def test_cross_sensor_plan_validation(tmp_path):
+    from pysweb.workflow import load_config
+    source = (Path(__file__).resolve().parents[2] / 'examples/workflow.toml').read_text()
+    path = tmp_path / 'site.toml'
+    source += '\n[landsat]\nmanifest_file = "catalogue.json"\n'
+    path.write_text(source)
+    default_plan = native_plan(load_config(path), ['ssebop'])
+    assert 'cross_sensor' not in default_plan['config']['landsat']
+    (tmp_path / 'catalogue.json').write_text('{"scenes":[]}')
+
+    def site_identity(plan):
+        cfg = {**plan['config'], 'forcing': {'retrieval': {}}}
+        return science_identity(dict(config_values=cfg, scientific_baseline='test'))
+
+    default_science = site_identity(default_plan)
+    for method in ('none', 'roy2016'):
+        path.write_text(source + f'cross_sensor = "{method}"\n')
+        plan = native_plan(load_config(path), ['ssebop'])
+        assert (site_identity(plan) == default_science) == (method == 'none')
+        assert plan['config']['landsat'].pop('cross_sensor') == method
+        assert plan == default_plan
+    path.write_text(source + 'cross_sensor = "unknown"\n')
+    with pytest.raises(ValueError, match='cross_sensor'):
+        load_config(path)
 
 
 def test_linear_day_integral_and_gap():
@@ -169,7 +195,8 @@ def test_landsat7_enters_retrieval_only_through_the_gap_rule(tmp_path,monkeypatc
     monkeypatch.setattr(grids,'centered_template',lambda *a,**k:Grid)
     calls={}
     monkeypatch.setattr(protocol,'run_scene_workflow',lambda **k:calls.update(k))
-    def prepared(records,output,rule,development_end):
+    def prepared(records,output,rule,development_end,cross_sensor='none'):
+        calls['preprocess_method']=cross_sensor
         calls['pool']=[r['scene_id'] for r in records];calls['boundary']=development_end
         return {scenes[1]['file']:'product.nc'}
     monkeypatch.setattr(preprocessing,'prepare_l7',prepared)
@@ -186,6 +213,11 @@ def test_landsat7_enters_retrieval_only_through_the_gap_rule(tmp_path,monkeypatc
     w.retrieve(plan)
     assert calls['scene_files']==[s['file'] for s in scenes] and calls['gapfill_products']=={scenes[1]['file']:'product.nc'}
     assert calls['pool']==['l8','l7'] and calls['boundary']=='2020-12-31'
+    assert calls['preprocess_method'] == calls.get('cross_sensor', 'none') == 'none'
+    c['landsat']['cross_sensor']='roy2016'
+    w.retrieve(plan)
+    assert calls['preprocess_method'] == calls['cross_sensor'] == 'roy2016'
+    del c['landsat']['cross_sensor']
     c['landsat']['sensor_windows']={'LE07':['2015-01-01','2019-12-31']}
     w.retrieve(plan)
     assert calls['scene_files']==[scenes[0]['file']] and calls['gapfill_products']=={}

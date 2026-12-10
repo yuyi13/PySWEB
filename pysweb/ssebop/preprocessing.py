@@ -3,7 +3,7 @@ Script: preprocessing.py
 Objective: Apply configured Landsat restrictions and independently gated L7 gap filling.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-17
-Last updated: 2026-12-09
+Last updated: 2026-12-11
 Inputs: Immutable scene records, raw QA-bearing rasters, optical masks and acceptance rules.
 Outputs: Physical L7 bands, per-band provenance and identity-bound validation receipts.
 Usage: from pysweb.ssebop.preprocessing import prepare_l7, select_scenes
@@ -19,7 +19,8 @@ import xarray as xr
 from pysweb.io.provenance import atomic_json, atomic_netcdf, input_manifest, sha256
 from pysweb.ssebop.gapfill import (local_linear_gapfill, similar_pixel_gapfill, stripe_interpolation,
                                    SPATIAL_PROVENANCE)
-from pysweb.ssebop.quality import landsat_c2_qa_mask, landsat_c2_l2_bands
+from pysweb.ssebop.quality import (convert_landsat_reflectance, landsat_c2_qa_mask,
+                                   landsat_c2_l2_bands, validate_cross_sensor)
 
 # Physical limits of LST (K) and of red and NIR surface reflectance for accepted estimates.
 BAND_LIMITS = ((200, 370), (-.2, 1.6), (-.2, 1.6))
@@ -101,7 +102,7 @@ def _transform_in(crs, transform, target_crs):
     return None
 
 
-def _read(record, template=None, crop_size=None):
+def _read(record, template=None, crop_size=None, *, cross_sensor="none"):
     """Read original bands only; exact integer-pixel windows align native donors."""
     sensor = record.get("sensor", "LE07")
     with rasterio.open(record["file"]) as src:
@@ -127,7 +128,8 @@ def _read(record, template=None, crop_size=None):
                        width=raw.shape[2], height=raw.shape[1])
         st, red, nir, qa, saturation = raw
     valid = landsat_c2_qa_mask(qa, saturation, sensor=sensor) & (st > 0) & (red > 0) & (nir > 0)
-    values = np.array([st*.00341802+149, red*.0000275-.2, nir*.0000275-.2])
+    scaled_red, scaled_nir = convert_landsat_reflectance(red*.0000275-.2, nir*.0000275-.2, sensor, cross_sensor)
+    values = np.array([st*.00341802+149, scaled_red, scaled_nir])
     values[:, ~valid] = np.nan
     if sensor != "LE07":
         # A donor of another mission has no scan gaps and no gap mask.
@@ -265,8 +267,9 @@ def withheld_check(original, donors, gaps, rules, **options):
         LST_RMSE_K=rmse, LST_bias_K=bias, NDVI_RMSE=ndvi_rmse)
 
 
-def prepare_l7(records, output_dir, config, *, development_end):
+def prepare_l7(records, output_dir, config, *, development_end, cross_sensor="none"):
     """Validate first, then process original L7 inputs with full identity receipts."""
+    validate_cross_sensor(cross_sensor)
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     partition = config.get("partition", "development")
@@ -282,7 +285,10 @@ def prepare_l7(records, output_dir, config, *, development_end):
     others = [r for r in records if r["sensor"] != "LE07" and r["sensor"] in donor_sensors and inside(r)]
     candidates = ([*selected] if "LE07" in donor_sensors else []) + others
     paths = [r[k] for r in selected for k in ("file", "gap_mask_file")] + [r["file"] for r in others]
+    # The absent key is the historical identity for unconverted products.
     manifest = input_manifest(config, paths)
+    if cross_sensor != "none":
+        manifest["cross_sensor"] = cross_sensor
     manifest["scene_records"] = selected
     if others:
         manifest["donor_records"] = others
@@ -314,9 +320,9 @@ def prepare_l7(records, output_dir, config, *, development_end):
                         continue
                     raise ValueError("Missing prospectively required L7 validation scene")
                 target = min(tested, key=lambda r: (r["cloud_cover"], r["date"], r["scene_id"]))
-                original, gaps, profile = _read(target, crop_size=rules.get("crop_pixels", 512))
+                original, gaps, profile = _read(target, crop_size=rules.get("crop_pixels", 512), cross_sensor=cross_sensor)
                 donors = donors_for(target, candidates, **donor_options)
-                arrays = [_read(donor, profile)[0] for donor in donors]
+                arrays = [_read(donor, profile, cross_sensor=cross_sensor)[0] for donor in donors]
                 check = withheld_check(original, arrays, gaps, rules, **options)
                 checks.append(dict(scene_id=target["scene_id"], year=year, date=target["date"],
                                    donors=[d["scene_id"] for d in donors], **check))
@@ -337,13 +343,14 @@ def prepare_l7(records, output_dir, config, *, development_end):
         if cached.get("identity") == identity and path.exists() and cached.get("sha256") == sha256(path):
             outputs[str(Path(target["file"]).resolve())] = str(path)
             continue
-        original, gaps, profile = _read(target)
+        original, gaps, profile = _read(target, cross_sensor=cross_sensor)
         if config.get("skip_complete") and (not gaps.any() or pd.Timestamp(target["date"]) <= pd.Timestamp(SLC_FAILURE)):
             # A scene without scan gaps is read from its raw file. Before the scan-line corrector failed, the few
             # pixels without optical data inside the footprint are no scan gaps and stay missing.
             continue
         donors = donors_for(target, candidates, **donor_options)
-        results = fill_bands(original, [_read(donor, profile)[0] for donor in donors], gaps, **options)
+        results = fill_bands(original, [_read(donor, profile, cross_sensor=cross_sensor)[0] for donor in donors],
+                             gaps, **options)
         transform = profile["transform"]
         coords = dict(y=transform.f+(np.arange(profile["height"])+.5)*transform.e,
                       x=transform.c+(np.arange(profile["width"])+.5)*transform.a)
@@ -354,6 +361,9 @@ def prepare_l7(records, output_dir, config, *, development_end):
                 ds[name+"_"+key] = xr.DataArray(results[b][key], dims=("y", "x"))
         ds["scan_gap_candidate"] = xr.DataArray(gaps.astype("uint8"), dims=("y", "x"))
         ds["original_support"] = xr.DataArray(np.isfinite(original).all(axis=0).astype("uint8"), dims=("y", "x"))
+        if cross_sensor != "none":
+            # Written only where a conversion acted; an absent attribute means unconverted reflectance.
+            ds.attrs["cross_sensor"] = cross_sensor
         ds.attrs.update(gapfill_identity=identity, source_scene=target["scene_id"],
             donors=json.dumps([d["scene_id"] for d in donors]), validation_receipt=str(gate_path),
             gapfill_method=options.get("method", "local_linear"),

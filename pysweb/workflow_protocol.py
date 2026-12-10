@@ -1,9 +1,9 @@
 """
 Script: workflow_protocol.py
 Objective: Connect configured support, initialization and evaluation gates to native runs.
-Author: Yi Yu (with assistance from Codex)
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-17
-Last updated: 2026-10-21
+Last updated: 2026-12-11
 Inputs: Native prepared directories, paired workflow paths and scientific protocol settings.
 Outputs: Frozen support, explicit initialization files, convergence receipts and evaluation.
 Usage: Internal orchestration for pysweb.workflow_native.
@@ -245,6 +245,9 @@ def calibration_identity(config, directory):
     paths += [directory/name for name in SOIL_FILE_STEMS.values()]
     paths += [folder/'development_support.nc' for folder in [directory, *peers]]
     settings = {key: value for key,value in config.items() if key != 'evaluation'}
+    if settings.get('landsat', {}).get('cross_sensor') == 'none':
+        # An explicit "none" is the same request as an absent key and must not reject an accepted calibration.
+        settings['landsat'] = {key: value for key, value in settings['landsat'].items() if key != 'cross_sensor'}
     settings['run'] = {key:value for key,value in config['run'].items() if key != 'workers'}
     from pysweb.swb.formulation import settings_identity
     reference = config.get("model", {}).get("reference_file")
