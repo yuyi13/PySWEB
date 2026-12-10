@@ -93,7 +93,8 @@ bands do not carry Collection 2 names, because the sensor cannot be identified.
 Residual after the conversion (11,692 pairs of a Landsat 7 scene with the
 Landsat 8 or 9 scene eight days before or after, 210 sites of the SWEB global
 collection, 2013 to 2019, original Landsat 7 pixels, every site weighted
-equally; Landsat 7 minus partner by NDVI level of the pixels):
+equally, stations within one scene window sharing their pairs; Landsat 7 minus
+partner by NDVI level of the pixels):
 
 | NDVI level | No conversion | `"roy2016"` |
 | --- | ---: | ---: |
@@ -118,8 +119,8 @@ of the gap fill act on the converted values. Water flagged by the Landsat
 quality band or by the WorldCover water class is removed before these steps.
 In the same scene pairs a negative NDVI occurs at 0.022% of the Landsat 8 and 9
 pixels; Landsat 7 shows 577,484 such pixels without the conversion and 116,030
-with it among 2.0 billion comparisons, most of them at two rice sites with
-flooded fields. This behaviour is a stated limitation of the published
+with it among 2.0 billion comparisons, and fewer at 201 of the 205 sites that
+show any. This behaviour is a stated limitation of the published
 functions; a wall-to-wall application over water or flooded cropland would
 need the sign test taken from the unconverted reflectance.
 
