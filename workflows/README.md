@@ -18,9 +18,9 @@ Set `SWEB_PYTHON` to an existing compatible interpreter. `compute` calls retriev
 
 A site plan supplies `config`, `destination`, `retained_soil`, `scientific_baseline`, `implementation_commit`, `run_id`, `development_end`, `observation_file`, its expected `observation_sha256`, `observation_manifest`, its expected hash, and `observation_operator`. The operator supplies source (`FLUXNET` or `ISMN`), fixed location and signed standard UTC offset in hours. Paths in these plan fields resolve relative to the JSON file. The TOML keeps scientific settings and data paths; `run.root/run.name` is the working directory. Dataset destination must differ from that directory. `scene_workers` defaults to two; model concurrency follows `run.workers`.
 
-Set `acquire_missing_sources=true` for a new site without retained inputs. Its own acquisition invocation freezes the Landsat 8/9 L2SP metadata query at the configured centre/WRS, then calls the established native source APIs for meteorology, NASADEM, GSSM and OpenLandMap. The catalogue starts at `catalogue_start` and ends before 2026-01-01 for this 2014–2025 protocol. The first catalogue scene supplies the grid template. Source receipts verify checksums before reusing completed acquisition substeps after failure. Acquired source files become outputs of the acquisition receipt, so offline stages verify them through the prerequisite chain. A temporary directory (controlled by `TMPDIR` locally and jobfs on Gadi) contains the daily meteorology expansion. The default retained-input workflow is unchanged.
+Set `acquire_missing_sources=true` for a new site without retained inputs. Its own acquisition invocation freezes the Landsat 8/9 L2SP metadata query at the configured centre/WRS, then calls the established native source APIs for meteorology, NASADEM, GSSM and OpenLandMap. The catalogue starts at `catalogue_start` and ends before 2026-01-01 for this 2014–2025 protocol. The catalogue's stated template supplies the grid, falling back to its first scene. Source receipts verify checksums before reusing completed acquisition substeps after failure. Acquired source files become outputs of the acquisition receipt, so offline stages verify them through the prerequisite chain. A temporary directory (controlled by `TMPDIR` locally and jobfs on Gadi) contains the daily meteorology expansion. The default retained-input workflow is unchanged.
 
-Landsat 7 is opt-in. Retrieval uses Landsat 7 scenes only when `run.sensors` lists `LE07`, the frozen catalogue carries a `gap_mask_file` for each of them and the configuration holds a `[landsat.gapfill]` rule that covers every selected Landsat 7 scene (see [the scan-gap method](../docs/landsat-gapfill.md)). The module then writes verified products under `l7_preprocessed` in the working directory, and they become outputs of the retrieval receipt. `[landsat].sensor_windows` limits a mission to a period. Without `LE07` in the plan nothing changes: the same Landsat 8 and 9 scenes are selected and no product is prepared. The site workflow does not yet merge the catalogues of the earlier missions, move the simulation start before 2013 or acquire meteorology for those years.
+Landsat 7 is opt-in. Retrieval uses Landsat 7 scenes only when `run.sensors` lists `LE07`, the frozen catalogue carries a `gap_mask_file` for each of them and the configuration holds a `[landsat.gapfill]` rule that covers every selected Landsat 7 scene (see [the scan-gap method](../docs/landsat-gapfill.md)). The module then writes verified products under `l7_preprocessed` in the working directory, and they become outputs of the retrieval receipt. `[landsat].sensor_windows` limits a mission to a period. Without `LE07` in the plan nothing changes: the same Landsat 8 and 9 scenes are selected and no product is prepared. A back-dated simulation also needs forcing that covers its earlier years.
 
 To convert Landsat 5 and 7 red and near-infrared reflectance to Landsat 8 OLI
 equivalents, set `cross_sensor = "roy2016"` in the site TOML's `[landsat]` table.
@@ -31,6 +31,22 @@ The default is `"none"`. [Landsat band handling](../docs/landsat-quality.md#opti
 Stage receipts bind configuration, input contents, source identity, dependencies and output checksums. Kernel locks prevent concurrent site writers; failed attempts remain recorded. A retry reuses only receipts whose outputs still verify. Final dataset files are copied through temporary files and atomically promoted; previous runs remain external immutable evidence. A finalised site remains `numerically_validated_pending_visual_review` until its exported figure pages have been inspected and a separate review recorded. Missing observational support is recorded with reasons and zero sample counts.
 
 An individual downstream stage verifies its complete prerequisite chain, including external inputs, observation operators and relevant evaluation/figure code. A stale ancestor must be resumed first. Use `compute` for an ordinary compute restart, or `all` when acquisition inputs changed. Files are verified once per invocation under the site lock. Plot-only changes retain valid numerical receipts. Changing `label` reruns figures and finalisation; changing `map_year` reruns evaluation and its downstream stages. A changed destination or exported plan/configuration metadata reruns finalisation. These options do not invalidate unchanged numerical stages.
+
+## Merge existing scene catalogues
+
+Set `landsat.manifest_file` to a new catalogue path and include the historical missions in `run.sensors`. Set `catalogue_start` in the site plan to the earliest date to retain. Use the same path for `--output` and pass the original grid-defining scene as `--template`. For example, a site with coverage in every year from 2000 to 2025 can use these commands.
+
+```bash
+python -m pysweb.site_sources merge --plan /path/to/site.json \
+  --source /data/site/landsat89/catalogue.json --source /data/site/landsat5/catalogue.json \
+  --source /data/site/landsat7/catalogue.json --output /data/site/merged.json \
+  --template /data/site/landsat89/original-template.tif \
+  --sensor-window LE07=1999-01-01:2019-12-31 --required-years 2000:2025
+
+python workflows/run_site.py --plan /path/to/site.json --prepare-gapfill
+```
+
+Full Landsat acquisition verifies the merged catalogue locally. The pre-run prepares the same products that retrieval checks in `l7_preprocessed` and records counts and timing in `gapfill-prepared.json`. Run the usual acquisition and compute stages for the site.
 
 ## Gadi adapter
 

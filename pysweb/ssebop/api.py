@@ -45,7 +45,6 @@ from pysweb.ssebop.core import (
 )
 from pysweb.ssebop.grid import reproject_match, reproject_match_crop_first
 from pysweb.io.grids import align_to_grid
-from pysweb.ssebop import landsat
 from pysweb.ssebop.quality import (convert_landsat_reflectance, landsat_c2_qa_mask,
                                    landsat_c2_l2_bands, scene_cross_sensor, validate_cross_sensor)
 from pysweb.ssebop.landcover import (
@@ -106,6 +105,8 @@ def prepare_inputs(
     sensors: tuple[str, ...] | list[str] = ("LC08", "LC09"),
     landcover_file: str | None = None,
 ) -> None:
+    from pysweb.ssebop import landsat
+
     gee_project = gee_project.strip()
     if not gee_project:
         raise ValueError("gee_project must be a non-empty string.")

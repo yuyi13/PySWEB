@@ -1,5 +1,21 @@
 # Validation
 
+## Merged scene catalogues for back-dated runs — 2026-12-11
+
+| New test | Cases passed |
+| --- | ---: |
+| `test_merge_catalogues` | 1 |
+| `test_merge_rejects_invalid_input` | 18 |
+| `test_existing_merged_catalogue` | 1 |
+| `test_catalogue_grid_template` | 2 |
+| `test_merge_cli_offline` | 1 |
+| `test_verify_merged_acquisition` | 1 |
+| `test_verify_rejects_without_writes` | 11 |
+| `test_online_acquisition_dispatch` | 2 |
+| `test_prepare_gapfill_reuses_verified_products` | 1 |
+
+The full suite passed with **676 passed, 28 skipped and 0 failed**. The 38 new cases use local synthetic inputs. The merge CLI test blocks Earth Engine imports in a fresh interpreter. The gap-fill pre-run test counts calls to the fill routine and checks that a second selection reuses every product with its original modification time.
+
 ## Landsat cross-sensor reflectance, 10 and 11 December 2026
 
 | Test | Cases passed |

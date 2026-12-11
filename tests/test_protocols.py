@@ -429,10 +429,10 @@ def test_field_capacity_cycle_comparison_preserves_real_prefix(monkeypatch):
             **{**arguments,'cycle_days':364})
 
 
-def test_l7_file_gate_and_receipt_reject_mutation(tmp_path):
+@pytest.fixture
+def l7_gap_inputs(tmp_path):
     import rasterio
     from rasterio import Affine
-    from pysweb.ssebop.preprocessing import prepare_l7, read_verified_product
     records=[]
     # Two half-years, with a near-date original donor for each target. Identical
     # physical fields make the withholding result known without fitting errors.
@@ -455,6 +455,13 @@ def test_l7_file_gate_and_receipt_reject_mutation(tmp_path):
     config=dict(start='2014-01-01',end='2014-12-31',min_common=16,max_window=9,
         validation=dict(years=[2014],minimum_passed_scenes=2,crop_pixels=40,stripe_shift_rows=7,border_pixels=2,
             min_scored_pixels=5,minimum_fill_fraction=.8,LST_RMSE_max_K=3.,LST_absolute_bias_max_K=1.,NDVI_RMSE_max=.1))
+    return records, config
+
+
+def test_l7_file_gate_and_receipt_reject_mutation(tmp_path, l7_gap_inputs):
+    import rasterio
+    from pysweb.ssebop.preprocessing import prepare_l7, read_verified_product
+    records, config = l7_gap_inputs
     outputs=prepare_l7(records,tmp_path/'processed',config,development_end='2014-12-31')
     product=read_verified_product(outputs[records[0]['file']],records[0]['file'])
     assert product.lst_K_provenance.values[20,20] == 2
@@ -475,6 +482,60 @@ def test_l7_file_gate_and_receipt_reject_mutation(tmp_path):
         dst.write(data,1)
     with pytest.raises(ValueError,match='inputs changed'):
         read_verified_product(outputs[records[0]['file']],records[0]['file'])
+
+
+def test_prepare_gapfill_reuses_verified_products(tmp_path, l7_gap_inputs, monkeypatch):
+    import socket
+    from datetime import datetime, timezone
+    from pysweb import site_workflow
+    from pysweb.ssebop import preprocessing
+
+    records, rule = l7_gap_inputs
+    manifest = tmp_path / 'catalogue.json'
+    manifest.write_text(json.dumps(dict(scenes=records)))
+    plan_path = tmp_path / 'plan.json'
+    plan_path.write_text(json.dumps(dict(config='site.toml', destination='delivery',
+                                         development_end='2014-12-31')))
+    base = tmp_path / 'work'
+    cfg = dict(run=dict(name=base.name, root=str(tmp_path), sensors=['LE07'], end=rule['end']),
+               landsat=dict(manifest_file=str(manifest), wrs=[92, 84], gapfill=rule))
+    monkeypatch.setattr(site_workflow, 'load_config', lambda path: cfg)
+    monkeypatch.setenv('PBS_JOBID', 'test-job')
+    monkeypatch.setattr(site_workflow, 'run_plan', lambda *a: pytest.fail('Ran a site stage'))
+    argv = ['--plan', str(plan_path), '--prepare-gapfill']
+    with pytest.raises(SystemExit) as error:
+        site_workflow.main([*argv, '--stages', 'retrieve'])
+    assert error.value.code == 2
+    assert site_workflow.main([*argv, '--dry-run']) == 0
+    assert not base.exists()
+    with site_workflow.site_lock(base), pytest.raises(RuntimeError, match='writer'):
+        site_workflow.main(argv)
+
+    connect = socket.socket.connect
+    fill = preprocessing.fill_bands
+    fill_calls = []
+
+    def counted_fill(*args, **kwargs):
+        assert socket.socket.connect is not connect
+        fill_calls.append(1)
+        return fill(*args, **kwargs)
+
+    monkeypatch.setattr(preprocessing, 'fill_bands', counted_fill)
+    assert site_workflow.main(argv) == 0
+    count = len(fill_calls)
+    assert count > 0
+    summary = json.loads((base / 'gapfill-prepared.json').read_text())
+    assert summary['scenes_selected'] == summary['landsat7_products'] == len(records)
+    assert summary['job_id'] == 'test-job' and summary['seconds'] >= 0
+    assert datetime.fromisoformat(summary['finished_at']).tzinfo == timezone.utc
+    assert {p.name for p in base.iterdir()} == {'.writer.lock', 'l7_preprocessed', 'gapfill-prepared.json'}
+    expected = json.loads((base / 'l7_preprocessed/products.json').read_text())['products']
+    mtimes = {path: Path(path).stat().st_mtime_ns for path in expected.values()}
+
+    selected, products = site_workflow.landsat_products(site_workflow.load_plan(plan_path))
+    assert selected == records and products == expected
+    assert len(fill_calls) == count
+    assert {path: Path(path).stat().st_mtime_ns for path in products.values()} == mtimes
 
 
 def test_cross_sensor_gapfill_products_and_retrieval(tmp_path, monkeypatch):

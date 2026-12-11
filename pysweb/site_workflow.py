@@ -3,7 +3,7 @@ Script: site_workflow.py
 Objective: Compose resumable site stages around the maintained scientific APIs.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-23
-Last updated: 2026-12-10
+Last updated: 2026-12-11
 Inputs: Portable site JSON plan, scientific TOML, immutable inputs and observations.
 Outputs: Stage receipts, validated products, evaluation, figures and site manifests.
 Usage: python workflows/run_site.py --plan site.json --stages compute
@@ -97,7 +97,7 @@ def load_plan(path):
     cfg = load_config(plan['config'])
     if plan.get('acquire_missing_sources') and Path(cfg['landsat']['manifest_file']).exists():
         catalogue = json.loads(Path(cfg['landsat']['manifest_file']).read_text())
-        cfg['forcing']['retrieval']['template_file'] = catalogue['scenes'][0]['file']
+        cfg['forcing']['retrieval']['template_file'] = catalogue.get('template_file') or catalogue['scenes'][0]['file']
     plan['config_values'] = cfg
     plan['base'] = str(Path(cfg['run']['root'])/cfg['run']['name'])
     if Path(plan['base']).resolve() == Path(plan['destination']).resolve():
@@ -322,17 +322,13 @@ def acquire(plan):
             *soil.glob('*.nc'), *acquired]
 
 
-def retrieve(plan):
+def landsat_products(plan):
+    """Select retrieval scenes and prepare identity-bound Landsat 7 products."""
     import rasterio
-    import xarray as xr
-    from pysweb.io.grids import open_template, centered_template
     from pysweb.ssebop.preprocessing import select_scenes
-    from pysweb.ssebop.scene_protocol import run_scene_workflow
     cfg, base = plan['config_values'], Path(plan['base'])
-    r = cfg['forcing']['retrieval']
     records = json.loads(Path(cfg['landsat']['manifest_file']).read_text())['scenes']
     windows = cfg['landsat'].get('sensor_windows')
-    reflectance = {'cross_sensor': cfg['landsat']['cross_sensor']} if 'cross_sensor' in cfg['landsat'] else {}
     selected = select_scenes(records, cfg['run']['sensors'], plan.get('catalogue_start','2013-01-01'),
                              cfg['run']['end'], sensor_windows=windows, wrs=cfg['landsat']['wrs'])
     products = {}
@@ -352,9 +348,22 @@ def retrieve(plan):
             raise ValueError(f'Landsat 7 scenes outside the gap-fill rule window: {outside[:3]}')
         pool = select_scenes(records, sorted({'LE07', *rule.get('donor_sensors', ['LE07'])}), rule['start'], rule['end'],
                              sensor_windows=windows, wrs=cfg['landsat']['wrs'])
-        # Same raster cache limit as the scene processing below.
+        # Keep the same raster cache limit as retrieval.
         with rasterio.Env(GDAL_CACHEMAX=256*1024**2):
+            reflectance = {'cross_sensor': cfg['landsat']['cross_sensor']} if 'cross_sensor' in cfg['landsat'] else {}
             products = prepare_l7(pool, base/'l7_preprocessed', rule, development_end=plan['development_end'], **reflectance)
+    return selected, products
+
+
+def retrieve(plan):
+    import rasterio
+    import xarray as xr
+    from pysweb.io.grids import open_template, centered_template
+    from pysweb.ssebop.scene_protocol import run_scene_workflow
+    cfg, base = plan['config_values'], Path(plan['base'])
+    r = cfg['forcing']['retrieval']
+    reflectance = {'cross_sensor': cfg['landsat']['cross_sensor']} if 'cross_sensor' in cfg['landsat'] else {}
+    selected, products = landsat_products(plan)
     grid = centered_template(open_template(r['template_file']), cfg['run']['center'], cfg['run']['chip_size_m'])
     extent = cfg['run']['extent']
     if plan.get('derive_physical_reference'):
@@ -706,8 +715,24 @@ def main(argv=None):
     parser.add_argument('--plan',required=True)
     parser.add_argument('--stages',default='compute')
     parser.add_argument('--dry-run',action='store_true')
+    parser.add_argument('--prepare-gapfill', action='store_true',
+                        help='Prepare Landsat 7 products offline before retrieval')
     args = parser.parse_args(argv)
+    if args.prepare_gapfill and args.stages != 'compute':
+        parser.error('--prepare-gapfill requires the default --stages')
     plan = load_plan(args.plan)
+    if args.prepare_gapfill:
+        base = Path(plan['base'])
+        if args.dry_run:
+            print(json.dumps(dict(prepare_gapfill=True, base=str(base)), indent=2))
+            return 0
+        with site_lock(base), offline():
+            started = time.monotonic()
+            selected, products = landsat_products(plan)
+            atomic_json(base/'gapfill-prepared.json', dict(scenes_selected=len(selected),
+                        landsat7_products=len(products), seconds=time.monotonic() - started,
+                        finished_at=now(), job_id=os.environ.get('PBS_JOBID')))
+        return 0
     stages = list(STAGES[1:]) if args.stages == 'compute' else list(STAGES) if args.stages == 'all' else args.stages.split(',')
     if args.stages == 'compute' and plan.get('reuse_pilot'):
         stages = list(STAGES)

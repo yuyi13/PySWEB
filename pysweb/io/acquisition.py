@@ -3,7 +3,7 @@ Script: acquisition.py
 Objective: Acquire exact native Landsat scenes and compact native meteorology with restart receipts.
 Author: Yi Yu (with assistance from Codex)
 Created: 2026-10-17
-Last updated: 2026-10-22
+Last updated: 2026-12-11
 Inputs: Audited scene manifest, geographic envelope and an existing Earth Engine project.
 Outputs: Original-grid rasters, explicit L7 optical masks and source metadata ledgers.
 Usage: from pysweb.io.acquisition import acquire_landsat_manifest, acquire_monthly_meteorology
@@ -12,13 +12,14 @@ Dependencies: earthengine-api, rasterio, pandas, pysweb; existing authentication
 from pathlib import Path
 import json
 import pandas as pd
-from pysweb.io.provenance import atomic_json, sha256
+from pysweb.io.provenance import atomic_json, read_hashed_json, sha256
 from pysweb.io.native_grid import native_projection, export_parameters
-from pysweb.io.ee_export import download_geotiff
+from pysweb.ssebop.quality import landsat_c2_l2_bands
 
 
 def _download(image, path, bands, extent, source):
     import ee
+    from pysweb.io.ee_export import download_geotiff
     path = Path(path)
     receipt = path.with_suffix(path.suffix+'.native.json')
     previous = json.loads(receipt.read_text()) if receipt.exists() else {}
@@ -34,14 +35,85 @@ def _download(image, path, bands, extent, source):
     return record
 
 
+def _landsat_bands(sensor):
+    return [*landsat_c2_l2_bands(sensor), 'QA_PIXEL', 'QA_RADSAT', 'ST_QA']
+
+
+def _native_receipt(file, *, verify_checksum):
+    path = Path(file)
+    receipt_path = Path(str(path) + '.native.json')
+    if not path.is_file():
+        raise ValueError(f'Missing native file {path}')
+    try:
+        receipt = json.loads(receipt_path.read_text())
+    except (OSError, ValueError) as error:
+        raise ValueError(f'Cannot read {receipt_path}: {error}') from error
+    if not isinstance(receipt, dict) or not receipt.get('sha256'):
+        raise ValueError(f'Missing sha256 in {receipt_path}')
+    if verify_checksum and sha256(path) != receipt['sha256']:
+        raise ValueError(f'Checksum differs for {path}')
+    return receipt
+
+
+def _landsat_receipt(record, extent, *, verify_checksum):
+    """Check the frozen source, extent and bands before trusting the receipt."""
+    file = record['file']
+    receipt = _native_receipt(file, verify_checksum=verify_checksum)
+    try:
+        contract = receipt['contract']
+        expected = dict(source=record, extent=list(extent), bands=_landsat_bands(record['sensor']))
+        if verify_checksum:
+            # A full acquisition must match exactly what _download would request.
+            expected['source'] = {**record, 'live_metadata': contract['source']['live_metadata']}
+        else:
+            contract = {key: contract[key] for key in expected}
+            source = dict(contract['source'])
+            source.pop('live_metadata', None)
+            contract['source'] = source
+        if contract != expected:
+            raise ValueError('Source, extent or bands differ')
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError(f'Invalid native contract for {file}: {error}') from error
+    return receipt
+
+
+def verify_landsat_manifest(manifest_file, extent):
+    """Verify a complete local acquisition before publishing its download ledger."""
+    manifest_file = Path(manifest_file)
+    file = manifest_file
+    scenes, files = [], {}
+    try:
+        catalogue, catalogue_sha256 = read_hashed_json(manifest_file)
+        windows = catalogue.get('sensor_windows', {})
+        for record in catalogue['scenes']:
+            file = manifest_file  # Fallback for a malformed record without a file.
+            file = record['file']
+            if record['sensor'] in windows:
+                first, last = windows[record['sensor']]
+                if not first <= record['date'] <= last:
+                    raise ValueError('Scene outside configured sensor window')
+            files[file] = _landsat_receipt(record, extent, verify_checksum=True)
+            if record['sensor'] == 'LE07':
+                file = record['gap_mask_file']
+                files[file] = _native_receipt(file, verify_checksum=True)
+            scenes.append(record['scene_id'])
+    except (AttributeError, KeyError, OSError, TypeError, ValueError) as error:
+        raise ValueError(f'{file} would require a download: {error}') from error
+    ledger = dict(scenes=scenes, files=files, catalogue_sha256=catalogue_sha256,
+                  extent=list(extent), complete=True, verified_offline=True)
+    atomic_json(manifest_file.with_name(manifest_file.stem + '_downloads.json'), ledger)
+    return ledger
+
+
 def acquire_landsat_manifest(manifest_file, extent, *, gee_project, sample=False):
     """Honor audited product identifiers; acquire no unlisted sensor/date/WRS."""
-    import ee
-    from pysweb.ssebop.quality import landsat_c2_l2_bands
-    ee.Initialize(project=gee_project)
-    ee.data.setDeadline(180000)
     manifest_file = Path(manifest_file)
     catalogue = json.loads(manifest_file.read_text())
+    if 'sources' in catalogue and not sample:
+        return verify_landsat_manifest(manifest_file, extent)
+    import ee
+    ee.Initialize(project=gee_project)
+    ee.data.setDeadline(180000)
     records = catalogue['scenes']
     if sample:
         records = [min((r for r in records if r['sensor']==sensor),
@@ -70,7 +142,7 @@ def acquire_landsat_manifest(manifest_file, extent, *, gee_project, sample=False
         day = pd.Timestamp(properties['system:time_start'],unit='ms').strftime('%Y-%m-%d')
         if day != record['date']:
             raise ValueError('Landsat date differs from audited manifest')
-        bands = [*landsat_c2_l2_bands(record['sensor']),'QA_PIXEL','QA_RADSAT','ST_QA']
+        bands = _landsat_bands(record['sensor'])
         entry = _download(image.toUint16(),record['file'],bands,extent,{**record,'live_metadata':properties})
         ledger['files'][record['file']] = entry
         if record['sensor']=='LE07':

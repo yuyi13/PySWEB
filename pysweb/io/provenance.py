@@ -3,7 +3,7 @@ Script: provenance.py
 Objective: Record input and software identities and validate atomic output writes and cache reuse.
 Author: Yi Yu (with assistance from Codex)
 Created: 2026-09-12
-Last updated: 2026-10-11
+Last updated: 2026-12-11
 Inputs: Input files, workflow settings, package source files and output datasets.
 Outputs: SHA-256 manifests, atomic JSON/NetCDF files and cache-validation results.
 Usage: from pysweb.io.provenance import input_manifest, atomic_netcdf, validate_existing_output
@@ -30,6 +30,12 @@ def sha256(path):
         for block in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(block)
     return digest.hexdigest()
+
+
+def read_hashed_json(path):
+    """Bind the digest to the exact JSON bytes that supplied the records."""
+    payload = Path(path).read_bytes()
+    return json.loads(payload), hashlib.sha256(payload).hexdigest()
 
 
 def _json_default(value):

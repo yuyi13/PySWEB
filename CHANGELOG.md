@@ -1,5 +1,12 @@
 # Changelog
 
+## Merged scene catalogues for back-dated runs — 2026-12-11
+
+- Add an offline merge of site catalogues with inclusive sensor windows, optional year coverage and checks on site identity, WRS, filenames, native receipts and Landsat 7 masks. The merged catalogue retains each original scene record and records the hashes of its source catalogues and download ledgers.
+- Use the merged catalogue’s `template_file` for the site grid. Catalogues without a stated template use their first scene.
+- Verify every scene and Landsat 7 mask locally during full Landsat acquisition for a merged catalogue. Publish the download ledger with `verified_offline=true` after all checks pass.
+- Add `--prepare-gapfill` to prepare Landsat 7 products under the site lock. Retrieval reuses products that pass the existing identity and checksum checks.
+
 ## Landsat 5 and 7 reflectance conversion — 2026-12-10
 
 - Add the optional `landsat.cross_sensor = "roy2016"` conversion of scaled red and near-infrared reflectance to the Landsat 8 OLI equivalent before gap filling and NDVI calculation. The default is `"none"`.
