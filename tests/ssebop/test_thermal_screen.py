@@ -77,6 +77,29 @@ def test_screen_thermal_scenes(tmp_path):
     assert all((r["tmax_K"], r["low_K"], r["high_K"]) == (None, 200, 370) for r in results[8:])
 
 
+def test_absolute_pixel_limits_bind_beside_air_temperature(tmp_path):
+    # On a hot day the relative upper limit (air + 50 K) lies above the absolute one, and on a cold day the
+    # relative lower limit (air - 45 K) lies below it; the absolute limits then decide.
+    hot = thermal_scene(tmp_path, "LT05", "2001-01-01", temperature=372)  # near the top of the 16-bit scale
+    cold = thermal_scene(tmp_path, "LT05", "2001-01-02", temperature=190)
+    air = pd.Series([330., 230.], index=pd.date_range("2001-01-01", periods=2).date)
+    first, second = screen_thermal_scenes([hot, cold], air, LIMITS)
+    assert (first["low_K"], first["high_K"], first["failed_share"]) == (285, 370, 1)
+    assert (second["low_K"], second["high_K"], second["failed_share"]) == (200, 280, 1)
+
+
+def test_landsat_options_key_limits_by_resolved_path(tmp_path):
+    # Limits are looked up by resolved path, so a scene listed through a link must still receive them.
+    from pysweb import site_workflow
+    real = tmp_path / "real"
+    real.mkdir()
+    (tmp_path / "link").symlink_to(real, target_is_directory=True)
+    screen = dict(scenes=[dict(scene_id="a", file=str(tmp_path / "link" / "scene.tif"), low_K=245., high_K=340.),
+                          dict(scene_id="b", file=str(real / "other.tif"), low_K=200., high_K=370.)])
+    options = site_workflow._landsat_options(dict(landsat={}), [dict(scene_id="a")], screen)
+    assert options == dict(lst_limits={str((real / "scene.tif").resolve()): (245., 340.)})
+
+
 @pytest.mark.parametrize("side", ["below", "above"])
 def test_thermal_limits_are_inclusive(tmp_path, side):
     record = thermal_scene(tmp_path, "LT05", "2001-01-01")
@@ -127,6 +150,8 @@ def test_read_thermal_limits_preserve_scan_gaps(tmp_path):
     np.testing.assert_array_equal(screened[:, 1:], plain[:, 1:])
     assert gaps.sum() == 1 and gaps.flat[3]
     np.testing.assert_array_equal(screened_gaps, gaps)
+    # The upper limit acts as well: the scene sits at 300 K.
+    assert np.isnan(_read(record, lst_limits=(245., 299.))[0]).all()
 
 
 def test_landsat8_without_thermal_limits(tmp_path, monkeypatch):

@@ -205,6 +205,9 @@ def run_native(config, stages, dry_run=False):
     selection = dict(config.get('landsat', {}))
     # Reflectance conversion also applies when scenes come from the local directory without a manifest.
     cross_sensor = selection.pop('cross_sensor', 'none')
+    # The thermal screen is applied by the site workflow, which reads the air temperature of the site. The
+    # retrieval stage below does not screen scenes, so it refuses the table instead of ignoring it.
+    screened = selection.pop('thermal_screen', None) is not None
     if 'prepare' in stages:
         retrieval = config.get('forcing', {}).get('retrieval')
         if retrieval and selection:
@@ -227,6 +230,9 @@ def run_native(config, stages, dry_run=False):
     seb_internal = internal/f'et_daily_ssebop_{start}_{end}.nc'
     seb_final = products/'SSEBop_ET.nc'
     if 'ssebop' in stages:
+        if screened:
+            raise ValueError('[landsat.thermal_screen] is applied by the site workflow only; '
+                             'the retrieval stage of the native workflow does not screen scenes')
         options = {'lst_band':'auto','red_band':'SR_B4','nir_band':'SR_B5','ndvi_band':'ndvi',
                    'reference_et':str(met/f'et_tall_crop_daily_{start}_{end}.nc'),
                    'reference_et_var':'et_tall_crop','et_reference_type':'alfalfa'}

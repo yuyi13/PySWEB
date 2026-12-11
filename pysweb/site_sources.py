@@ -21,7 +21,7 @@ from pysweb.io.provenance import atomic_json, read_hashed_json, sha256
 
 def _catalogue_query(centre, wrs, sensors, start, run_end):
     return dict(centre=list(centre), wrs=list(wrs), sensors=list(sensors), start=start,
-                end_exclusive=(date.fromisoformat(run_end) + timedelta(days=1)).isoformat(),
+                end_exclusive=(datetime.fromisoformat(run_end) + timedelta(days=1)).date().isoformat(),
                 processing_level='L2SP')
 
 
@@ -55,7 +55,7 @@ def merge_catalogues(sources, output, *, identity, centre, wrs, sensors, start, 
     A source whose ``identity`` differs from ``identity`` stops the merge unless the caller lists that
     spelling in ``accepted_identities``: older catalogues write the same site in another notation.
     """
-    from pysweb.io.acquisition import _landsat_receipt
+    from pysweb.io.acquisition import _gap_mask_receipt, _landsat_receipt
 
     output = Path(output)
     query = _catalogue_query(centre, wrs, sensors, start, run_end)
@@ -85,14 +85,15 @@ def merge_catalogues(sources, output, *, identity, centre, wrs, sensors, start, 
             stem = Path(file).stem
             if scene_id in ids or file in files or stem in stems:
                 raise ValueError(f'Duplicate scene ID, file or stem for {scene_id} at {file}')
+            if sensor == 'LE07' and not record.get('gap_mask_file'):
+                raise ValueError(f'Missing gap_mask_file for {scene_id}')
+            receipt = _landsat_receipt(record, extent, verify_checksum=False)
             if sensor == 'LE07':
-                gap = record.get('gap_mask_file')
-                if not gap:
-                    raise ValueError(f'Missing gap_mask_file for {scene_id}')
-                for name in (gap, gap + '.native.json'):
-                    if not Path(name).is_file():
-                        raise ValueError(f'Missing {name} for {scene_id}')
-            _landsat_receipt(record, extent, verify_checksum=False)
+                # The mask needs the contract of its own download, or the acquisition would fetch it again.
+                try:
+                    _gap_mask_receipt(record, receipt, extent, verify_checksum=False)
+                except ValueError as error:
+                    raise ValueError(f'{error} (gap mask of {scene_id})') from error
             ids.add(scene_id)
             files.add(file)
             stems.add(stem)

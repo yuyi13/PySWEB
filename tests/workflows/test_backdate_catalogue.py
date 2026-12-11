@@ -67,7 +67,7 @@ def scene(folder, name, sensor, day, cloud):
     raster(file, bands)
     write(receipt_path(file), dict(sha256=sha256(file), contract=dict(
         source={**record, 'live_metadata': {'LANDSAT_PRODUCT_ID': record['product_id']}},
-        extent=EXTENT, bands=bands)))
+        extent=EXTENT, bands=bands), native_projection={'crs': 'EPSG:32755'}))
     return record
 
 
@@ -132,7 +132,8 @@ def test_merge_catalogues(catalogues, monkeypatch):
 
 @pytest.mark.parametrize('change', [
     'source-record', 'extent', 'bands', 'missing-file', 'missing-receipt', 'missing-sha256',
-    'missing-mask-key', 'missing-mask', 'missing-mask-receipt', 'duplicate-stem', 'duplicate-id',
+    'missing-mask-key', 'missing-mask', 'missing-mask-receipt', 'mask-extent', 'mask-source', 'mask-projection',
+    'missing-metadata', 'extra-contract-key', 'duplicate-stem', 'duplicate-id',
     'duplicate-file', 'foreign-identity', 'wrong-wrs', 'missing-field', 'missing-year',
     'missing-template', 'empty'])
 def test_merge_rejects_invalid_input(catalogues, change):
@@ -162,6 +163,21 @@ def test_merge_rejects_invalid_input(catalogues, change):
         Path(row['gap_mask_file']).unlink()
     elif change == 'missing-mask-receipt':
         receipt_path(row['gap_mask_file']).unlink()
+    elif change in ('mask-extent', 'mask-source'):
+        # A mask left from another request: the online acquisition would download it again.
+        mask_sidecar = receipt_path(row['gap_mask_file'])
+        mask_receipt = read(mask_sidecar)
+        if change == 'mask-extent':
+            mask_receipt['contract']['extent'][0] += 1
+        else:
+            mask_receipt['contract']['source']['scene_id'] = 'another-scene'
+        write(mask_sidecar, mask_receipt)
+    elif change == 'mask-projection':
+        receipt['native_projection'] = {'crs': 'EPSG:32655'}
+    elif change == 'missing-metadata':
+        del receipt['contract']['source']['live_metadata']
+    elif change == 'extra-contract-key':
+        receipt['contract']['unexpected'] = 1
     elif change.startswith('duplicate'):
         other = read(etm)['scenes'][0]
         if change == 'duplicate-stem':
@@ -275,14 +291,17 @@ def offline(event, args):
 sys.addaudithook(offline)
 runpy.run_module('pysweb.site_sources', run_name='__main__')
 """
+    # One source spells the site identity in the older notation, which the command line has to be told to accept.
+    older = catalogues['sources'][0]
+    write(older, {**read(older), 'identity': 'NETWORK:group;site'})
     args = ['merge', '--plan', str(site_plan), '--output', str(catalogues['output']),
             '--template', str(catalogues['template_file']), '--sensor-window', 'LE07=2018-01-01:2019-12-31',
-            '--required-years', '2018:2021']
+            '--required-years', '2018:2021', '--accept-identity', 'NETWORK:group;site']
     for source in catalogues['sources']:
         args.extend(['--source', str(source)])
     subprocess.run([sys.executable, '-c', script, *args], check=True)
     # The API must accept the CLI result as the same frozen catalogue.
-    assert merge_catalogues(**catalogues) == catalogues['output']
+    assert merge_catalogues(**catalogues, accepted_identities=['NETWORK:group;site']) == catalogues['output']
 
 
 def payloads(scenes):
@@ -305,7 +324,7 @@ def test_verify_merged_acquisition(catalogues, monkeypatch):
 
 @pytest.mark.parametrize('change', [
     'scene-bytes', 'receipt', 'extent', 'source', 'bands', 'metadata', 'extra-contract-key',
-    'sensor-window', 'gap-bytes', 'gap-receipt', 'gap-file'])
+    'sensor-window', 'gap-bytes', 'gap-receipt', 'gap-file', 'gap-contract'])
 def test_verify_rejects_without_writes(catalogues, monkeypatch, change):
     monkeypatch.setitem(sys.modules, 'ee', None)
     path = merge_catalogues(**catalogues)
@@ -338,6 +357,8 @@ def test_verify_rejects_without_writes(catalogues, monkeypatch, change):
             del contract['source']['live_metadata']
         elif change == 'extra-contract-key':
             contract['unexpected'] = 1
+        elif change == 'gap-contract':
+            contract['extent'] = [9, 9, 9, 9]
         write(sidecar, receipt)
     ledger = path.with_name('merged_downloads.json')
     if change == 'gap-bytes':

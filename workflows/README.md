@@ -41,7 +41,7 @@ python -m pysweb.site_sources merge --plan /path/to/site.json \
   --source /data/site/landsat89/catalogue.json --source /data/site/landsat5/catalogue.json \
   --source /data/site/landsat7/catalogue.json --output /data/site/merged.json \
   --template /data/site/landsat89/original-template.tif \
-  --sensor-window LE07=1999-01-01:2019-12-31 --required-years 2000:2025
+  --sensor-window LE07=1999-01-01:2019-12-31 --required-years 2000:2025 [--accept-identity TEXT]
 
 python workflows/run_site.py --plan /path/to/site.json --prepare-gapfill
 ```

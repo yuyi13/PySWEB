@@ -349,7 +349,8 @@ def thermal_screen(plan, *, selection=None):
     selected, pool = selection if selection is not None else _landsat_selection(plan)
     records = {r['scene_id']: r for r in [*selected, *pool] if r['sensor'] in ('LT05', 'LE07')}
     tmax_file = cfg['forcing']['retrieval']['meteorology_files']['tmax']
-    manifest = input_manifest(dict(limits=limits, scenes=list(records)),
+    # The run centre selects the air-temperature cell, so it belongs to the identity of the stored decisions.
+    manifest = input_manifest(dict(limits=limits, scenes=list(records), centre=list(cfg['run']['center'])),
                               [tmax_file, *(r['file'] for r in records.values())])
     path = Path(plan['base'])/'thermal-screen.json'
     if path.exists():

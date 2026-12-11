@@ -99,6 +99,12 @@ def test_thermal_screen_plan_validation(tmp_path):
                     ''.join(f'{key} = {value}\n' for key, value in LIMITS.items()))
     cfg = load_config(path)
     assert native_plan(cfg, ['ssebop'])['config']['landsat']['thermal_screen'] == LIMITS
+    # The retrieval stage of the native workflow does not apply the screen and refuses the table; the stages
+    # that the site workflow borrows from it (preprocess, run) are not affected.
+    import inspect
+    from pysweb import workflow_native
+    source_text = inspect.getsource(workflow_native.run_native)
+    assert "selection.pop('thermal_screen', None)" in source_text and 'site workflow only' in source_text
     del cfg['landsat']['thermal_screen']['pixel_above_K']
     with pytest.raises(ValueError, match='thermal_screen'):
         native_plan(cfg, ['ssebop'])
@@ -161,7 +167,8 @@ def test_site_thermal_screen_filters_and_reuses(tmp_path, monkeypatch):
     judged = [target, bad_target, bad_donor, donor]
     ids = [r['scene_id'] for r in judged]
     assert screen['limits'] == LIMITS and [s['scene_id'] for s in screen['scenes']] == ids
-    assert screen['manifest'] == input_manifest(dict(limits=LIMITS, scenes=ids), [met, *(r['file'] for r in judged)])
+    assert screen['manifest'] == input_manifest(dict(limits=LIMITS, scenes=ids, centre=list(cfg['run']['center'])),
+                                                [met, *(r['file'] for r in judged)])
     assert all(s['tmax_K'] == pytest.approx(290) for s in screen['scenes'])
     rejected = [bad_target['scene_id'], bad_donor['scene_id']]
     assert screen['rejected'] == rejected
@@ -178,6 +185,12 @@ def test_site_thermal_screen_filters_and_reuses(tmp_path, monkeypatch):
         assert site_workflow.thermal_screen(plan) == screen
         assert site_workflow.landsat_products(plan) == ([target, eight, nine], {})
         assert screen_file.stat().st_mtime_ns == stamp
+    # Another run centre reads another air-temperature cell: the stored decisions may not be reused.
+    centre = list(cfg['run']['center'])
+    cfg['run']['center'] = [centre[0] + 1e-6, centre[1]]
+    assert site_workflow.thermal_screen(plan)['manifest']['fingerprint'] != screen['manifest']['fingerprint']
+    cfg['run']['center'] = centre
+    assert site_workflow.thermal_screen(plan)['manifest']['fingerprint'] == screen['manifest']['fingerprint']
     # Changing only meteorology must invalidate the cached decisions.
     (data + 50.).rename('tmax').to_netcdf(met)
     updated = site_workflow.thermal_screen(plan)

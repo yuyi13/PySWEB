@@ -2,6 +2,7 @@
 
 ## Merged scene catalogues for back-dated runs — 2026-12-11
 
+- After an independent read of the branch: the receipt of a Landsat 7 gap mask is compared with the contract of its own download in the merge and in the verify-only acquisition (scene, recipe, projection of the scene receipt, extent, bands), so a mask left from another request stops both; the merge compares the scene contract as strictly as the verification; the stored thermal screen is bound to the run centre, which selects the air-temperature cell; the retrieval stage of the native workflow refuses `[landsat.thermal_screen]`, which only the site workflow applies; `ensure_catalogue` builds its query as before.
 - `merge_catalogues` accepts a source catalogue that writes the site identity in another notation only when the caller lists that spelling (`accepted_identities`, command-line option `--accept-identity`); the spelling is recorded with its source. Found on real catalogues: 34 older site catalogues use another notation.
 - Add an offline merge of site catalogues with inclusive sensor windows, optional year coverage and checks on site identity, WRS, filenames, native receipts and Landsat 7 masks. The merged catalogue retains each original scene record and records the hashes of its source catalogues and download ledgers.
 - Use the merged catalogue’s `template_file` for the site grid. Catalogues without a stated template use their first scene.

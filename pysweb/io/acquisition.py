@@ -1,7 +1,7 @@
 """
 Script: acquisition.py
 Objective: Acquire exact native Landsat scenes and compact native meteorology with restart receipts.
-Author: Yi Yu (with assistance from Codex)
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-17
 Last updated: 2026-12-11
 Inputs: Audited scene manifest, geographic envelope and an existing Earth Engine project.
@@ -35,6 +35,11 @@ def _download(image, path, bands, extent, source):
     return record
 
 
+# Bands and recipe of the Landsat 7 gap-mask download; shared by the online and the verify-only path.
+GAP_MASK_BANDS = ['scan_gap_candidate', 'source_footprint']
+GAP_MASK_RECIPE = 'source optical mask absence within original footprint'
+
+
 def _landsat_bands(sensor):
     return [*landsat_c2_l2_bands(sensor), 'QA_PIXEL', 'QA_RADSAT', 'ST_QA']
 
@@ -61,19 +66,26 @@ def _landsat_receipt(record, extent, *, verify_checksum):
     receipt = _native_receipt(file, verify_checksum=verify_checksum)
     try:
         contract = receipt['contract']
-        expected = dict(source=record, extent=list(extent), bands=_landsat_bands(record['sensor']))
-        if verify_checksum:
-            # A full acquisition must match exactly what _download would request.
-            expected['source'] = {**record, 'live_metadata': contract['source']['live_metadata']}
-        else:
-            contract = {key: contract[key] for key in expected}
-            source = dict(contract['source'])
-            source.pop('live_metadata', None)
-            contract['source'] = source
+        # The contract must be exactly what _download would request, so that merge and verification agree;
+        # the live metadata were checked against the archive when the scene was downloaded.
+        expected = dict(source={**record, 'live_metadata': contract['source']['live_metadata']},
+                        extent=list(extent), bands=_landsat_bands(record['sensor']))
         if contract != expected:
             raise ValueError('Source, extent or bands differ')
     except (KeyError, TypeError, ValueError) as error:
         raise ValueError(f'Invalid native contract for {file}: {error}') from error
+    return receipt
+
+
+def _gap_mask_receipt(record, scene_receipt, extent, *, verify_checksum):
+    """Trust a Landsat 7 gap mask only with the contract the online acquisition would request for it."""
+    file = record['gap_mask_file']
+    receipt = _native_receipt(file, verify_checksum=verify_checksum)
+    expected = dict(source=dict(scene_id=record['scene_id'], recipe=GAP_MASK_RECIPE,
+                                source_projection=scene_receipt.get('native_projection')),
+                    extent=list(extent), bands=GAP_MASK_BANDS)
+    if receipt.get('contract') != expected:
+        raise ValueError(f'Invalid native contract for {file}: source, extent or bands differ')
     return receipt
 
 
@@ -94,8 +106,9 @@ def verify_landsat_manifest(manifest_file, extent):
                     raise ValueError('Scene outside configured sensor window')
             files[file] = _landsat_receipt(record, extent, verify_checksum=True)
             if record['sensor'] == 'LE07':
+                scene_receipt = files[file]
                 file = record['gap_mask_file']
-                files[file] = _native_receipt(file, verify_checksum=True)
+                files[file] = _gap_mask_receipt(record, scene_receipt, extent, verify_checksum=True)
             scenes.append(record['scene_id'])
     except (AttributeError, KeyError, OSError, TypeError, ValueError) as error:
         raise ValueError(f'{file} would require a download: {error}') from error
@@ -150,8 +163,8 @@ def acquire_landsat_manifest(manifest_file, extent, *, gee_project, sample=False
             footprint=ee.Image.constant(1).clip(image.geometry()).unmask(0).setDefaultProjection(projection)
             absent=image.select('SR_B3').mask().unmask(0).eq(0).And(image.select('SR_B4').mask().unmask(0).eq(0))
             masks=absent.And(footprint).rename('scan_gap_candidate').addBands(footprint.rename('source_footprint')).toUint8()
-            entry=_download(masks,record['gap_mask_file'],['scan_gap_candidate','source_footprint'],extent,
-                dict(scene_id=record['scene_id'],recipe='source optical mask absence within original footprint',source_projection=entry['native_projection']))
+            entry=_download(masks,record['gap_mask_file'],GAP_MASK_BANDS,extent,
+                dict(scene_id=record['scene_id'],recipe=GAP_MASK_RECIPE,source_projection=entry['native_projection']))
             ledger['files'][record['gap_mask_file']] = entry
         if record['scene_id'] not in ledger['scenes']:
             ledger['scenes'].append(record['scene_id'])
