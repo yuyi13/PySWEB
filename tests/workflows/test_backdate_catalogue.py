@@ -1,7 +1,7 @@
 """
 Script: test_backdate_catalogue.py
 Objective: Verify offline catalogue merging, grid selection and acquisition of existing site scenes.
-Author: Yi Yu (with assistance from Codex)
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-12-11
 Last updated: 2026-12-11
 Inputs: Synthetic Landsat rasters, hand-written native receipts and site plans.
@@ -196,6 +196,20 @@ def test_merge_rejects_invalid_input(catalogues, change):
         merge_catalogues(**catalogues)
     assert diagnostic in str(error.value)
     assert not catalogues['output'].exists()
+
+
+def test_merge_accepts_listed_identity_spelling(catalogues):
+    # Older catalogues write the same site in another notation: refused as it stands, accepted when the caller
+    # lists that spelling, and recorded with its source.
+    older = catalogues['sources'][0]
+    write(older, {**read(older), 'identity': 'NETWORK:group;site'})
+    with pytest.raises(ValueError, match='identity'):
+        merge_catalogues(**catalogues)
+    assert not catalogues['output'].exists()
+    merged = read(merge_catalogues(**catalogues, accepted_identities=['NETWORK:group;site']))
+    assert merged['identity'] == 'site'
+    assert merged['sources'][0]['identity'] == 'NETWORK:group;site'
+    assert all('identity' not in entry for entry in merged['sources'][1:])
 
 
 def test_existing_merged_catalogue(catalogues):

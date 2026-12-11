@@ -1,7 +1,7 @@
 """
 Script: site_sources.py
 Objective: Prepare missing site inputs with the established native acquisition APIs.
-Author: Yi Yu (with assistance from Codex)
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-23
 Last updated: 2026-12-11
 Inputs: Explicit site plan, source catalogue query and existing Earth Engine credentials.
@@ -49,8 +49,12 @@ def _save_merged_catalogue(output, catalogue):
 
 
 def merge_catalogues(sources, output, *, identity, centre, wrs, sensors, start, run_end,
-                     extent, template_file, sensor_windows=None, required_years=None):
-    """Freeze existing site downloads in one catalogue without changing scene records."""
+                     extent, template_file, sensor_windows=None, required_years=None, accepted_identities=()):
+    """Freeze existing site downloads in one catalogue without changing scene records.
+
+    A source whose ``identity`` differs from ``identity`` stops the merge unless the caller lists that
+    spelling in ``accepted_identities``: older catalogues write the same site in another notation.
+    """
     from pysweb.io.acquisition import _landsat_receipt
 
     output = Path(output)
@@ -58,10 +62,11 @@ def merge_catalogues(sources, output, *, identity, centre, wrs, sensors, start, 
     windows = {key: list(bounds) for key, bounds in (sensor_windows or {}).items()}
     required = {'scene_id', 'product_id', 'sensor', 'date', 'path', 'row', 'cloud_cover', 'file'}
     ids, files, stems = set(), set(), set()
+    accepted = {identity, *accepted_identities}
     scenes, provenance = [], []
     for path in map(Path, sources):
         source, source_sha256 = read_hashed_json(path)
-        if source.get('identity', identity) != identity:
+        if source.get('identity', identity) not in accepted:
             raise ValueError(f'Site identity differs in {path}')
         records = source['scenes']
         taken = 0
@@ -94,6 +99,9 @@ def merge_catalogues(sources, output, *, identity, centre, wrs, sensors, start, 
             scenes.append(record)
             taken += 1
         entry = dict(path=str(path), sha256=source_sha256, scenes_total=len(records), scenes_taken=taken)
+        if source.get('identity', identity) != identity:
+            # The accepted other spelling stays on record with its source.
+            entry['identity'] = source['identity']
         ledger = path.with_name(path.stem + '_downloads.json')
         if ledger.is_file():
             status, ledger_sha256 = read_hashed_json(ledger)
@@ -337,6 +345,8 @@ def main(argv=None):
     merge.add_argument('--template', required=True)
     merge.add_argument('--sensor-window', action='append', metavar='SENSOR=FIRST:LAST')
     merge.add_argument('--required-years', metavar='FIRST:LAST')
+    merge.add_argument('--accept-identity', action='append', default=[], metavar='TEXT',
+                       help='Other spelling of the site identity found in an older source catalogue')
     args = parser.parse_args(argv)
     windows = {}
     years = None
@@ -360,7 +370,8 @@ def main(argv=None):
                      wrs=cfg['landsat']['wrs'], sensors=cfg['run']['sensors'],
                      start=plan.get('catalogue_start', '2013-03-18'), run_end=cfg['run']['end'],
                      extent=cfg['forcing']['retrieval']['acquisition_extent'], template_file=args.template,
-                     sensor_windows=windows or None, required_years=years)
+                     sensor_windows=windows or None, required_years=years,
+                     accepted_identities=args.accept_identity)
     return 0
 
 

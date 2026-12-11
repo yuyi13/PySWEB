@@ -2,7 +2,7 @@
 
 ## Thermal screen for Landsat 5 and 7 — 2026-12-11
 
-The full offline suite passed with **702 passed, 28 skipped and 0 failed**.
+The full offline suite passed with **702 passed, 28 skipped and 0 failed** (703 with the identity-spelling test added afterwards).
 The following 27 cases include 26 new cases and one extended scene-workflow test.
 
 | Test | Cases passed |
@@ -39,6 +39,7 @@ fields, coordinates and metadata apart from the embedded `gapfill_identity`.
 | `test_merge_catalogues` | 1 |
 | `test_merge_rejects_invalid_input` | 18 |
 | `test_existing_merged_catalogue` | 1 |
+| `test_merge_accepts_listed_identity_spelling` | 1 |
 | `test_catalogue_grid_template` | 2 |
 | `test_merge_cli_offline` | 1 |
 | `test_verify_merged_acquisition` | 1 |
@@ -47,6 +48,8 @@ fields, coordinates and metadata apart from the embedded `gapfill_identity`.
 | `test_prepare_gapfill_reuses_verified_products` | 1 |
 
 The full suite passed with **676 passed, 28 skipped and 0 failed**. The 38 new cases use local synthetic inputs. The merge CLI test blocks Earth Engine imports in a fresh interpreter. The gap-fill pre-run test counts calls to the fill routine and checks that a second selection reuses every product with its original modification time.
+
+Review, 11 December 2026: every changed line was read; 22 single-line mutations (10 on the catalogue code, 12 on the thermal screen) and one on the identity spelling each made a new test fail. Real catalogues (FLUXNET AmeriFlux US-Ne1, tree `d187354`): 690 scenes merged with records equal to their sources, 1,019 scene and gap-mask files verified by checksum in 89 s without importing Earth Engine, no scene file changed.
 
 ## Landsat cross-sensor reflectance, 10 and 11 December 2026
 
