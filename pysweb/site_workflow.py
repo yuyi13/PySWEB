@@ -96,13 +96,28 @@ def load_plan(path):
             plan[key] = str(value if value.is_absolute() else (path.parent/value).resolve())
     cfg = load_config(plan['config'])
     if plan.get('acquire_missing_sources') and Path(cfg['landsat']['manifest_file']).exists():
-        catalogue = json.loads(Path(cfg['landsat']['manifest_file']).read_text())
-        cfg['forcing']['retrieval']['template_file'] = catalogue.get('template_file') or catalogue['scenes'][0]['file']
+        _catalogue_template(cfg)
     plan['config_values'] = cfg
     plan['base'] = str(Path(cfg['run']['root'])/cfg['run']['name'])
     if Path(plan['base']).resolve() == Path(plan['destination']).resolve():
         raise ValueError('Working directory and dataset destination must differ')
     return plan
+
+
+def _catalogue_template(cfg, *, stated_only=False):
+    """Take the site grid from the template the catalogue states, else from its first scene.
+
+    With ``stated_only`` nothing changes unless the catalogue states a template: the acquisition uses it after
+    ensure_catalogue, which has already named the first scene.
+    """
+    manifest = cfg.get('landsat', {}).get('manifest_file')
+    if stated_only and not (manifest and Path(manifest).exists()):
+        return
+    catalogue = json.loads(Path(manifest).read_text())
+    if catalogue.get('template_file'):
+        cfg['forcing']['retrieval']['template_file'] = catalogue['template_file']
+    elif not stated_only:
+        cfg['forcing']['retrieval']['template_file'] = catalogue['scenes'][0]['file']
 
 
 def science_identity(plan):
@@ -685,6 +700,8 @@ def run_plan(plan, stages):
             from pysweb.site_sources import ensure_catalogue
             try:
                 ensure_catalogue(plan)
+                # ensure_catalogue names the first scene; a merged catalogue keeps the template it states.
+                _catalogue_template(cfg, stated_only=True)
             except BaseException as error:
                 atomic_json(base/'checkpoint.json',dict(stage='source_catalogue',passed=False,
                     updated_at=now(),error_type=type(error).__name__,error=str(error),

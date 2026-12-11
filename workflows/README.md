@@ -37,7 +37,7 @@ An individual downstream stage verifies its complete prerequisite chain, includi
 Set `landsat.manifest_file` to a new catalogue path and include the historical missions in `run.sensors`. Set `catalogue_start` in the site plan to the earliest date to retain. Use the same path for `--output` and pass the original grid-defining scene as `--template`. For example, a site with coverage in every year from 2000 to 2025 can use these commands.
 
 ```bash
-python -m pysweb.site_sources merge --plan /path/to/site.json \
+python -m pysweb.site_catalogue merge --plan /path/to/site.json \
   --source /data/site/landsat89/catalogue.json --source /data/site/landsat5/catalogue.json \
   --source /data/site/landsat7/catalogue.json --output /data/site/merged.json \
   --template /data/site/landsat89/original-template.tif \

@@ -21,7 +21,9 @@ import rasterio
 
 from pysweb.io import acquisition
 from pysweb.io.provenance import sha256
-from pysweb.site_sources import ensure_catalogue, merge_catalogues
+from pysweb import site_sources, site_workflow
+from pysweb.site_catalogue import merge_catalogues
+from pysweb.site_sources import ensure_catalogue
 from pysweb.site_workflow import load_plan
 
 
@@ -278,7 +280,21 @@ def test_catalogue_grid_template(catalogues, site_plan, explicit):
     plan = load_plan(site_plan)
     retrieval = plan['config_values']['forcing']['retrieval']
     assert retrieval.pop('template_file') == expected
-    assert ensure_catalogue(plan) == output and retrieval['template_file'] == expected
+    # ensure_catalogue names the first scene, as on main (its file must not change, see the test below); the
+    # site workflow applies the stated template again right after it.
+    assert ensure_catalogue(plan) == output and retrieval['template_file'] == catalogue['scenes'][0]['file']
+    site_workflow._catalogue_template(plan['config_values'], stated_only=True)
+    assert retrieval['template_file'] == expected
+    import inspect
+    body = inspect.getsource(site_workflow.run_plan)
+    assert body.index('ensure_catalogue(plan)') < body.index('_catalogue_template(cfg, stated_only=True)')
+
+
+def test_merge_code_stays_out_of_site_sources():
+    # cached_step binds the acquisition receipts of every site to the checksum of pysweb/site_sources.py. Code
+    # added to that file makes all sites download their reference, meteorology and soil inputs again, so the
+    # catalogue merge lives in pysweb/site_catalogue.py.
+    assert not hasattr(site_sources, 'merge_catalogues') and not hasattr(site_sources, 'main')
 
 
 def test_merge_cli_offline(catalogues, site_plan):
@@ -289,7 +305,7 @@ def offline(event, args):
     if event == 'socket.connect' or (event == 'import' and args[0] == 'ee'):
         raise AssertionError(event)
 sys.addaudithook(offline)
-runpy.run_module('pysweb.site_sources', run_name='__main__')
+runpy.run_module('pysweb.site_catalogue', run_name='__main__')
 """
     # One source spells the site identity in the older notation, which the command line has to be told to accept.
     older = catalogues['sources'][0]
