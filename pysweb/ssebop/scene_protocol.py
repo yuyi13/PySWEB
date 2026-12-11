@@ -153,7 +153,8 @@ def _retrieve_scene_impl(path):
     paths = [path, context['meteorology']['dem'], *context['met_paths']]
     if context['landcover']:
         paths.append(context['landcover'])
-    gapfill = context['gapfill_products'].get(str(Path(path).resolve()))
+    scene_key = str(Path(path).resolve())
+    gapfill = context['gapfill_products'].get(scene_key)
     if gapfill:
         paths.append(gapfill)
     config = dict(tcold=context['tcold_options'], padding=context['padding'], climatology_start=context['meteorology']['start'],
@@ -162,6 +163,9 @@ def _retrieve_scene_impl(path):
     method = _scene_method(path, context['cross_sensor'])
     if method != 'none':
         config['cross_sensor'] = method
+    limits = context['lst_limits'].get(scene_key)
+    if limits is not None:
+        config['lst_limits'] = list(limits)
     manifest = input_manifest(config, paths)
     outputs = [folder/'etf'/f'auxiliary_{date}.nc', folder/'etf'/f'etf_{date}.tif', folder/'ndvi'/f'ndvi_{date}.tif']
     receipt = folder/f'{date}.json'
@@ -175,7 +179,7 @@ def _retrieve_scene_impl(path):
         tcold_config=config_from_options(context['tcold_options']),
         tcold_method=context['tcold_options']['tcold_method'], landcover=context['landcover'],
         gapfill_product=gapfill, output_template=context['template'], cross_sensor=method,
-        meteorology_context=context['meteorology'], padding_protocol=context['padding'])
+        meteorology_context=context['meteorology'], padding_protocol=context['padding'], lst_limits=limits)
     atomic_json(receipt, {**manifest, 'outputs': {str(p): sha256(p) for p in outputs}})
     return result
 
@@ -199,7 +203,8 @@ def scene_support_calendar(fractions, support_aoi=None):
 
 
 def run_scene_workflow(*, date_range, scene_files, gapfill_products, dem,
-                       output_dir, extent, protocol, reconstruction, workers=1, tcold_options=None, cross_sensor='none'):
+                       output_dir, extent, protocol, reconstruction, workers=1, tcold_options=None,
+                       cross_sensor='none', lst_limits=None):
     """Configured bounded-memory retrieval with persistent shared scene caching.
 
     The meteorology files explicitly cover the climatology and actual model
@@ -241,7 +246,7 @@ def run_scene_workflow(*, date_range, scene_files, gapfill_products, dem,
     context = dict(template=template, template_identity=dict(crs=str(template.rio.crs),
         transform=list(template.rio.transform())[:6], shape=list(template.shape)),
         cache=str(cache), met_paths=met_paths, gapfill_products=gapfill_products,
-        tcold_options=tcold_options, landcover=landcover, cross_sensor=cross_sensor,
+        tcold_options=tcold_options, landcover=landcover, cross_sensor=cross_sensor, lst_limits=lst_limits or {},
         meteorology=dict(fields={k:meteorology[k] for k in ('tmax','tmin','rs','ea')},
             dem=str(dem), start=protocol['climatology_start'], end=protocol['climatology_end']),
         padding=protocol['padding'])
@@ -332,6 +337,11 @@ def run_scene_workflow(*, date_range, scene_files, gapfill_products, dem,
     config = dict(protocol=protocol, reconstruction=reconstruction, tcold=tcold_options)
     if cross_sensor != 'none':
         config['cross_sensor'] = cross_sensor
+    if lst_limits:
+        scene_keys = {str(Path(scene).resolve()) for scene in scene_files}
+        applied = {path: list(pair) for path, pair in lst_limits.items() if path in scene_keys}
+        if applied:
+            config['lst_limits'] = applied
     save_output_manifest(path,input_manifest(config,
         [*scene_files,*met_paths,dem,*gapfill_products.values(), *([landcover] if landcover else [])]))
     return path

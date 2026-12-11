@@ -1,5 +1,37 @@
 # Validation
 
+## Thermal screen for Landsat 5 and 7 — 2026-12-11
+
+The full offline suite passed with **702 passed, 28 skipped and 0 failed**.
+The following 27 cases include 26 new cases and one extended scene-workflow test.
+
+| Test | Cases passed |
+| --- | ---: |
+| `test_screen_thermal_scenes` | 1 |
+| `test_thermal_limits_are_inclusive` | 2 |
+| `test_validate_thermal_screen` | 16 |
+| `test_read_thermal_limits_preserve_scan_gaps` | 1 |
+| `test_landsat8_without_thermal_limits` | 1 |
+| `test_prepare_l7_thermal_limits` | 1 |
+| `test_process_landsat_scene_thermal_limits` | 2 |
+| `test_thermal_screen_plan_validation` | 1 |
+| `test_site_thermal_screen_filters_and_reuses` | 1 |
+| `test_screened_scene_workflow_offline` (extended) | 1 |
+
+Synthetic rasters cover cold and hot plateaus, mixed scenes, QA failures,
+missing air temperatures, and scenes with too few valid pixels. Tests check
+the raw and gap-filled temperatures entering the cold-boundary calculation,
+the per-scene cache receipt in a mixed-mission run, and the reuse of decisions
+for retrieval targets and donor-only scenes. An independent replay against
+brief A (`d187354`) produced byte-identical Landsat 8 auxiliary NetCDF, ET
+fraction and NDVI files for an unscreened scene.
+
+Omitting `lst_limits` and passing `None` on this revision give the same
+gap-fill identity and product bytes. Across revisions, PySWEB includes the
+entire Python package source hash in its provenance fingerprints. Four
+unscreened Landsat 7 gap-fill products replayed against brief A had identical
+fields, coordinates and metadata apart from the embedded `gapfill_identity`.
+
 ## Merged scene catalogues for back-dated runs — 2026-12-11
 
 | New test | Cases passed |

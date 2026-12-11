@@ -9,6 +9,8 @@ Outputs: Physical L7 bands, per-band provenance and identity-bound validation re
 Usage: from pysweb.ssebop.preprocessing import prepare_l7, select_scenes
 Dependencies: numpy, pandas, rasterio, rioxarray, xarray, pysweb
 """
+from math import isfinite
+from numbers import Real
 from pathlib import Path
 import numpy as np
 import pandas as pd
@@ -26,6 +28,64 @@ from pysweb.ssebop.quality import (convert_landsat_reflectance, landsat_c2_qa_ma
 BAND_LIMITS = ((200, 370), (-.2, 1.6), (-.2, 1.6))
 # The scan-line corrector of Landsat 7 failed on this date; earlier scenes have no scan gaps.
 SLC_FAILURE = "2003-05-31"
+
+
+def validate_thermal_screen(limits):
+    """Check the eight numeric settings of the optional site thermal screen."""
+    margins = {"median_below_K", "median_above_K", "pixel_below_K", "pixel_above_K"}
+    required = margins | {"pixel_minimum_K", "pixel_maximum_K", "maximum_failed_share", "minimum_pixels"}
+    if not isinstance(limits, dict) or set(limits) != required:
+        raise ValueError(f"thermal_screen requires exactly these keys: {sorted(required)}")
+    for key, value in limits.items():
+        if isinstance(value, bool) or not isinstance(value, Real) or not isfinite(value):
+            raise ValueError(f"thermal_screen.{key} must be a finite number")
+    if any(limits[key] <= 0 for key in margins):
+        raise ValueError("thermal_screen median and pixel margins must be positive")
+    if limits["pixel_minimum_K"] >= limits["pixel_maximum_K"]:
+        raise ValueError("thermal_screen.pixel_minimum_K must be below pixel_maximum_K")
+    if not 0 < limits["maximum_failed_share"] < 1:
+        raise ValueError("thermal_screen.maximum_failed_share must be strictly between 0 and 1")
+    if limits["minimum_pixels"] < 1:
+        raise ValueError("thermal_screen.minimum_pixels must be at least 1")
+
+
+def screen_thermal_scenes(records, tmax, limits):
+    """Judge whole Landsat 5/7 scenes against absolute and daily air-temperature limits."""
+    validate_thermal_screen(limits)
+    daily = tmax.set_axis(pd.DatetimeIndex(tmax.index).normalize())
+    results = []
+    for record in records:
+        sensor = record["sensor"]
+        if sensor not in ("LT05", "LE07"):
+            continue
+        with rasterio.open(record["file"]) as src:
+            bands = [src.descriptions.index(name) + 1 for name in ("ST_B6", "QA_PIXEL", "QA_RADSAT")]
+            st, qa, radsat = src.read(bands)
+        valid = landsat_c2_qa_mask(qa, radsat, sensor=sensor) & (st > 0)
+        temperature = st[valid] * 0.00341802 + 149.0
+        pixels = temperature.size
+        air = daily.get(pd.Timestamp(record["date"]).normalize())
+        air = float(air) if pd.notna(air) and isfinite(air) else None
+        low, high = limits["pixel_minimum_K"], limits["pixel_maximum_K"]
+        if air is not None:
+            low = max(low, air - limits["pixel_below_K"])
+            high = min(high, air + limits["pixel_above_K"])
+        median = float(np.median(temperature)) if pixels else None
+        failed = float(np.mean((temperature < low) | (temperature > high))) if pixels else None
+        reason = None
+        passed = True
+        if pixels < limits["minimum_pixels"]:
+            reason = "too few pixels to judge"
+        elif air is not None and median - air < -limits["median_below_K"]:
+            passed, reason = False, "median below limit"
+        elif air is not None and median - air > limits["median_above_K"]:
+            passed, reason = False, "median above limit"
+        elif failed > limits["maximum_failed_share"]:
+            passed, reason = False, "failed pixel share"
+        results.append(dict(scene_id=record["scene_id"], sensor=sensor, date=record["date"],
+                            file=str(record["file"]), pixels=pixels, median_K=median, tmax_K=air,
+                            low_K=low, high_K=high, failed_share=failed, passed=passed, reason=reason))
+    return results
 
 
 def select_scenes(records, sensors, start, end, *, sensor_windows=None, wrs=None):
@@ -102,7 +162,7 @@ def _transform_in(crs, transform, target_crs):
     return None
 
 
-def _read(record, template=None, crop_size=None, *, cross_sensor="none"):
+def _read(record, template=None, crop_size=None, *, cross_sensor="none", lst_limits=None):
     """Read original bands only; exact integer-pixel windows align native donors."""
     sensor = record.get("sensor", "LE07")
     with rasterio.open(record["file"]) as src:
@@ -130,6 +190,9 @@ def _read(record, template=None, crop_size=None, *, cross_sensor="none"):
     valid = landsat_c2_qa_mask(qa, saturation, sensor=sensor) & (st > 0) & (red > 0) & (nir > 0)
     scaled_red, scaled_nir = convert_landsat_reflectance(red*.0000275-.2, nir*.0000275-.2, sensor, cross_sensor)
     values = np.array([st*.00341802+149, scaled_red, scaled_nir])
+    if lst_limits is not None:
+        low, high = lst_limits
+        valid &= (values[0] >= low) & (values[0] <= high)
     values[:, ~valid] = np.nan
     if sensor != "LE07":
         # A donor of another mission has no scan gaps and no gap mask.
@@ -267,7 +330,7 @@ def withheld_check(original, donors, gaps, rules, **options):
         LST_RMSE_K=rmse, LST_bias_K=bias, NDVI_RMSE=ndvi_rmse)
 
 
-def prepare_l7(records, output_dir, config, *, development_end, cross_sensor="none"):
+def prepare_l7(records, output_dir, config, *, development_end, cross_sensor="none", lst_limits=None):
     """Validate first, then process original L7 inputs with full identity receipts."""
     validate_cross_sensor(cross_sensor)
     output_dir = Path(output_dir)
@@ -289,6 +352,8 @@ def prepare_l7(records, output_dir, config, *, development_end, cross_sensor="no
     manifest = input_manifest(config, paths)
     if cross_sensor != "none":
         manifest["cross_sensor"] = cross_sensor
+    if lst_limits is not None:
+        manifest["lst_limits"] = {path: list(pair) for path, pair in lst_limits.items()}
     manifest["scene_records"] = selected
     if others:
         manifest["donor_records"] = others
@@ -307,6 +372,10 @@ def prepare_l7(records, output_dir, config, *, development_end, cross_sensor="no
     if partition == "both":
         # A target and its donors stay on one side of the development boundary.
         donor_options["boundary"] = development_end
+    def read_scene(record, template=None, crop_size=None):
+        pair = lst_limits.get(str(Path(record["file"]).resolve())) if lst_limits is not None else None
+        return _read(record, template, crop_size, cross_sensor=cross_sensor, lst_limits=pair)
+
     rules = config["validation"]
     if gate.get("identity") != identity or not gate.get("passed"):
         checks = []
@@ -320,9 +389,9 @@ def prepare_l7(records, output_dir, config, *, development_end, cross_sensor="no
                         continue
                     raise ValueError("Missing prospectively required L7 validation scene")
                 target = min(tested, key=lambda r: (r["cloud_cover"], r["date"], r["scene_id"]))
-                original, gaps, profile = _read(target, crop_size=rules.get("crop_pixels", 512), cross_sensor=cross_sensor)
+                original, gaps, profile = read_scene(target, crop_size=rules.get("crop_pixels", 512))
                 donors = donors_for(target, candidates, **donor_options)
-                arrays = [_read(donor, profile, cross_sensor=cross_sensor)[0] for donor in donors]
+                arrays = [read_scene(donor, profile)[0] for donor in donors]
                 check = withheld_check(original, arrays, gaps, rules, **options)
                 checks.append(dict(scene_id=target["scene_id"], year=year, date=target["date"],
                                    donors=[d["scene_id"] for d in donors], **check))
@@ -343,13 +412,13 @@ def prepare_l7(records, output_dir, config, *, development_end, cross_sensor="no
         if cached.get("identity") == identity and path.exists() and cached.get("sha256") == sha256(path):
             outputs[str(Path(target["file"]).resolve())] = str(path)
             continue
-        original, gaps, profile = _read(target, cross_sensor=cross_sensor)
+        original, gaps, profile = read_scene(target)
         if config.get("skip_complete") and (not gaps.any() or pd.Timestamp(target["date"]) <= pd.Timestamp(SLC_FAILURE)):
             # A scene without scan gaps is read from its raw file. Before the scan-line corrector failed, the few
             # pixels without optical data inside the footprint are no scan gaps and stay missing.
             continue
         donors = donors_for(target, candidates, **donor_options)
-        results = fill_bands(original, [_read(donor, profile, cross_sensor=cross_sensor)[0] for donor in donors],
+        results = fill_bands(original, [read_scene(donor, profile)[0] for donor in donors],
                              gaps, **options)
         transform = profile["transform"]
         coords = dict(y=transform.f+(np.arange(profile["height"])+.5)*transform.e,

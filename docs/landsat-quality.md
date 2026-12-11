@@ -64,6 +64,52 @@ remain responsible for immutable scene selection, tiling, cached provenance
 and inspecting cross-sensor support.
 
 
+## Thermal screen for Landsat 5 and 7
+
+A census of 130,974 scenes at 322 sites found that in 98% of sound scenes the
+median surface temperature was within −15 to +18 K of the daily maximum air
+temperature. Some scenes had clear quality flags yet reported 150 K or a
+plateau near 357 K. Corrupt scene medians lay 138–151 K below or 62–68 K above
+the air temperature. The screen identified 117 scenes outside the limits,
+mostly Landsat 5 acquisitions from 2001 and 2002.
+
+The following optional site configuration screens Landsat 5 and 7 retrieval
+scenes and gap-fill inputs. All eight settings are required.
+
+```toml
+[landsat.thermal_screen]
+median_below_K = 35.0
+median_above_K = 40.0
+pixel_below_K = 45.0
+pixel_above_K = 50.0
+pixel_minimum_K = 200.0
+pixel_maximum_K = 370.0
+maximum_failed_share = 0.05
+minimum_pixels = 100
+```
+
+For each whole scene, the screen counts positive `ST_B6` pixels that pass
+`QA_PIXEL` and `QA_RADSAT`, then scales their temperatures to kelvin. It
+uses the daily maximum air temperature at the meteorology grid cell nearest
+the site centre. With the settings above, the allowed pixel range is
+200–370 K intersected with the range from 45 K below to 50 K above that
+day’s air temperature. Both endpoints are included.
+
+1. Retain a scene with fewer than 100 quality-passed pixels and record
+   `too few pixels to judge`. Its pixel limits still apply.
+2. Reject a scene whose median is more than 35 K below or 40 K above the
+   daily maximum air temperature.
+3. Reject a scene if more than 5% of its quality-passed pixels fall outside
+   the allowed range. A missing daily air temperature leaves only the absolute
+   limits for this test and skips the median comparison.
+
+Rejected scenes leave both the retrieval selection and the gap-fill pool.
+In retained scenes, out-of-range pixels stay missing through gap filling.
+Retrieval applies the temperature limits again to the raw or gap-filled
+temperature before estimating the cold boundary. The site writes each
+decision and its input manifest to `thermal-screen.json` and lists rejected
+scene IDs in `selected-scenes.json`. Landsat 8 and 9 retain their usual QA.
+
 ## Optional conversion to Landsat 8 OLI reflectance
 
 Set `cross_sensor = "roy2016"` in `[landsat]` to convert scaled Landsat 7 ETM+

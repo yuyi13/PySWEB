@@ -3,7 +3,7 @@ Script: workflow_native.py
 Objective: Orchestrate native downloads, GSSM calibration and shared Landsat-grid products.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-17
-Last updated: 2026-12-10
+Last updated: 2026-12-11
 Inputs: Validated workflow configuration and selected execution stages.
 Outputs: Two final NetCDFs, coarse calibration inputs, parameters and grid checks.
 Usage: pysweb workflow --config examples/workflow.toml
@@ -112,6 +112,9 @@ def native_plan(config, stages):
             raise ValueError('Verified spin-up workflow requires start-of-day states')
     landsat = config.get('landsat', {})
     validate_cross_sensor(landsat.get('cross_sensor', 'none'))
+    if 'thermal_screen' in landsat:
+        from pysweb.ssebop.preprocessing import validate_thermal_screen
+        validate_thermal_screen(landsat['thermal_screen'])
     if landsat.get('gapfill'):
         # With partition "both" the rule may extend into the holdout period: a target and its donors then stay
         # on one side of the development boundary (see prepare_l7), so the boundary itself is still required.

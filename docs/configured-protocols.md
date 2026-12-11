@@ -4,6 +4,24 @@ The native workflow can enforce an explicit scene inventory, validated L7 prepro
 
 ## Scene inventory and preprocessing
 
+Site retrieval and `--prepare-gapfill` can screen Landsat 5 and 7 surface
+temperatures before gap filling. Omit the table to disable the screen.
+To enable it, supply all eight numeric settings and a daily Celsius `tmax`
+file in `forcing.retrieval.meteorology_files`. The site workflow uses the
+cell nearest `run.center`. [Decision rules and census evidence](landsat-quality.md#thermal-screen-for-landsat-5-and-7)
+
+```toml
+[landsat.thermal_screen]
+median_below_K = 35.0
+median_above_K = 40.0
+pixel_below_K = 45.0
+pixel_above_K = 50.0
+pixel_minimum_K = 200.0
+pixel_maximum_K = 370.0
+maximum_failed_share = 0.05
+minimum_pixels = 100
+```
+
 The optional `landsat.cross_sensor` key accepts `"none"` (default) or `"roy2016"`.
 The latter converts Landsat 5 and 7 red and near-infrared surface reflectance
 before gap filling and NDVI calculation. [Conversion equations and limits](landsat-quality.md#optional-conversion-to-landsat-8-oli-reflectance)

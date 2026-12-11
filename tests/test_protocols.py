@@ -484,6 +484,75 @@ def test_l7_file_gate_and_receipt_reject_mutation(tmp_path, l7_gap_inputs):
         read_verified_product(outputs[records[0]['file']],records[0]['file'])
 
 
+def test_prepare_l7_thermal_limits(tmp_path, l7_gap_inputs, monkeypatch):
+    from pysweb.ssebop import preprocessing
+    records, rule = l7_gap_inputs
+    folder = tmp_path / 'processed'
+    def prepare(**options):
+        files = preprocessing.prepare_l7(records, folder, rule, development_end=rule['end'], **options)
+        return files, json.loads((folder / 'validation.json').read_text())
+
+    files, gate = prepare()
+    plain = {raw: Path(path).read_bytes() for raw, path in files.items()}
+    assert 'lst_limits' not in gate['inputs']
+    for path in files.values():
+        Path(path).unlink()  # Compare freshly written product bytes at the same receipt path.
+    files, explicit_none = prepare(lst_limits=None)
+    assert explicit_none == gate and {raw: Path(path).read_bytes() for raw, path in files.items()} == plain
+
+    limits = {str(Path(r['file']).resolve()): (245. + i, 340.) for i, r in enumerate(records)}
+    reads = []
+    original_read = preprocessing._read
+    def checked_read(record, template=None, crop_size=None, **options):
+        assert options['lst_limits'] == limits[str(Path(record['file']).resolve())]
+        reads.append((record['scene_id'], template is not None, crop_size is not None))
+        return original_read(record, template, crop_size, **options)
+    monkeypatch.setattr(preprocessing, '_read', checked_read)
+    files, screened = prepare(lst_limits=limits)
+    assert screened['identity'] != gate['identity']
+    assert screened['inputs']['lst_limits'] == {k: list(v) for k, v in limits.items()}
+    assert {r[0] for r in reads if r[2]} == {records[i]['scene_id'] for i in (0, 2)}
+    assert {r[0] for r in reads if r[1]} == {r['scene_id'] for r in records}
+    assert {r[0] for r in reads if not r[1] and not r[2]} == {r['scene_id'] for r in records}
+    for path in files.values():
+        with xr.open_dataset(path) as ds:
+            assert ds.attrs['gapfill_identity'] == screened['identity']
+
+
+@pytest.mark.parametrize('use_product', [False, True], ids=['raw', 'gapfill'])
+def test_process_landsat_scene_thermal_limits(tmp_path, l7_gap_inputs, use_product, monkeypatch):
+    import rasterio
+    from pysweb.ssebop import api
+    from pysweb.ssebop.preprocessing import prepare_l7
+    records, rule = l7_gap_inputs
+    target = records[0]['file']
+    with rasterio.open(target, 'r+') as src:
+        st = src.read(1)
+        st[0, :2] = [293, 60854]  # Approximately 150 and 357 K.
+        src.write(st, 1)
+    product = None
+    if use_product:
+        product = prepare_l7(records, tmp_path/'processed', rule, development_end=rule['end'])[target]
+    template = api.read_geotiff_bands(target)['ST_B6']
+    dt = xr.full_like(template, 8.).expand_dims(dayofyear=[32])
+    def cold_boundary(lst, ndvi, dt, **kwargs):
+        assert lst[0, :2].isnull().all() and ndvi[0, :2].isnull().all()
+        return lst - 4.
+    monkeypatch.setattr(api, 'tcold_fano_simple_xr', cold_boundary)
+    _, etf, ndvi = api.process_landsat_scene(target, 'auto', 'ndvi', 'auto', 'auto', False, None,
+        dt, template.rio.crs, str(tmp_path), str(tmp_path), tcold_method='legacy',
+        gapfill_product=product, lst_limits=(245., 340.))
+    with xr.open_dataset(tmp_path/'auxiliary_2014-02-01.nc') as ds:
+        np.testing.assert_array_equal(ds.attrs['lst_limits_K'], [245, 340])
+        assert ds.lst_K[0, :2].isnull().all() and ds.lst_K[0, 2].notnull()
+        assert ds.original_support[0, :2].sum() == 0 and ds.original_support[0, 2] == 1
+        assert bool(ds.lst_K[20, 20].notnull()) == use_product
+    for path in (etf, ndvi):
+        with rasterio.open(path) as src:
+            values = src.read(1)
+            assert np.isnan(values[0, :2]).all() and np.isfinite(values[0, 2])
+
+
 def test_prepare_gapfill_reuses_verified_products(tmp_path, l7_gap_inputs, monkeypatch):
     import socket
     from datetime import datetime, timezone
@@ -821,6 +890,30 @@ def test_screened_scene_workflow_offline(tmp_path):
         finals.setdefault(method, final['fingerprint'])
         assert final['fingerprint'] == finals[method]
     assert fingerprints['none'] != fingerprints['roy2016'] and finals['none'] != finals['roy2016']
+
+    # Only the limited scene changes receipt in a mixed-mission run.
+    mixed = [sevens[0], scenes[1]]
+    eight_receipt = tmp_path/'cache'/Path(scenes[1]).stem/'2014-06-05.json'
+    def receipts():
+        return [(p.read_bytes(), p.stat().st_mtime_ns) for p in (seven_receipt, eight_receipt)]
+    plain = run_scene_workflow(scene_files=mixed, output_dir=tmp_path/'mixed', **common)
+    before = receipts()
+    assert all('lst_limits' not in json.loads(raw)['config'] for raw, _ in before)
+    run_scene_workflow(scene_files=mixed, output_dir=tmp_path/'mixed', lst_limits=None, **common)
+    assert receipts() == before
+    pair = {str(Path(sevens[0]).resolve()): (245., 340.)}
+    limited = run_scene_workflow(scene_files=mixed, output_dir=tmp_path/'limited', lst_limits=pair, **common)
+    after = receipts()
+    assert after[1] == before[1]
+    seven = json.loads(after[0][0])
+    assert seven['config']['lst_limits'] == [245., 340.]
+    assert seven['fingerprint'] != json.loads(before[0][0])['fingerprint']
+    with xr.open_dataset(seven_receipt.parent/'etf'/'auxiliary_2014-06-01.nc') as ds:
+        np.testing.assert_array_equal(ds.attrs['lst_limits_K'], [245., 340.])
+    plain_manifest = json.loads(Path(str(plain)+'.manifest.json').read_text())
+    limited_manifest = json.loads(Path(str(limited)+'.manifest.json').read_text())
+    assert 'lst_limits' not in plain_manifest['config']
+    assert limited_manifest['fingerprint'] != plain_manifest['fingerprint']
 
 
 @pytest.mark.parametrize("spinup_enabled", [True, False])

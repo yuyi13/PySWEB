@@ -6,6 +6,8 @@
 - Use the merged catalogue’s `template_file` for the site grid. Catalogues without a stated template use their first scene.
 - Verify every scene and Landsat 7 mask locally during full Landsat acquisition for a merged catalogue. Publish the download ledger with `verified_offline=true` after all checks pass.
 - Add `--prepare-gapfill` to prepare Landsat 7 products under the site lock. Retrieval reuses products that pass the existing identity and checksum checks.
+- Add the optional `[landsat.thermal_screen]` site rule. It checks whole Landsat 5 and 7 scenes against daily maximum air temperature and absolute pixel limits before a scene can enter retrieval or donate to a gap fill.
+- Record scene temperatures, pixel failure shares and rejection reasons in `thermal-screen.json`. Gap-fill validation and retrieval apply the retained scenes’ pixel limits, including when retrieval reads a gap-filled temperature. [Thermal screen for Landsat 5 and 7](docs/landsat-quality.md#thermal-screen-for-landsat-5-and-7)
 
 ## Landsat 5 and 7 reflectance conversion — 2026-12-10
 

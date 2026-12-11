@@ -555,6 +555,7 @@ def process_landsat_scene(
     tcold_method: str = "worldcover_fano",
     landcover: xr.DataArray | str | None = None,
     cross_sensor: str = "none",
+    lst_limits: tuple[float, float] | None = None,
 ) -> Tuple[np.datetime64, str, str]:
     from pysweb.ssebop.fano import validate_method, worldcover_fano, FANO_VERSION
     validate_method(tcold_method, landcover)
@@ -608,8 +609,16 @@ def process_landsat_scene(
         if lst.rio.crs != gapfilled.rio.crs or not np.allclose(lst.rio.transform(), gapfilled.rio.transform(), rtol=0, atol=1e-8):
             raise ValueError('L7 preprocessed grid differs from raw source')
         lst = gapfilled.lst_K
+    if lst_limits is not None:
+        low, high = lst_limits
+        lst = lst.where((lst >= low) & (lst <= high))
+        valid = np.isfinite(lst)
+
+    if gapfilled is not None:
         red, nir = gapfilled.red_reflectance, gapfilled.nir_reflectance
         ndvi = (nir-red)/(nir+red).where(np.abs(nir+red) > 1e-8)
+        if lst_limits is not None:
+            ndvi = ndvi.where(valid)
         valid = np.isfinite(lst) & np.isfinite(red) & np.isfinite(nir)
     else:
         if not has_ndvi:
@@ -699,6 +708,8 @@ def process_landsat_scene(
     auxiliary = xr.Dataset(fields)
     auxiliary.attrs.update(source_scene=str(Path(tif_path).resolve()),
                            source_crs=str(lst.rio.crs), source_transform=list(lst.rio.transform())[:6])
+    if lst_limits is not None:
+        auxiliary.attrs["lst_limits_K"] = list(lst_limits)
     if scene_method != "none":
         # The attribute is written only where a conversion acted, so that default products stay as before.
         auxiliary.attrs["cross_sensor"] = scene_method

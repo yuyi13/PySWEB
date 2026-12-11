@@ -322,15 +322,68 @@ def acquire(plan):
             *soil.glob('*.nc'), *acquired]
 
 
-def landsat_products(plan):
-    """Select retrieval scenes and prepare identity-bound Landsat 7 products."""
-    import rasterio
+def _landsat_selection(plan):
     from pysweb.ssebop.preprocessing import select_scenes
-    cfg, base = plan['config_values'], Path(plan['base'])
+    cfg = plan['config_values']
     records = json.loads(Path(cfg['landsat']['manifest_file']).read_text())['scenes']
     windows = cfg['landsat'].get('sensor_windows')
     selected = select_scenes(records, cfg['run']['sensors'], plan.get('catalogue_start','2013-01-01'),
                              cfg['run']['end'], sensor_windows=windows, wrs=cfg['landsat']['wrs'])
+    pool = []
+    rule = cfg['landsat'].get('gapfill')
+    if rule and any(s['sensor'] == 'LE07' for s in selected):
+        pool = select_scenes(records, sorted({'LE07', *rule.get('donor_sensors', ['LE07'])}), rule['start'], rule['end'],
+                             sensor_windows=windows, wrs=cfg['landsat']['wrs'])
+    return selected, pool
+
+
+def thermal_screen(plan, *, selection=None):
+    """Screen the union of selected scenes and gap-fill inputs once per input manifest."""
+    cfg = plan['config_values']
+    if 'thermal_screen' not in cfg['landsat']:
+        return None
+    import xarray as xr
+    from pysweb.io.provenance import input_manifest
+    from pysweb.ssebop.preprocessing import screen_thermal_scenes
+    limits = cfg['landsat']['thermal_screen']
+    selected, pool = selection if selection is not None else _landsat_selection(plan)
+    records = {r['scene_id']: r for r in [*selected, *pool] if r['sensor'] in ('LT05', 'LE07')}
+    tmax_file = cfg['forcing']['retrieval']['meteorology_files']['tmax']
+    manifest = input_manifest(dict(limits=limits, scenes=list(records)),
+                              [tmax_file, *(r['file'] for r in records.values())])
+    path = Path(plan['base'])/'thermal-screen.json'
+    if path.exists():
+        stored = json.loads(path.read_text())
+        if stored.get('manifest', {}).get('fingerprint') == manifest['fingerprint']:
+            return stored
+    lon, lat = cfg['run']['center']
+    with xr.open_dataset(tmax_file) as ds:
+        tmax = ds.tmax.sel(lon=lon, lat=lat, method='nearest').to_series() + 273.15
+    scenes = screen_thermal_scenes(records.values(), tmax, limits)
+    result = dict(limits=limits, scenes=scenes, rejected=[s['scene_id'] for s in scenes if not s['passed']],
+                  manifest=manifest)
+    atomic_json(path, result)
+    return result
+
+
+def _landsat_options(cfg, records, screen):
+    options = {'cross_sensor': cfg['landsat']['cross_sensor']} if 'cross_sensor' in cfg['landsat'] else {}
+    if screen is not None:
+        ids = {r['scene_id'] for r in records}
+        options['lst_limits'] = {str(Path(s['file']).resolve()): (s['low_K'], s['high_K'])
+                                 for s in screen['scenes'] if s['scene_id'] in ids}
+    return options
+
+
+def _landsat_products(plan):
+    import rasterio
+    cfg, base = plan['config_values'], Path(plan['base'])
+    selected, pool = _landsat_selection(plan)
+    screen = thermal_screen(plan, selection=(selected, pool))
+    if screen is not None:
+        rejected = set(screen['rejected'])
+        selected = [s for s in selected if s['scene_id'] not in rejected]
+        pool = [s for s in pool if s['scene_id'] not in rejected]
     products = {}
     if any(s['sensor'] == 'LE07' for s in selected):
         # Landsat 7 enters retrieval only through the verified scan-gap module:
@@ -346,12 +399,20 @@ def landsat_products(plan):
                    and not pd.Timestamp(rule['start']) <= pd.Timestamp(s['date']) <= pd.Timestamp(rule['end'])]
         if outside:
             raise ValueError(f'Landsat 7 scenes outside the gap-fill rule window: {outside[:3]}')
-        pool = select_scenes(records, sorted({'LE07', *rule.get('donor_sensors', ['LE07'])}), rule['start'], rule['end'],
-                             sensor_windows=windows, wrs=cfg['landsat']['wrs'])
+        # Screening may remove every gap-fill target while retaining earlier, intact L7 scenes.
+        if screen is not None and not any(s['sensor'] == 'LE07' for s in pool) and all(
+                pd.Timestamp(s['date']) <= pd.Timestamp(SLC_FAILURE) for s in selected if s['sensor'] == 'LE07'):
+            return selected, products, screen
         # Keep the same raster cache limit as retrieval.
         with rasterio.Env(GDAL_CACHEMAX=256*1024**2):
-            reflectance = {'cross_sensor': cfg['landsat']['cross_sensor']} if 'cross_sensor' in cfg['landsat'] else {}
-            products = prepare_l7(pool, base/'l7_preprocessed', rule, development_end=plan['development_end'], **reflectance)
+            products = prepare_l7(pool, base/'l7_preprocessed', rule, development_end=plan['development_end'],
+                                  **_landsat_options(cfg, pool, screen))
+    return selected, products, screen
+
+
+def landsat_products(plan):
+    """Select retrieval scenes and prepare identity-bound Landsat 7 products."""
+    selected, products, _ = _landsat_products(plan)
     return selected, products
 
 
@@ -362,8 +423,7 @@ def retrieve(plan):
     from pysweb.ssebop.scene_protocol import run_scene_workflow
     cfg, base = plan['config_values'], Path(plan['base'])
     r = cfg['forcing']['retrieval']
-    reflectance = {'cross_sensor': cfg['landsat']['cross_sensor']} if 'cross_sensor' in cfg['landsat'] else {}
-    selected, products = landsat_products(plan)
+    selected, products, screen = _landsat_products(plan)
     grid = centered_template(open_template(r['template_file']), cfg['run']['center'], cfg['run']['chip_size_m'])
     extent = cfg['run']['extent']
     if plan.get('derive_physical_reference'):
@@ -378,10 +438,16 @@ def retrieve(plan):
         run_scene_workflow(date_range=f"{cfg['run']['start']} to {cfg['run']['end']}",
             scene_files=[s['file'] for s in selected], gapfill_products=products, dem=r['dem_file'],
             output_dir=base/'ssebop', extent=extent, protocol=r,
-            reconstruction=cfg['forcing']['reconstruction'], workers=workers, tcold_options=cfg['ssebop'], **reflectance)
-    atomic_json(base/'selected-scenes.json', dict(scenes=selected))
+            reconstruction=cfg['forcing']['reconstruction'], workers=workers, tcold_options=cfg['ssebop'],
+            **_landsat_options(cfg, selected, screen))
+    selection = dict(scenes=selected)
+    receipts = [base/'selected-scenes.json']
+    if screen is not None:
+        selection['thermal_screen_rejected'] = screen['rejected']
+        receipts.append(base/'thermal-screen.json')
+    atomic_json(base/'selected-scenes.json', selection)
     prepared = [p for p in (base/'l7_preprocessed').rglob('*') if p.is_file()] if products else []
-    return [p for p in (base/'ssebop').rglob('*') if p.is_file()] + [base/'selected-scenes.json'] + prepared
+    return [p for p in (base/'ssebop').rglob('*') if p.is_file()] + receipts + prepared
 
 
 def preprocess(plan):

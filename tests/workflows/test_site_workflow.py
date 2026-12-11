@@ -3,7 +3,7 @@ Script: test_site_workflow.py
 Objective: Verify explicit scoring, portable operators, restart integrity and site isolation.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-23
-Last updated: 2026-12-10
+Last updated: 2026-12-11
 Inputs: Small synthetic fixtures and mocked stage calls; no external data or downloads.
 Outputs: Assertions for the portable site workflow contracts.
 Usage: python -m pytest tests/workflows/test_site_workflow.py
@@ -88,6 +88,109 @@ def test_cross_sensor_plan_validation(tmp_path):
     path.write_text(source + 'cross_sensor = "unknown"\n')
     with pytest.raises(ValueError, match='cross_sensor'):
         load_config(path)
+
+
+def test_thermal_screen_plan_validation(tmp_path):
+    from pysweb.workflow import load_config
+    from tests.ssebop.test_thermal_screen import LIMITS
+    path = tmp_path/'site.toml'
+    source = (Path(__file__).resolve().parents[2]/'examples/workflow.toml').read_text()
+    path.write_text(source + '\n[landsat.thermal_screen]\n' +
+                    ''.join(f'{key} = {value}\n' for key, value in LIMITS.items()))
+    cfg = load_config(path)
+    assert native_plan(cfg, ['ssebop'])['config']['landsat']['thermal_screen'] == LIMITS
+    del cfg['landsat']['thermal_screen']['pixel_above_K']
+    with pytest.raises(ValueError, match='thermal_screen'):
+        native_plan(cfg, ['ssebop'])
+
+
+def test_site_thermal_screen_filters_and_reuses(tmp_path, monkeypatch):
+    import xarray as xr
+    from pysweb import site_workflow
+    from pysweb.io import grids
+    from pysweb.io.provenance import input_manifest
+    from pysweb.ssebop import preprocessing, scene_protocol
+    from tests.ssebop.test_thermal_screen import LIMITS, thermal_scene
+    from tests.io.test_native_grids import raster
+
+    donor = thermal_scene(tmp_path, 'LT05', '2013-12-31')
+    bad_donor = thermal_scene(tmp_path, 'LT05', '2013-12-30', temperature=150)
+    target = thermal_scene(tmp_path, 'LE07', '2014-01-01')
+    bad_target = thermal_scene(tmp_path, 'LE07', '2014-01-02', temperature=357)
+    # Two records of a modern mission and a losing same-day tie have no thermal files to read.
+    eight = dict(target, scene_id='eight', sensor='LC08', date='2014-01-03', file='eight.tif')
+    nine = dict(eight, scene_id='nine', sensor='LC09', date='2014-01-04', file='nine.tif')
+    loser = dict(target, scene_id='loser', cloud_cover=30, file='loser.tif')
+    catalogue = tmp_path/'catalogue.json'
+    catalogue.write_text(json.dumps(dict(scenes=[target, donor, bad_target, eight, nine, loser, bad_donor])))
+    cfg = config(tmp_path)
+    rule = dict(start='2013-12-01', end='2014-01-31', donor_sensors=['LT05', 'LE07'])
+    cfg['landsat'].update(manifest_file=str(catalogue), wrs=[92, 84], gapfill=rule)
+    cfg['run'].update(sensors=['LE07', 'LC08', 'LC09'], center=[149.9, -35.9], extent=[0, 0, 1, 1], chip_size_m=5100)
+    met = tmp_path/'air.nc'
+    cfg['forcing'].update(retrieval=dict(template_file='template', dem_file='dem', meteorology_files={'tmax': str(met)}),
+                          reconstruction={})
+    cfg['ssebop'] = {}
+    plan = dict(config_values=cfg, base=str(tmp_path), catalogue_start='2014-01-01', development_end=rule['end'])
+    monkeypatch.setattr(grids, 'open_template', lambda path: raster(np.ones((2, 2))))
+    monkeypatch.setattr(grids, 'centered_template', lambda grid, *args: grid)
+    prepared, retrieved = [], []
+    def prepare(records, folder, rule, **kwargs):
+        prepared.append((records, kwargs))
+        return {}
+    monkeypatch.setattr(preprocessing, 'prepare_l7', prepare)
+    monkeypatch.setattr(scene_protocol, 'run_scene_workflow', lambda **kwargs: retrieved.append(kwargs))
+    screen_file = tmp_path/'thermal-screen.json'
+    selection_file = tmp_path/'selected-scenes.json'
+    assert site_workflow.thermal_screen(plan) is None
+    assert site_workflow.retrieve(plan) == [selection_file]
+    selected = [target, bad_target, eight, nine]
+    assert json.loads(selection_file.read_text()) == {'scenes': selected}
+    assert prepared.pop() == ([bad_donor, donor, target, bad_target], {'development_end': rule['end']})
+    raw = retrieved.pop()
+    assert raw['scene_files'] == [r['file'] for r in selected] and 'lst_limits' not in raw
+    assert not screen_file.exists()
+
+    cfg['landsat']['thermal_screen'] = dict(LIMITS)
+    data = xr.DataArray(np.zeros((4, 2, 2)), name='tmax', dims=('time', 'lat', 'lon'),
+                        coords=dict(time=pd.date_range('2013-12-30', periods=4), lat=[-36., -35.], lon=[149., 150.]))
+    data[:, 0, 1] = 16.85
+    data.to_netcdf(met)
+    assert site_workflow.retrieve(plan) == [selection_file, screen_file]
+    screen = json.loads(screen_file.read_text())
+    judged = [target, bad_target, bad_donor, donor]
+    ids = [r['scene_id'] for r in judged]
+    assert screen['limits'] == LIMITS and [s['scene_id'] for s in screen['scenes']] == ids
+    assert screen['manifest'] == input_manifest(dict(limits=LIMITS, scenes=ids), [met, *(r['file'] for r in judged)])
+    assert all(s['tmax_K'] == pytest.approx(290) for s in screen['scenes'])
+    rejected = [bad_target['scene_id'], bad_donor['scene_id']]
+    assert screen['rejected'] == rejected
+    assert json.loads(selection_file.read_text()) == dict(scenes=[target, eight, nine], thermal_screen_rejected=rejected)
+    target_path, donor_path = (str(Path(r['file']).resolve()) for r in (target, donor))
+    assert prepared.pop() == ([donor, target], dict(development_end=rule['end'],
+                                                   lst_limits={target_path: (245., 340.), donor_path: (245., 340.)}))
+    call = retrieved.pop()
+    assert call['scene_files'] == [r['file'] for r in [target, eight, nine]]
+    assert call['lst_limits'] == {target_path: (245., 340.)}
+    stamp = screen_file.stat().st_mtime_ns
+    with monkeypatch.context() as m:
+        m.setattr(preprocessing, 'screen_thermal_scenes', lambda *args: pytest.fail('Rescanned scene pixels'))
+        assert site_workflow.thermal_screen(plan) == screen
+        assert site_workflow.landsat_products(plan) == ([target, eight, nine], {})
+        assert screen_file.stat().st_mtime_ns == stamp
+    # Changing only meteorology must invalidate the cached decisions.
+    (data + 50.).rename('tmax').to_netcdf(met)
+    updated = site_workflow.thermal_screen(plan)
+    assert updated['manifest']['fingerprint'] != screen['manifest']['fingerprint']
+    assert target['scene_id'] in updated['rejected'] and bad_target['scene_id'] not in updated['rejected']
+
+    # Only a pre-SLC-failure L7 scene survives, outside the gap-fill window.
+    early = thermal_scene(tmp_path, 'LE07', '2002-01-01')
+    catalogue.write_text(json.dumps(dict(scenes=[early, target, eight])))
+    plan['catalogue_start'] = early['date']
+    with monkeypatch.context() as m:
+        m.setattr(preprocessing, 'prepare_l7', lambda *a, **k: pytest.fail('Prepared an empty target pool'))
+        assert site_workflow.landsat_products(plan) == ([early, eight], {})
 
 
 def test_linear_day_integral_and_gap():

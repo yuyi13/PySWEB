@@ -3,7 +3,7 @@ Script: workflow.py
 Objective: Run explicitly configured stages with shared paths and model settings.
 Author: Yi Yu (with assistance from Codex)
 Created: 2026-09-12
-Last updated: 2026-12-10
+Last updated: 2026-12-11
 Inputs: Study TOML configuration, requested stages and optional dry-run flag.
 Outputs: Resolved configuration and products from the selected model stages.
 Usage: pysweb workflow --config examples/workflow.toml --dry-run
@@ -183,7 +183,7 @@ def load_config(path):
         if unknown:
             raise ValueError(f"Unknown {section} settings: {sorted(unknown)}")
     for section, keys in {
-        "landsat": {"manifest_file", "sensor_windows", "wrs", "gapfill", "cross_sensor"},
+        "landsat": {"manifest_file", "sensor_windows", "wrs", "gapfill", "cross_sensor", "thermal_screen"},
         "spinup": {"enabled", "source_year", "source_years", "repeats", "tolerance", "minimum_fraction",
                    "solver_backend", "convergence_mode", "convergence_action"},
         "forcing": {"peer_runs", "reconstruction", "precipitation_qc", "retrieval"},
