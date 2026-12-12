@@ -3,7 +3,7 @@ Script: site_workflow.py
 Objective: Compose resumable site stages around the maintained scientific APIs.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-23
-Last updated: 2026-12-11
+Last updated: 2026-12-13
 Inputs: Portable site JSON plan, scientific TOML, immutable inputs and observations.
 Outputs: Stage receipts, validated products, evaluation, figures and site manifests.
 Usage: python workflows/run_site.py --plan site.json --stages compute
@@ -118,6 +118,20 @@ def _catalogue_template(cfg, *, stated_only=False):
         cfg['forcing']['retrieval']['template_file'] = catalogue['template_file']
     elif not stated_only:
         cfg['forcing']['retrieval']['template_file'] = catalogue['scenes'][0]['file']
+
+
+def meteorology_calendar(retrieval):
+    """Days the weather stacks must hold.
+
+    The record starts with the climatology period unless meteorology_start
+    names an earlier day; a simulation with warm-up years ahead of that period
+    needs weather for them, while the dT climatology keeps its own period.
+    """
+    import pandas as pd
+    start = pd.Timestamp(retrieval.get('meteorology_start', retrieval['climatology_start']))
+    if start > pd.Timestamp(retrieval['climatology_start']):
+        raise ValueError('meteorology_start lies after climatology_start')
+    return pd.date_range(start, retrieval['meteorology_end'])
 
 
 def science_identity(plan):
@@ -320,7 +334,7 @@ def acquire(plan):
     for key, path in r['meteorology_files'].items():
         with xr.open_dataset(path, decode_coords='all') as ds:
             dates = pd.DatetimeIndex(ds.time.values)
-            if not dates.equals(pd.date_range(r['climatology_start'], r['meteorology_end'])):
+            if not dates.equals(meteorology_calendar(r)):
                 raise ValueError(f'Incomplete meteorology calendar: {key}')
             extent = transform_bounds(ds.rio.crs,r['padding']['crs'],*ds.rio.bounds(),densify_pts=21)
             wanted = r['padding']['comparison_bounds']

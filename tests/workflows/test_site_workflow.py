@@ -3,7 +3,7 @@ Script: test_site_workflow.py
 Objective: Verify explicit scoring, portable operators, restart integrity and site isolation.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-23
-Last updated: 2026-12-11
+Last updated: 2026-12-13
 Inputs: Small synthetic fixtures and mocked stage calls; no external data or downloads.
 Outputs: Assertions for the portable site workflow contracts.
 Usage: python -m pytest tests/workflows/test_site_workflow.py
@@ -620,3 +620,29 @@ def test_source_container_leaves_out_superseded_soil_caches(tmp_path):
     workflow.package_inputs(dict(base=str(base), destination=str(destination)))
     files = set(json.loads((destination/'inputs/sources.manifest.json').read_text())['files'])
     assert files == {'raw/scene.txt', 'inputs/soil_native/soc_new.nc', 'inputs/soil_native/soc_new.nc.manifest.json'}
+
+
+def test_meteorology_calendar_starts_with_the_climatology_by_default():
+    from pysweb.site_workflow import meteorology_calendar
+    retrieval = dict(climatology_start='2000-01-01', climatology_end='2020-12-31', meteorology_end='2025-12-31')
+    dates = meteorology_calendar(retrieval)
+    assert str(dates[0].date()) == '2000-01-01' and str(dates[-1].date()) == '2025-12-31'
+    assert len(dates) == 9497
+
+
+def test_meteorology_calendar_takes_an_earlier_start():
+    from pysweb.site_workflow import meteorology_calendar
+    retrieval = dict(climatology_start='2000-01-01', climatology_end='2020-12-31', meteorology_end='2026-06-30',
+                     meteorology_start='1996-01-01')
+    dates = meteorology_calendar(retrieval)
+    assert str(dates[0].date()) == '1996-01-01' and str(dates[-1].date()) == '2026-06-30'
+    # An equal start is the default written out.
+    assert meteorology_calendar({**retrieval, 'meteorology_start': '2000-01-01'})[0] == pd.Timestamp('2000-01-01')
+
+
+def test_meteorology_calendar_refuses_a_start_inside_the_climatology():
+    from pysweb.site_workflow import meteorology_calendar
+    retrieval = dict(climatology_start='2000-01-01', climatology_end='2020-12-31', meteorology_end='2025-12-31',
+                     meteorology_start='2000-01-02')
+    with pytest.raises(ValueError, match='after climatology_start'):
+        meteorology_calendar(retrieval)
