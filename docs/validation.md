@@ -53,6 +53,8 @@ Independent read, 11 December 2026 (second agent; differential run of main again
 
 Review, 11 December 2026: every changed line was read; 22 single-line mutations (10 on the catalogue code, 12 on the thermal screen) and one on the identity spelling each made a new test fail. Real catalogues (FLUXNET AmeriFlux US-Ne1, tree `d187354`): 690 scenes merged with records equal to their sources, 1,019 scene and gap-mask files verified by checksum in 89 s without importing Earth Engine, no scene file changed.
 
+Weather record ahead of the climatology period, 13 and 14 December 2026 (`forcing.retrieval.meteorology_start`, tree `2d14478`): 766 passed in the compiled environment on Gadi (PBS job `186742200`). Read again before the merge: without the key the calendar check of the acquisition is the earlier one; the dT climatology takes its period from `climatology_start` and `climatology_end` and the scene cache identity names the same two days, so longer stacks leave both unchanged; `pysweb/site_sources.py` equals the previous release. Real sites, complete workflow with weather stacks from the year before the simulation start (1996 at the earliest) to 30 June 2026: ISMN SCAN 5044 and ten FLUXNET sites passed every stage. Their Landsat 8 and 9 scene products equal those of the delivered runs exactly on Cascade Lake nodes (six sites, 264 to 368 scenes each) and within 2e-11 in ET fraction on Broadwell nodes (five sites), with no change of validity. Not exercised: the acquisition of missing sources together with the key, which builds stacks from `climatology_start` and then stops at the calendar check.
+
 ## Landsat cross-sensor reflectance, 10 and 11 December 2026
 
 | Test | Cases passed |
