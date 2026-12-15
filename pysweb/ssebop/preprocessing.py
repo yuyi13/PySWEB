@@ -377,6 +377,9 @@ def prepare_l7(records, output_dir, config, *, development_end, cross_sensor="no
         return _read(record, template, crop_size, cross_sensor=cross_sensor, lst_limits=pair)
 
     rules = config["validation"]
+    test_scene = rules.get("test_scene", "first_scorable")
+    if test_scene not in ("first_scorable", "least_cloudy"):
+        raise ValueError("Gap-fill validation test_scene must be first_scorable or least_cloudy")
     if gate.get("identity") != identity or not gate.get("passed"):
         checks = []
         for year in rules["years"]:
@@ -388,13 +391,31 @@ def prepare_l7(records, output_dir, config, *, development_end, cross_sensor="no
                         checks.append(dict(scene_id=None, year=year, date=None, donors=[], passed=False, missing_scene=True))
                         continue
                     raise ValueError("Missing prospectively required L7 validation scene")
-                target = min(tested, key=lambda r: (r["cloud_cover"], r["date"], r["scene_id"]))
-                original, gaps, profile = read_scene(target, crop_size=rules.get("crop_pixels", 512))
-                donors = donors_for(target, candidates, **donor_options)
-                arrays = [read_scene(donor, profile)[0] for donor in donors]
-                check = withheld_check(original, arrays, gaps, rules, **options)
-                checks.append(dict(scene_id=target["scene_id"], year=year, date=target["date"],
-                                   donors=[d["scene_id"] for d in donors], **check))
+                ranked = sorted(tested, key=lambda r: (r["cloud_cover"], r["date"], r["scene_id"]))
+                # first_scorable: the least cloudy scene whose withheld stripes hold min_scored_pixels.
+                # A snow-covered or mostly masked scene cannot be scored and says nothing about the fill,
+                # so the next scene in the same order is tested. Scenes that can be scored are judged as
+                # before; when none can, the least cloudy scene's failed check is recorded.
+                if test_scene == "least_cloudy":
+                    ranked = ranked[:1]
+                first, skipped = None, []
+                for target in ranked:
+                    original, gaps, profile = read_scene(target, crop_size=rules.get("crop_pixels", 512))
+                    donors = donors_for(target, candidates, **donor_options)
+                    arrays = [read_scene(donor, profile)[0] for donor in donors]
+                    check = dict(scene_id=target["scene_id"], year=year, date=target["date"],
+                                 donors=[d["scene_id"] for d in donors],
+                                 **withheld_check(original, arrays, gaps, rules, **options))
+                    first = first or check
+                    if check["scored_pixels"] >= rules["min_scored_pixels"]:
+                        break
+                    skipped.append(dict(scene_id=target["scene_id"], date=target["date"],
+                                        scored_pixels=check["scored_pixels"]))
+                else:
+                    check, skipped = first, skipped[1:]
+                if test_scene == "first_scorable":
+                    check["unscorable_scenes_skipped"] = skipped
+                checks.append(check)
         # A year without any scene cannot be tested; with allow_missing_half_years it does not block the site.
         years = [year for year in rules["years"] if not rules.get("allow_missing_half_years")
                  or any(c["year"] == year and not c.get("missing_scene") for c in checks)]

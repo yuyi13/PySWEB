@@ -1,5 +1,10 @@
 # Migration to the maintained package
 
+
+## Landsat 7 gap-fill test scene (16 December 2026)
+
+The gap-fill acceptance now tests the least cloudy scene of each half-year that can be scored (`test_scene = "first_scorable"`, the default). Existing configurations need no change. Add `test_scene = "least_cloudy"` under `[landsat.gapfill.validation]` to reproduce a run made before this change. The source identity changes, so stored gap-fill acceptances and products are recomputed on the next run.
+
 ## Storage maps of the site evaluation cover the whole column (10 December 2026)
 
 `export_maps` integrated the monthly storage maps over 30 to 750 mm at every site; the default is now the whole model column (0 to 1000 mm for the five layers), and `map_metadata.json` records the interval. A package written before this change holds storage maps of the earlier interval in `evaluation/maps_<year>.npz`; its ET maps, products, point series and scores are not affected. To reproduce an earlier map, pass `storage_interval_mm=[30, 750]`. The 322 packages of the SWEB global collection were amended on 10 December 2026 (see `provenance/amendment_20261210_storage_maps.json` in each package).

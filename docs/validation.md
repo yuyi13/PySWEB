@@ -1,5 +1,12 @@
 # Validation
 
+
+## Landsat 7 gap-fill test scene — 2026-12-16
+
+- New test `test_l7_gate_tests_first_scorable_scene`: with an unscorable least cloudy scene, the earlier rule fails and records 0 scored pixels; the new rule tests the next scene and passes, records the skipped scene, records the least cloudy scene's failed check when no scene can be scored, and refuses an unknown `test_scene`. Two mutations (the earlier rule as default; the wrong check recorded when no scene can be scored) make the test fail.
+- Evidence on real scenes (read-only diagnostic of 15 December 2026, run `20261213_backdate_record_pilot`, `operations/gapfill_gate_diagnosis.py`): at the seven sites that stopped, every scene with at least 1,000 scored pixels met the limits (LST RMSE 0.5 to 2.5 K against 3 K, bias at most 0.21 K against 1 K, NDVI RMSE at most 0.10 against 0.15); six of six tests pass at the six Minnesota sites and five of six at NZ-Lau.
+- Local tests and compiled tests on Gadi: see the branch record.
+
 ## Thermal screen for Landsat 5 and 7 — 2026-12-11
 
 The full offline suite passed with **702 passed, 28 skipped and 0 failed** (703 with the identity-spelling test added afterwards).

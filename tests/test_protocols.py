@@ -484,6 +484,38 @@ def test_l7_file_gate_and_receipt_reject_mutation(tmp_path, l7_gap_inputs):
         read_verified_product(outputs[records[0]['file']],records[0]['file'])
 
 
+def test_l7_gate_tests_first_scorable_scene(tmp_path, l7_gap_inputs):
+    from pysweb.ssebop.preprocessing import prepare_l7
+    records, config = l7_gap_inputs
+    # The gap-free scene of the first half-year becomes the least cloudy one. Its withheld
+    # stripes are empty, so it cannot be scored, as a snow-covered winter scene cannot.
+    records = [dict(r) for r in records]
+    records[0]["cloud_cover"], records[1]["cloud_cover"] = 1, 0
+    old = {**config, "validation": {**config["validation"], "test_scene": "least_cloudy"}}
+    with pytest.raises(ValueError, match="acceptance failed"):
+        prepare_l7(records, tmp_path/"old", old, development_end="2014-12-31")
+    gate = json.loads((tmp_path/"old"/"validation.json").read_text())
+    assert [c["scored_pixels"] for c in gate["checks"]] == [0, 7]
+    assert "unscorable_scenes_skipped" not in gate["checks"][0]
+    outputs = prepare_l7(records, tmp_path/"new", config, development_end="2014-12-31")
+    assert records[0]["file"] in outputs
+    gate = json.loads((tmp_path/"new"/"validation.json").read_text())
+    assert gate["passed"] and [c["date"] for c in gate["checks"]] == ["2014-02-01", "2014-08-01"]
+    assert gate["checks"][0]["unscorable_scenes_skipped"] == [
+        dict(scene_id=records[1]["scene_id"], date="2014-02-17", scored_pixels=0)]
+    assert gate["checks"][1]["unscorable_scenes_skipped"] == []
+    # A rule that no scene can satisfy records the least cloudy scene's failed check.
+    strict = {**config, "validation": {**config["validation"], "min_scored_pixels": 1000}}
+    with pytest.raises(ValueError, match="acceptance failed"):
+        prepare_l7(records, tmp_path/"strict", strict, development_end="2014-12-31")
+    gate = json.loads((tmp_path/"strict"/"validation.json").read_text())
+    assert [c["date"] for c in gate["checks"]] == ["2014-02-17", "2014-08-01"]
+    assert [len(c["unscorable_scenes_skipped"]) for c in gate["checks"]] == [1, 1]
+    with pytest.raises(ValueError, match="test_scene"):
+        bad = {**config, "validation": {**config["validation"], "test_scene": "any"}}
+        prepare_l7(records, tmp_path/"bad", bad, development_end="2014-12-31")
+
+
 def test_prepare_l7_thermal_limits(tmp_path, l7_gap_inputs, monkeypatch):
     from pysweb.ssebop import preprocessing
     records, rule = l7_gap_inputs

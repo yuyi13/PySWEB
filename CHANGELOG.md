@@ -1,5 +1,10 @@
 # Changelog
 
+
+## Landsat 7 gap-fill test scene — 2026-12-16
+
+- The withheld-stripe test of the Landsat 7 gap fill takes, for each half-year, the least cloudy scene that holds at least `min_scored_pixels` scored pixels (new key `landsat.gapfill.validation.test_scene`, default `"first_scorable"`). Until now it took the least cloudy scene alone, and a snow-covered winter scene or a small scored area stopped a site on its pixel count although every pixel it did score met the accuracy limits (US-Ro1, US-Ro2, US-Ro5, US-Ro6, US-MN2, US-MN3 and NZ-Lau in the back-dated campaign of December 2026). Skipped scenes are recorded with their scored-pixel counts under `unscorable_scenes_skipped`. A scene that can be scored is judged as before, so a site that passed keeps its decision. `test_scene = "least_cloudy"` restores the earlier rule.
+
 ## Merged scene catalogues for back-dated runs — 2026-12-11
 
 - Add the optional key `forcing.retrieval.meteorology_start` (13 December 2026). It names a first day of the weather stacks that lies before `climatology_start`, so that a simulation can hold warm-up years ahead of the dT climatology period, which stays as configured. Without the key the stacks span `climatology_start` to `meteorology_end` as before. The acquisition of missing sources still builds stacks from `climatology_start`; stacks with an earlier first day have to be supplied.
