@@ -516,6 +516,64 @@ def test_l7_gate_tests_first_scorable_scene(tmp_path, l7_gap_inputs):
         prepare_l7(records, tmp_path/"bad", bad, development_end="2014-12-31")
 
 
+def _with_later_first_half_scene(records, tmp_path):
+    # A copy of the gappy first-half scene, later and cloudier, with its own files.
+    import shutil
+    extra = dict(records[0])
+    for key in ("file", "gap_mask_file"):
+        target = tmp_path/("extra_"+Path(extra[key]).name)
+        shutil.copy(extra[key], target)
+        extra[key] = str(target)
+    extra.update(scene_id="LE07_092084_20140305", date="2014-03-05", cloud_cover=5)
+    return [dict(r) for r in records] + [extra]
+
+
+def test_l7_gate_accuracy_failure_is_not_shopped(tmp_path, l7_gap_inputs, monkeypatch):
+    # A scene that can be scored and fails the accuracy limits counts as a failure:
+    # the rule must not move on to a later scene of the same half-year.
+    from pysweb.ssebop import preprocessing
+    records, config = l7_gap_inputs
+    records = _with_later_first_half_scene(records, tmp_path)
+    # Seven withheld pixels can be scored in each gappy scene: a minimum equal to that count
+    # also checks that a scene with exactly min_scored_pixels scored pixels counts as scorable.
+    config = {**config, "validation": {**config["validation"], "min_scored_pixels": 7}}
+    real, scored = preprocessing.withheld_check, []
+    def inaccurate_first(original, donors, gaps, rules, **options):
+        result = real(original, donors, gaps, rules, **options)
+        scored.append(result["scored_pixels"])
+        if len(scored) == 1:
+            result.update(passed=False, LST_RMSE_K=99.0)
+        return result
+    monkeypatch.setattr(preprocessing, "withheld_check", inaccurate_first)
+    with pytest.raises(ValueError, match="acceptance failed"):
+        preprocessing.prepare_l7(records, tmp_path/"accuracy", config, development_end="2014-12-31")
+    gate = json.loads((tmp_path/"accuracy"/"validation.json").read_text())
+    assert scored == [7, 7]
+    assert [c["date"] for c in gate["checks"]] == ["2014-02-01", "2014-08-01"]
+    assert gate["checks"][0]["passed"] is False and gate["checks"][0]["unscorable_scenes_skipped"] == []
+
+
+def test_l7_gate_skips_scene_whose_fill_fails(tmp_path, l7_gap_inputs, monkeypatch):
+    # The rule as coded: a scene counts as scorable when at least min_scored_pixels withheld
+    # pixels are filled and scored. A scene whose donors fill too few of its withheld pixels
+    # is skipped like a snow-covered scene, and the skip is recorded with its scored count.
+    from pysweb.ssebop import preprocessing
+    records, config = l7_gap_inputs
+    records = _with_later_first_half_scene(records, tmp_path)
+    real = preprocessing.donors_for
+    monkeypatch.setattr(preprocessing, "donors_for",
+                        lambda target, *a, **k: [] if target["date"] == "2014-02-01" else real(target, *a, **k))
+    old = {**config, "validation": {**config["validation"], "test_scene": "least_cloudy"}}
+    with pytest.raises(ValueError, match="acceptance failed"):
+        preprocessing.prepare_l7(records, tmp_path/"old", old, development_end="2014-12-31")
+    preprocessing.prepare_l7(records, tmp_path/"new", config, development_end="2014-12-31")
+    gate = json.loads((tmp_path/"new"/"validation.json").read_text())
+    assert gate["passed"]
+    first = gate["checks"][0]
+    assert first["date"] == "2014-03-05" and first["passed"]
+    assert first["unscorable_scenes_skipped"][0] == dict(scene_id=records[0]["scene_id"], date="2014-02-01", scored_pixels=0)
+
+
 def test_prepare_l7_thermal_limits(tmp_path, l7_gap_inputs, monkeypatch):
     from pysweb.ssebop import preprocessing
     records, rule = l7_gap_inputs

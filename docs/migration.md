@@ -3,7 +3,7 @@
 
 ## Landsat 7 gap-fill test scene (16 December 2026)
 
-The gap-fill acceptance now tests the least cloudy scene of each half-year that can be scored (`test_scene = "first_scorable"`, the default). Existing configurations need no change. Add `test_scene = "least_cloudy"` under `[landsat.gapfill.validation]` to reproduce a run made before this change. The source identity changes, so stored gap-fill acceptances and products are recomputed on the next run.
+The gap-fill acceptance now tests the least cloudy scene of each half-year that can be scored (`test_scene = "first_scorable"`, the default). Existing configurations need no change. Add `test_scene = "least_cloudy"` under `[landsat.gapfill.validation]` to reproduce a run made before this change. The package code changes, so every stage receipt made under an earlier source is stale and the stages run again on the next run. An explicit `test_scene = "first_scorable"` gives a different gap-fill identity from an absent key, which only costs a recomputation.
 
 ## Storage maps of the site evaluation cover the whole column (10 December 2026)
 
