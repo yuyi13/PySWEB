@@ -1,5 +1,11 @@
 # Validation
 
+## Continuous reconstruction of the daily ET fraction — 2026-12-18
+
+- Tests: `test_reconstruction_without_partition_is_continuous_across_the_boundary` (the split reconstruction leaves a step of 0.6 where the first accepted value comes two months after the boundary; the continuous one does not; the default equals the earlier behaviour exactly) and `test_continuous_reconstruction_judges_a_long_gap_across_the_boundary`. A mutation that ignores the key makes both fail. 771 local tests pass (interpreted backend).
+- Real data, US-ARM (back-dated package, 1,021 scenes): the split rebuild from the scene values of the package equals the delivered ET fraction to 4e-7. At the station pixel the delivered ET fraction steps by 0.62 on 1 January 2021 and the continuous one by 0.01. The two differ only between the last accepted retrieval of 2020 and the first of 2021 (80 and 32 days from the boundary).
+- The option has not run in the complete site workflow.
+
 
 ## Landsat 7 gap-fill test scene — 2026-12-16
 

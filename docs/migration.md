@@ -1,5 +1,9 @@
 # Migration to the maintained package
 
+## Continuous reconstruction of the daily ET fraction (18 December 2026)
+
+Existing configurations need no change. Add `partition = "none"` under `[forcing.reconstruction]` to reconstruct the ET fraction and NDVI of the whole record as one series. The key enters the science identity, so the retrieval and all later stages of a site run again; the package code changes as well, so every stage receipt made under an earlier source is stale. Scores up to `development_end` then rest on forcing that also used later scenes.
+
 
 ## Landsat 7 gap-fill test scene (16 December 2026)
 

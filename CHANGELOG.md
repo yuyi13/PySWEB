@@ -1,5 +1,9 @@
 # Changelog
 
+## Continuous reconstruction of the daily ET fraction — 2026-12-18
+
+- Add the optional key `forcing.reconstruction.partition`. The default `"development"` keeps the separate reconstruction on either side of `development_end`: the first accepted ET fraction after the boundary is carried back to the first day after it, which can hold the fraction constant for months where accepted retrievals are rare. `"none"` reconstructs the whole calendar as one series. Default products and configurations are unchanged.
+
 
 ## Landsat 7 gap-fill test scene — 2026-12-16
 

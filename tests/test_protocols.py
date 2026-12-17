@@ -180,6 +180,41 @@ def test_reconstruction_never_crosses_holdout_and_retains_flags():
     assert result.reconstructed.sel(time="2020-12-31").item() == 1
 
 
+def test_reconstruction_without_partition_is_continuous_across_the_boundary():
+    # The first accepted value after the boundary comes two months into 2021.
+    dates = pd.to_datetime(["2020-11-02", "2020-11-18", "2020-12-04", "2020-12-20", "2021-01-05", "2021-01-21",
+                            "2021-02-06", "2021-02-22", "2021-03-10", "2021-03-26", "2021-04-11"])
+    values = np.array([.2, .2, .2, .2, np.nan, np.nan, np.nan, .8, .8, .8, .8])
+    data = xr.DataArray(values[:, None, None], dims=("time", "y", "x"), coords={"time": dates, "y": [0], "x": [0]})
+    scenes = xr.Dataset(dict(etf=data, ndvi=data, original_support=xr.ones_like(data)))
+    calendar = pd.date_range("2020-11-02", "2021-04-30")
+    options = dict(development_end="2020-12-31", acquisition_max_gap_days=64, boundary_carry=True)
+    split = reconstruct(scenes, calendar, **options, minimum_samples=3)
+    whole = reconstruct(scenes, calendar, **options, minimum_samples=3, partition="none")
+    # Split: the value of 22 February is carried back to 1 January and leaves a step of 0.6.
+    step = lambda ds: (ds.etf.sel(time="2021-01-01") - ds.etf.sel(time="2020-12-31")).item()
+    assert step(split) == pytest.approx(.6)
+    assert abs(step(whole)) < .02
+    assert whole.etf.sel(time="2021-01-01").item() < .4
+    assert split.boundary_extrapolated.sel(time="2021-01-01").item() == 1
+    assert whole.boundary_extrapolated.sel(time="2021-01-01").item() == 0
+    # The end of the record is still carried, and only a requested continuous run is labelled.
+    assert whole.boundary_extrapolated.sel(time="2021-04-30").item() == 1
+    assert whole.attrs["reconstruction_partition"] == "none" and "reconstruction_partition" not in split.attrs
+    xr.testing.assert_identical(split, reconstruct(scenes, calendar, **options, minimum_samples=3, partition="development"))
+    with pytest.raises(ValueError, match="partition must be"):
+        reconstruct(scenes, calendar, **options, partition="holdout")
+
+
+def test_continuous_reconstruction_judges_a_long_gap_across_the_boundary():
+    scenes, calendar, demand = _gap_scenes()
+    options = dict(development_end="2015-12-31", acquisition_max_gap_days=64, boundary_carry=True, demand=demand,
+                   low_demand_gap=dict(max_gap_days=160, max_demand_days=64))
+    whole = reconstruct(scenes, calendar, **options, partition="none")
+    assert int(whole.low_demand_gap_extended.sel(time=slice("2015-11-03", "2016-02-05")).min()) == 1
+    assert whole.etf.sel(time=slice("2016-06-14", "2016-08-31")).isnull().all()
+
+
 def _gap_scenes():
     # Scenes 16 days apart with one 96-day winter gap and one 80-day summer gap.
     dates = pd.to_datetime(["2015-10-01", "2015-10-17", "2015-11-02", "2016-02-06", "2016-02-22",

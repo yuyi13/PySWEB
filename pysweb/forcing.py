@@ -3,7 +3,7 @@ Script: forcing.py
 Objective: Enforce development-only forcing support and retain reconstruction provenance.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-17
-Last updated: 2026-12-07
+Last updated: 2026-12-18
 Inputs: Scene and daily arrays, fixed development dates and configured thresholds.
 Outputs: Reconstructed forcing, support masks and source-quality flags.
 Usage: from pysweb.forcing import reconstruct, paired_support, low_demand_gaps
@@ -69,8 +69,15 @@ def low_demand_gaps(source, target, demand, *, acquisition_max_gap_days, max_gap
 
 def reconstruct(scenes, dates, *, development_end, acquisition_max_gap_days,
                 original_max_gap_days=32, window_days=32, minimum_samples=5,
-                boundary_carry=False, workers=1, low_demand_gap=None, demand=None):
+                boundary_carry=False, workers=1, low_demand_gap=None, demand=None,
+                partition="development"):
     """Retrospective reconstruction in independent development/test partitions.
+
+    partition "development" (default) reconstructs the days up to and after
+    development_end from their own scenes only, so that no later scene enters
+    the development forcing. partition "none" reconstructs the whole calendar
+    as one series, for records whose continuity matters and whose scores make
+    no claim of withheld forcing; development_end is then recorded and unused.
 
     Input etf/ndvi is already QA/padding screened. original_support excludes
     spatial estimates. Boundary carry is explicit and never crosses a partition.
@@ -89,9 +96,12 @@ def reconstruct(scenes, dates, *, development_end, acquisition_max_gap_days,
             raise ValueError("low_demand_gap requires max_gap_days and max_demand_days")
         if demand is None:
             raise ValueError("low_demand_gap requires the daily reference demand series")
+    if partition not in ("development", "none"):
+        raise ValueError("partition must be 'development' or 'none'")
     boundary = pd.Timestamp(development_end)
     pieces, gap_record = [], []
-    for target in (dates[dates <= boundary], dates[dates > boundary]):
+    targets = (dates[dates <= boundary], dates[dates > boundary]) if partition == "development" else (dates,)
+    for target in targets:
         if not len(target):
             continue
         selected = scenes.sel(time=slice(target[0], target[-1]))
@@ -142,6 +152,9 @@ def reconstruct(scenes, dates, *, development_end, acquisition_max_gap_days,
     output.attrs.update(scientific_status="retrospective reconstruction sensitivity",
         development_end=str(development_end), acquisition_max_gap_days=int(acquisition_max_gap_days),
         original_max_gap_days=int(original_max_gap_days), boundary_carry=int(boundary_carry))
+    if partition != "development":
+        # Written only when requested, so that default products stay as before.
+        output.attrs["reconstruction_partition"] = partition
     if low_demand_gap is not None:
         import json
         output.attrs.update(low_demand_gap_json=json.dumps(dict(rule={key: float(value) for key, value in low_demand_gap.items()},
