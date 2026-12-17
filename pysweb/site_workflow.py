@@ -3,7 +3,7 @@ Script: site_workflow.py
 Objective: Compose resumable site stages around the maintained scientific APIs.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-23
-Last updated: 2026-12-13
+Last updated: 2026-12-18
 Inputs: Portable site JSON plan, scientific TOML, immutable inputs and observations.
 Outputs: Stage receipts, validated products, evaluation, figures and site manifests.
 Usage: python workflows/run_site.py --plan site.json --stages compute
@@ -158,6 +158,9 @@ def science_identity(plan):
                 reference_policy='derive_missing_with_baseline_recipe' if plan.get('derive_physical_reference') else 'reuse_fixed')
     if 'reference_coverage_policy' in plan:
         result['reference_coverage_policy'] = plan['reference_coverage_policy']
+    if plan.get('rebuild_from_package'):
+        # The daily forcing then comes from the scene fields of one identified package.
+        result['rebuild_from_package'] = plan['rebuild_from_package']['output_manifest_sha256']
     return result
 
 
@@ -708,6 +711,9 @@ def run_plan(plan, stages):
     cfg, base = plan['config_values'], Path(plan['base'])
     if cfg['calibration']['enabled'] or cfg.get('spinup',{}).get('enabled',True):
         raise ValueError('Site workflow requires an uncalibrated actual-prefix trajectory')
+    if plan.get('rebuild_from_package'):
+        from pysweb import site_rebuild
+        site_rebuild.validate(plan)
     software = source_identity()
     with site_lock(base), site_lock(plan['destination']):
         if plan.get('acquire_missing_sources') and 'acquire' in stages:
@@ -787,7 +793,15 @@ def run_plan(plan, stages):
             clock = time.monotonic()
             try:
                 print(f'{stage}: starting attempt {attempt}',flush=True)
-                if plan.get('reuse_pilot') and stage in STAGES[:5]:
+                if plan.get('rebuild_from_package') and stage in ('acquire','retrieve','preprocess'):
+                    # Scene fields come from a delivered package; no download and no scene retrieval.
+                    with offline():
+                        if stage == 'preprocess':
+                            paths = preprocess(plan)
+                            site_rebuild.check_chip_window(plan)
+                        else:
+                            paths = getattr(site_rebuild,stage)(plan)
+                elif plan.get('reuse_pilot') and stage in STAGES[:5]:
                     with offline():
                         paths = import_pilot(plan,stage)
                 elif stage == 'acquire':
