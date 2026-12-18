@@ -279,10 +279,17 @@ def test_guard_against_a_fit_beside_a_record_leaves_preprocessing_alone(tmp_path
     record, _ = site_record(tmp_path)
     config['model']['site_calibration_file'] = str(record)
     config['calibration'] = dict(enabled=True, start='2020-01-02', end='2020-01-04')
+    # The reference of the calibration grid is present, so nothing is fetched.
+    geographic = raster(np.ones((4, 4)), Affine(.008983152841195215, 0, 8.982, 0, -.008983152841195215, 55.064), 'EPSG:4326')
+    reference = (geographic * .25).expand_dims(time=pd.date_range('2020-01-01', '2020-01-04')).rename('reference_ssm')
+    reference.attrs['units'] = 'm3 m-3'
+    reference.to_netcdf(base / 'inputs/reference_ssm_native.nc')
     called = []
     monkeypatch.setattr(pysweb.swb, 'preprocess', lambda **kwargs: called.append(kwargs['grid_mode']))
     monkeypatch.setattr(pysweb.workflow_protocol, 'write_support', lambda *args, **kwargs: None)
-    run_native(config, ['preprocess'])
+    from pysweb.site_workflow import offline
+    with offline():
+        run_native(config, ['preprocess'])
     assert called == ['reference', 'landsat']
     for stage in ('calibrate', 'run'):
         with pytest.raises(ValueError, match='cannot be combined with an enabled calibration'):
