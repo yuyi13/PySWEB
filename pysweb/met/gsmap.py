@@ -43,6 +43,8 @@ def native_window(extent):
         raise ValueError("extent must be west, south, east, north with positive size")
     if south < -LATITUDE_LIMIT or north > LATITUDE_LIMIT:
         raise ValueError("GSMaP covers 60 S to 60 N")
+    if west < -180. or east > 180.:
+        raise ValueError("extent must lie between 180 W and 180 E")
     # A small tolerance keeps an extent that ends on a cell edge from taking one more cell.
     column = int(np.floor((west - ORIGIN[0]) / STEP + 1e-9))
     row = int(np.floor((ORIGIN[1] - north) / STEP + 1e-9))
@@ -112,7 +114,8 @@ def write_stack(path, values, dates, latitudes, longitudes, attributes):
 def daily_precipitation(extent, start, end, output_dir, gee_project, *, workers=4, minimum_hours=MINIMUM_HOURS,
                         initialise=True):
     """Download and write the daily precipitation file of an extent; returns its path."""
-    first, last = pd.Timestamp(start), pd.Timestamp(end)
+    # Whole UTC days: a time of day in start or end is dropped.
+    first, last = pd.Timestamp(start).normalize(), pd.Timestamp(end).normalize()
     if first < pd.Timestamp(FIRST_DAY) or last < first:
         raise ValueError(f"GSMaP daily precipitation needs {FIRST_DAY} <= start <= end")
     column, row, columns, rows, latitudes, longitudes = native_window(extent)

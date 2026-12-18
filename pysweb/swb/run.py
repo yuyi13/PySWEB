@@ -405,6 +405,10 @@ def run_swb_workflow(**workflow_kwargs) -> Path | None:
     formulation = settings_identity(args.reference_file, **fixed_settings)
     for key, value in formulation.items():
         setattr(args, key, value)
+    if args.calibration_file and (args.porosity_factor != 1. or args.extraction_threshold_factor != 1.
+                                  or args.diffusivity_scale != "fixed" or args.extraction_threshold != "reference"):
+        # The two fitted coefficients belong to the reference thresholds, the mapped bounds and the fixed scale.
+        raise ValueError("A calibration file cannot be combined with site adjustments or the wilting-point threshold")
     if args.calibration_file:
         for key, value in load_calibration(args.calibration_file, args.reference_file, **fixed_settings).items():
             setattr(args, key, value)
@@ -828,6 +832,8 @@ def run_swb_workflow(**workflow_kwargs) -> Path | None:
     attrs.update(threshold_factors)
     if args.extraction_threshold != "reference":
         attrs["extraction_threshold"] = args.extraction_threshold
+    if args.porosity_factor != 1.:
+        attrs["physical_upper_bound"] = "hydraulic_porosity_times_site_factor"
     if column_options or site_calibration is not None:
         # Recorded only where a site adjustment or a site record acts, so an unadjusted run keeps its former attributes.
         attrs["porosity_factor"] = float(args.porosity_factor)

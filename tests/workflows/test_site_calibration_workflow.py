@@ -251,3 +251,132 @@ def test_rebuild_of_a_rebuilt_package_finds_the_footprint_of_its_retrieval(tmp_p
     calls.clear()
     site_rebuild.retrieve(plan)
     assert calls == [False]
+
+
+def test_product_check_reads_the_file_that_preprocessing_reads(tmp_path):
+    """A stack file gives way to the one of its folder for the run window, so the check follows the same rule."""
+    config, base = prepared(tmp_path)
+    folder = base / 'inputs/met/era5land/stack'
+    window = folder / 'precipitation_daily_2020-01-01_2020-01-31.nc'
+    with xr.open_dataset(window) as ds:
+        rain = ds.load()
+    # The configured file states the product; the file of the run window, which is read, states none.
+    named = folder / 'precipitation_daily_2019-01-01_2020-12-31.nc'
+    rain.to_netcdf(named)
+    rain.precipitation.attrs.pop('product')
+    rain.to_netcdf(window)
+    config['forcing']['retrieval'] = dict(meteorology_files=dict(precipitation=str(named)))
+    with pytest.raises(ValueError, match='states product None'):
+        run_config(config, stages=['preprocess'])
+
+
+def test_guard_against_a_fit_beside_a_record_leaves_preprocessing_alone(tmp_path, monkeypatch):
+    """The site workflow enables the calibration grid for preprocessing alone when it derives a reference."""
+    import pysweb.swb
+    import pysweb.workflow_protocol
+    from pysweb.workflow_native import run_native
+    config, base = prepared(tmp_path)
+    record, _ = site_record(tmp_path)
+    config['model']['site_calibration_file'] = str(record)
+    config['calibration'] = dict(enabled=True, start='2020-01-02', end='2020-01-04')
+    called = []
+    monkeypatch.setattr(pysweb.swb, 'preprocess', lambda **kwargs: called.append(kwargs['grid_mode']))
+    monkeypatch.setattr(pysweb.workflow_protocol, 'write_support', lambda *args, **kwargs: None)
+    run_native(config, ['preprocess'])
+    assert called == ['reference', 'landsat']
+    for stage in ('calibrate', 'run'):
+        with pytest.raises(ValueError, match='cannot be combined with an enabled calibration'):
+            run_native(config, [stage])
+
+
+def test_configuration_refuses_site_options_with_spinup_or_the_legacy_grid(tmp_path):
+    site_record(tmp_path)
+    text = write_toml(tmp_path, 'site_calibration_file = "site-calibration.json"').read_text()
+    (tmp_path / 'legacy.toml').write_text(text.replace('grid_mode = "native"', 'grid_mode = "legacy"\nresolution = 0.01'))
+    with pytest.raises(ValueError, match='requires grid_mode=native'):
+        load_config(tmp_path / 'legacy.toml')
+    for model in ('site_calibration_file = "site-calibration.json"', 'extraction_threshold = "wilting-point"'):
+        path = write_toml(tmp_path, model)
+        path.write_text(path.read_text() + '\n[spinup]\nenabled = true\nsource_years = [2020]\nrepeats = 2\ntolerance = 0.01\nminimum_fraction = 0.9\n')
+        with pytest.raises(ValueError, match='enabled spin-up'):
+            load_config(path)
+
+
+def test_record_of_another_site_or_another_rain_input_stops_before_any_stage(tmp_path):
+    package, plan, _ = write_package(tmp_path)
+    def with_record(**changes):
+        path, _ = site_record(tmp_path, name='checked.json', **changes)
+        changed = copy.deepcopy(plan)
+        changed['config_values']['model']['site_calibration_file'] = str(path)
+        return changed
+    with pytest.raises(ValueError, match='another site'):
+        science_identity(with_record(site='elsewhere'))
+    fitted = dict(product='gsmap-v8-gauge-adjusted', effective_rainfall='none')
+    # A record that states its rain input needs the same input in the plan.
+    with pytest.raises(ValueError, match='another rain input'):
+        science_identity(with_record(precipitation=fitted))
+    matching = with_record(precipitation=fitted)
+    matching['config_values']['forcing']['precipitation'] = dict(fitted)
+    science_identity(matching)
+    matching['config_values']['forcing']['precipitation']['effective_rainfall'] = 'smith1992'
+    with pytest.raises(ValueError, match='another rain input'):
+        science_identity(matching)
+
+
+def test_site_product_validation_binds_the_record(tmp_path):
+    from pysweb.site_workflow import validate_product
+    config, base = prepared(tmp_path)
+    config['run']['analysis_start'] = '2020-01-02'
+    record, content = site_record(tmp_path, site='native')
+    config['model'].update(extraction_threshold='wilting-point', site_calibration_file=str(record))
+    run_config(config, stages=['preprocess', 'run'])
+    plan = dict(base=str(base), config_values=config, development_end='2020-01-04', site_key='native')
+    validate_product(plan)
+    report = json.loads((base / 'product-validation.json').read_text())
+    assert report['passed'] and set(report['numerical']['scenarios']) == {'default', 'calibrated'}
+    # Another record of the same site, and a record of another site, do not pass for this product.
+    other, _ = site_record(tmp_path, name='other.json', site='native', porosity_factor=1.2)
+    changed = copy.deepcopy(plan)
+    changed['config_values']['model']['site_calibration_file'] = str(other)
+    with pytest.raises(AssertionError):
+        validate_product(changed)
+    elsewhere, _ = site_record(tmp_path, name='elsewhere.json', site='elsewhere')
+    changed['config_values']['model']['site_calibration_file'] = str(elsewhere)
+    with pytest.raises(ValueError, match='another site'):
+        validate_product(changed)
+    # Without a record in the plan, a product with two scenarios is refused.
+    changed['config_values']['model'].pop('site_calibration_file')
+    with pytest.raises(AssertionError):
+        validate_product(changed)
+
+
+def test_footprint_that_cannot_be_built_or_misses_the_chip_is_passed_over(tmp_path, monkeypatch):
+    package, plan, _ = write_package(tmp_path)
+    wide = footprint(package, monkeypatch)
+    old_plan = json.loads((package/'provenance/site_plan.json').read_text())
+    old_plan.pop('derive_physical_reference')
+    old_plan['rebuild_from_package'] = dict(package='earlier', output_manifest_sha256='earlier')
+    (package/'provenance/site_plan.json').write_text(json.dumps(old_plan))
+    (package/'provenance/forcing-rebuild.json').write_text(json.dumps(dict(passed=True)))
+    seal(package)
+    plan['rebuild_from_package']['output_manifest_sha256'] = site_rebuild.sha256(package/'provenance/output_manifest.json')
+    site_rebuild.acquire(plan)
+    record = Path(plan['base'])/'forcing-rebuild.json'
+
+    def unbuildable(plan, reference_cells, dates):
+        if reference_cells:
+            raise ValueError('Template does not cover complete AOI pixels')
+        return wide
+
+    monkeypatch.setattr(site_rebuild, 'footprint_demand', unbuildable)
+    site_rebuild.retrieve(plan)
+    assert json.loads(record.read_text())['reference_cell_footprint'] is False
+    # A footprint without every pixel of the chip.
+    narrow = wide.isel(x=slice(1, None))
+    monkeypatch.setattr(site_rebuild, 'footprint_demand', lambda plan, reference_cells, dates: narrow if reference_cells else wide)
+    site_rebuild.retrieve(plan)
+    assert json.loads(record.read_text())['reference_cell_footprint'] is False
+    # No footprint gives the stored demand: the reasons are reported.
+    monkeypatch.setattr(site_rebuild, 'footprint_demand', lambda plan, reference_cells, dates: narrow if reference_cells else wide + np.float32(.01))
+    with pytest.raises(ValueError, match='KeyError.*demand differs on the chip'):
+        site_rebuild.retrieve(plan)

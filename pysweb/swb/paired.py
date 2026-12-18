@@ -135,6 +135,8 @@ def combine_scenarios(scenarios, output, auxiliaries=None, config=None):
                                 'extraction_threshold','porosity_factor','extraction_threshold_factor','diffusivity_scale','site_calibration_id','site_calibration_site'):
                         if key in source.ncattrs():
                             result.setncattr(f'{key}_{scenario}',source.getncattr(key))
+                    if 'physical_upper_bound' in source.ncattrs() and source.getncattr('physical_upper_bound') != 'hydraulic_porosity':
+                        result.setncattr(f'physical_upper_bound_{scenario}',source.getncattr('physical_upper_bound'))
             for name,(path,variable_name) in auxiliaries.items():
                 auxiliary_grids[name] = auxiliary_grid_contract(first_path,path)
                 with nc.Dataset(path) as source:

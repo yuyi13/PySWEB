@@ -11,6 +11,13 @@ Existing configurations need no change and give the same values as before. The p
 
 The evaluation and figure stages of the site workflow still describe the scenario `default` only.
 
+Points to know before adding the keys:
+
+- A native configuration with a `[forcing]` table needs a development boundary (`run.holdout_start`), so `[forcing.precipitation]` cannot be added to a configuration without one.
+- An explicit default (`extraction_threshold = "reference"`, `effective_rainfall = "smith1992"`) gives another science identity than an absent key, which costs a recomputation and nothing else.
+- The site options (`site_calibration_file`, `extraction_threshold = "wilting-point"`) are refused together with `calibration.enabled = true`, with an enabled `[spinup]` (its convergence gate runs with the reference thresholds) and, for a record, with `grid_mode = "legacy"`.
+- A record may state the rain input of its fit under `precipitation` (`product`, `effective_rainfall`); the site workflow then requires the same input in the plan, and the site of the record must be the site of the plan.
+
 ## Continuous reconstruction of the daily ET fraction (18 December 2026)
 
 Existing configurations need no change. Add `partition = "none"` under `[forcing.reconstruction]` to reconstruct the ET fraction and NDVI of the whole record as one series. The key enters the science identity, so the retrieval and all later stages of a site run again; the package code changes as well, so every stage receipt made under an earlier source is stale. Scores up to `development_end` then rest on forcing that also used later scenes.

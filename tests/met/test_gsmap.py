@@ -32,6 +32,20 @@ def test_native_window_takes_the_cells_that_touch_the_extent():
         gsmap.native_window([10., 59.5, 11., 60.5])
     with pytest.raises(ValueError, match="positive size"):
         gsmap.native_window([10., 50., 10., 51.])
+    for extent in ([179.95, 10., 180.05, 10.1], [-180.05, 10., -179.9, 10.1]):
+        with pytest.raises(ValueError, match="180 W and 180 E"):
+            gsmap.native_window(extent)
+    # An extent whose edges lie on cell edges takes exactly the cells between them, on every side.
+    for west in np.round(np.arange(-179.9, 179., 7.3), 1):
+        for south in np.round(np.arange(-59.9, 58., 5.7), 1):
+            for columns, rows in ((1, 1), (3, 2), (8, 9)):
+                extent = [west, south, round(west + columns * .1, 1), round(south + rows * .1, 1)]
+                if extent[2] > 180. or extent[3] > 60.:
+                    continue
+                window = gsmap.native_window(extent)
+                assert window[2:4] == (columns, rows), extent
+                np.testing.assert_allclose(window[5][0], west + .05, atol=1e-6)
+                np.testing.assert_allclose(window[4][-1], south + .05, atol=1e-6)
 
 
 def test_daily_total_is_the_mean_valid_rate_times_24_hours():
@@ -52,7 +66,7 @@ def test_download_assembles_months_and_writes_the_stack(tmp_path, monkeypatch):
         total = np.stack([np.full((rows, columns), float(first + k)) for k in range(days)])
         count = np.full(total.shape, 24.)
         # One cell of one day has too few valid hours.
-        if start == "2020-02-01":
+        if start == "2020-02-01" and days > 3:
             count[3, 0, 0] = 12.
         return total, count
 
@@ -76,5 +90,11 @@ def test_download_assembles_months_and_writes_the_stack(tmp_path, monkeypatch):
     record = json.loads((tmp_path / (path.name + ".record.json")).read_text())
     assert record["missing_cell_days"] == 1 and record["days_with_missing_cells"] == 1 and record["cells"] == [2, 2]
     assert "project" not in json.dumps(record)
+    # A time of day in the period is dropped: the file holds whole days and is named for them.
+    timed = gsmap.daily_precipitation([143.9, -23.9, 144.1, -23.7], "2020-02-01T06:00", "2020-02-03T18:00", tmp_path / "timed",
+                                      "project", initialise=False)
+    assert timed.name == "precipitation_daily_2020-02-01_2020-02-03.nc"
+    with xr.open_dataset(timed) as ds:
+        assert pd.DatetimeIndex(ds.time.values).equals(pd.date_range("2020-02-01", "2020-02-03"))
     with pytest.raises(ValueError, match="1998-01-01"):
         gsmap.daily_precipitation([143.9, -23.9, 144.1, -23.7], "1997-12-31", "1998-01-02", tmp_path, "project", initialise=False)

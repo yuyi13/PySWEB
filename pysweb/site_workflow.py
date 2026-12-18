@@ -134,6 +134,26 @@ def meteorology_calendar(retrieval):
     return pd.date_range(start, retrieval['meteorology_end'])
 
 
+def site_calibration_record(plan):
+    """The site calibration record of a plan, checked against the site and the rain input of the plan."""
+    path = plan['config_values']['model'].get('site_calibration_file')
+    if not path:
+        return None
+    from pysweb.swb.formulation import load_site_calibration
+    record = load_site_calibration(path)
+    if 'site_key' in plan and record['site'] != plan['site_key']:
+        raise ValueError('The site calibration record belongs to another site')
+    if record['precipitation'] is not None:
+        # A fitted bound belongs to the site under the rain input of its fit.
+        settings = plan['config_values'].get('forcing', {}).get('precipitation', {})
+        stated = dict(product=settings.get('product'), effective_rainfall=settings.get('effective_rainfall', 'smith1992'))
+        fitted = dict(product=record['precipitation'].get('product'),
+                      effective_rainfall=record['precipitation'].get('effective_rainfall', 'smith1992'))
+        if stated != fitted:
+            raise ValueError(f'The site calibration record was fitted under another rain input: {fitted}, plan {stated}')
+    return record
+
+
 def science_identity(plan):
     """Paths and worker counts do not change the declared experiment."""
     cfg = copy.deepcopy(plan['config_values'])
@@ -164,8 +184,7 @@ def science_identity(plan):
         # The daily forcing then comes from the scene fields of one identified package.
         result['rebuild_from_package'] = plan['rebuild_from_package']['output_manifest_sha256']
     if site_calibration:
-        from pysweb.swb.formulation import load_site_calibration
-        result['site_calibration'] = load_site_calibration(site_calibration)['artifact_id']
+        result['site_calibration'] = site_calibration_record(plan)['artifact_id']
     return result
 
 
@@ -592,12 +611,9 @@ def validate_product(plan):
         initial = json.loads(ds.attrs['initialization_json'])
         assert initial['analysis_start'] == cfg['run']['analysis_start']
         assert initial['artificial_warmup_days'] == 0 and not initial['repeated_spinup_enabled']
-        if cfg['model'].get('site_calibration_file'):
+        record = site_calibration_record(plan)
+        if record is not None:
             # The site calibration adds one scenario; its record must be the one the plan names.
-            from pysweb.swb.formulation import load_site_calibration
-            record = load_site_calibration(cfg['model']['site_calibration_file'])
-            if record['site'] != plan['site_key']:
-                raise ValueError('The site calibration record belongs to another site')
             assert ds.attrs['scenarios'] == 'default,calibrated'
             assert ds.attrs['site_calibration_id_calibrated'] == record['artifact_id']
             assert float(ds.attrs['porosity_factor_calibrated']) == record['porosity_factor']

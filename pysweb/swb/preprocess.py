@@ -367,7 +367,8 @@ def compute_effective_precipitation(rain: xr.DataArray, dtype: str, method: str 
         return compute_effective_precipitation_smith(rain, dtype)
     if method != "none":
         raise ValueError(f"effective_rainfall must be one of {EFFECTIVE_RAINFALL_OPTIONS}")
-    effective = rain.astype(dtype).rename("effective_precipitation")
+    # As in the Smith path, a negative daily value counts as no rain; a missing day stays missing.
+    effective = rain.clip(min=0.).astype(dtype).rename("effective_precipitation")
     effective.attrs = {
         "long_name": "Daily effective precipitation",
         "units": "mm day-1",
@@ -718,16 +719,22 @@ def _load_et_daily_task(task: Tuple[int, str, str]) -> Tuple[int, xr.DataArray]:
     return idx, da
 
 
+def resolve_rain_file(rain_file, start: pd.Timestamp, end: pd.Timestamp) -> Path:
+    """The precipitation file that preprocessing reads: a stack file gives way to the one of the same folder for the window."""
+    path = Path(rain_file).expanduser().resolve()
+    if not path.exists():
+        raise FileNotFoundError(f"Precipitation file not found: {path}")
+    if path.name.startswith("precipitation_daily_"):
+        companion = path.with_name(f"precipitation_daily_{start:%Y-%m-%d}_{end:%Y-%m-%d}.nc")
+        if companion.exists():
+            path = companion
+    return path
+
+
 def process_precipitation(args: argparse.Namespace, grid: TargetGrid, start: pd.Timestamp, end: pd.Timestamp) -> xr.DataArray:
     expected_dates = pd.date_range(start = start, end = end, freq = "D")
     if args.rain_file:
-        path = Path(args.rain_file).expanduser().resolve()
-        if not path.exists():
-            raise FileNotFoundError(f"Precipitation file not found: {path}")
-        if path.name.startswith("precipitation_daily_"):
-            companion = path.with_name(f"precipitation_daily_{start:%Y-%m-%d}_{end:%Y-%m-%d}.nc")
-            if companion.exists():
-                path = companion
+        path = resolve_rain_file(args.rain_file, start, end)
         with xr.open_dataset(path, decode_coords="all") as ds:
             if args.rain_var not in ds:
                 raise KeyError(f"Variable '{args.rain_var}' not found in precipitation dataset: {path}")

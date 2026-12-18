@@ -319,7 +319,10 @@ def run_native(config, stages, dry_run=False):
         if rain_settings.get('product'):
             # A named product must be the one the precipitation file states for itself.
             import xarray as xr
-            with xr.open_dataset(rain_file) as source:
+            from pysweb.swb.preprocess import resolve_rain_file
+            # Preprocessing can read the stack file of the same folder for the run window; check the file it reads.
+            read_file = rain_file if config.get('forcing',{}).get('precipitation_qc') else resolve_rain_file(rain_file, first, last)
+            with xr.open_dataset(read_file) as source:
                 stated = source.precipitation.attrs.get('product')
             if stated != rain_settings['product']:
                 raise ValueError(f"Precipitation file states product {stated!r}, configuration names {rain_settings['product']!r}")
@@ -380,7 +383,8 @@ def run_native(config, stages, dry_run=False):
     model = dict(config.get('model',{}))
     # A site calibration record defines the calibrated scenario of the run stage only.
     site_calibration = model.pop('site_calibration_file', None)
-    if site_calibration and enabled:
+    if site_calibration and enabled and {'calibrate','benchmark','run'} & set(stages):
+        # The site workflow enables the calibration grid for preprocessing alone; only a fit or a run would mix the two.
         raise ValueError('A site calibration record cannot be combined with an enabled calibration')
     if boundary:
         model['ndvi_reference_end'] = boundary

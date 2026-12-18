@@ -140,6 +140,20 @@ def test_each_adjustment_acts_on_its_own_bound():
     np.testing.assert_array_equal(low.attrs["hydraulic_wilting_point"], column()["wilting_point"])
 
 
+def test_threshold_is_capped_by_the_porosity_in_use():
+    """A lowered porosity lowers the cap of the extraction threshold with it."""
+    props = dict(column(), porosity=np.full(5, .40), wilting_point=np.full(5, .30), available_water_capacity=np.full(5, .02))
+    times, rain, et, tr = forcing(60)
+    result = soil_water_balance_1d(rain, et, dict(props, porosity_factor=.5, extraction_threshold_factor=1.5), times,
+                                   transpiration_data=tr)
+    np.testing.assert_allclose(result.attrs["porosity"], .33)
+    np.testing.assert_allclose(result.attrs["extraction_threshold"], .999 * .33)
+    assert result.attrs["physical_upper_bound"] == "hydraulic_porosity_times_site_factor"
+    assert np.all(result.to_numpy() <= .33 + 1e-12)
+    plain = soil_water_balance_1d(rain, et, props, times, transpiration_data=tr)
+    assert plain.attrs["physical_upper_bound"] == "hydraulic_porosity"
+
+
 def test_adjusted_bounds_never_invalidate_a_column():
     por = np.array([.40, .30, .97, .50])
     fc = np.array([.20, .295, .50, .30])
@@ -168,7 +182,10 @@ def test_site_calibration_record_is_checked(tmp_path):
     path, content = record(tmp_path)
     loaded = load_site_calibration(path)
     assert loaded == dict(porosity_factor=1.12, extraction_threshold_factor=.6, diffusivity_scale="retention-curve",
-                          artifact_id=content["artifact_id"], site="site")
+                          artifact_id=content["artifact_id"], site="site", precipitation=None)
+    stated, _ = record(tmp_path, precipitation=dict(product="gsmap-v8-gauge-adjusted", effective_rainfall="none"))
+    assert load_site_calibration(stated)["precipitation"] == dict(product="gsmap-v8-gauge-adjusted", effective_rainfall="none")
+    path, content = record(tmp_path)
     # A changed value without a new identity, another formulation, another schema and a value out of range.
     path.write_text(json.dumps(dict(content, porosity_factor=1.3)))
     with pytest.raises(ValueError, match="modified"):
@@ -248,6 +265,11 @@ def test_gridded_run_applies_the_site_calibration(tmp_path):
     with pytest.raises(ValueError, match="cannot be combined"):
         runner.run_swb_workflow(**arguments, output_dir=str(tmp_path / "both"), site_calibration_file=str(path),
                                 param_grid=str(path))
+    # The two fitted coefficients of a calibration file do not go with the site options.
+    for options in (dict(porosity_factor=1.1), dict(extraction_threshold_factor=.8), dict(diffusivity_scale="retention-curve"),
+                    dict(extraction_threshold="wilting-point")):
+        with pytest.raises(ValueError, match="calibration file cannot be combined"):
+            runner.run_swb_workflow(**arguments, output_dir=str(tmp_path / "mixed"), calibration_file=str(path), **options)
     # A record with neutral values still marks its run, and the values equal the unadjusted run.
     neutral, content = record(tmp_path, porosity_factor=1., extraction_threshold_factor=1., diffusivity_scale="fixed")
     marked = runner.run_swb_workflow(**arguments, output_dir=str(tmp_path / "neutral"), site_calibration_file=str(neutral))
@@ -293,15 +315,26 @@ def test_wilting_point_base_ignores_the_reference_factor(tmp_path, monkeypatch):
         arguments[key] = str(tmp_path / f"{key}_strong.nc")
     plain = runner.run_swb_workflow(**arguments, output_dir=str(tmp_path / "plain"))
     # A reference artifact with a dry factor below one, as a site with reference soil moisture holds.
-    monkeypatch.setattr(runner, "reference_properties", lambda path: dict(dry_reference_factor=.3, wet_reference_factor=1.))
+    monkeypatch.setattr(runner, "reference_properties", lambda path: dict(dry_reference_factor=.3, wet_reference_factor=1.2))
     scaled = runner.run_swb_workflow(**arguments, output_dir=str(tmp_path / "scaled"))
     base = runner.run_swb_workflow(**arguments, output_dir=str(tmp_path / "base"), extraction_threshold="wilting-point")
-    with xr.open_dataset(plain) as plain, xr.open_dataset(scaled) as low, xr.open_dataset(base) as same:
-        assert low.attrs["dry_reference_factor"] == .3 and same.attrs["dry_reference_factor"] == 1.
+    # A site record starts from the wilting point as well: under the artifact it equals the run with explicit options.
+    path, _ = record(tmp_path)
+    site = runner.run_swb_workflow(**arguments, output_dir=str(tmp_path / "site"), site_calibration_file=str(path))
+    monkeypatch.setattr(runner, "reference_properties", lambda path: dict(dry_reference_factor=1., wet_reference_factor=1.))
+    explicit = runner.run_swb_workflow(**arguments, output_dir=str(tmp_path / "explicit"), porosity_factor=1.12,
+                                       extraction_threshold_factor=.6, diffusivity_scale="retention-curve")
+    with xr.open_dataset(plain) as plain, xr.open_dataset(scaled) as low, xr.open_dataset(base) as same, \
+            xr.open_dataset(site) as fitted, xr.open_dataset(explicit) as direct:
+        assert low.attrs["dry_reference_factor"] == .3 and low.attrs["wet_reference_factor"] == 1.2
+        assert same.attrs["dry_reference_factor"] == 1. and same.attrs["wet_reference_factor"] == 1.
         assert same.attrs["extraction_threshold"] == "wilting-point" and "extraction_threshold" not in low.attrs
         for name in plain.data_vars:
             np.testing.assert_array_equal(same[name].values, plain[name].values, err_msg=name)
         assert float(low.actual_transpiration.sum()) > float(plain.actual_transpiration.sum())
+        assert fitted.attrs["dry_reference_factor"] == 1. and fitted.attrs["wet_reference_factor"] == 1.
+        for name in direct.data_vars:
+            np.testing.assert_array_equal(fitted[name].values, direct[name].values, err_msg=name)
 
 
 def test_paired_product_holds_default_and_site_scenarios(tmp_path):
@@ -331,6 +364,34 @@ def test_paired_product_holds_default_and_site_scenarios(tmp_path):
     # The upper bound of each scenario is the porosity it used.
     report = validate_simulation(product, mask, development_end="2024-01-14")
     assert report["passed"] and report["scenarios"]["calibrated"]["state_or_finite_violations"] == 0
+    with xr.open_dataset(product) as ds:
+        assert ds.attrs["physical_upper_bound_calibrated"] == "hydraulic_porosity_times_site_factor"
+        assert "physical_upper_bound_default" not in ds.attrs and ds.attrs["physical_upper_bound"] == "hydraulic_porosity"
+    # A factor below one: the scenario saturates at the lowered porosity, which the mapped bound would not detect.
+    low, _ = record(tmp_path, porosity_factor=.8, extraction_threshold_factor=1.)
+    narrow = run_default_and_calibrated(**arguments, output_dir=tmp_path / "narrow", site_calibration_file=low)
+    with xr.open_dataset(narrow) as ds:
+        from pysweb.swb.formulation import adjusted_porosity
+        capacity = (ds.soil_wilting_point + ds.soil_available_water_capacity).transpose("layer", "lat", "lon").values
+        bound = adjusted_porosity(ds.soil_porosity.transpose("layer", "lat", "lon").values, capacity, .8)
+        states = ds.rzsm_calibrated.transpose("time", "layer", "lat", "lon").values
+        assert np.nanmax(states - bound[None]) <= 1e-6 and np.isclose(states, bound[None], atol=1e-6).any()
+    assert validate_simulation(narrow, mask, development_end="2024-01-14")["passed"]
+    # A product whose states pass the lowered bound is refused: the mapped porosity would have let it through.
+    import netCDF4
+    with netCDF4.Dataset(narrow, "a") as handle:
+        variable = handle["rzsm_calibrated"]
+        block = variable[3, 0]
+        variable[3, 0] = block + .02
+    assert not validate_simulation(narrow, mask, development_end="2024-01-14")["passed"]
+    # A factor that the margin above field capacity limits: the bound of the validation is that limit.
+    least, _ = record(tmp_path, porosity_factor=.5, extraction_threshold_factor=1.)
+    limited = run_default_and_calibrated(**arguments, output_dir=tmp_path / "limited", site_calibration_file=least)
+    with xr.open_dataset(limited) as ds:
+        capacity = (ds.soil_wilting_point + ds.soil_available_water_capacity).transpose("layer", "lat", "lon").values
+        states = ds.rzsm_calibrated.transpose("time", "layer", "lat", "lon").values
+        assert np.isclose(states, capacity[None] + .01, atol=1e-6).any()
+    assert validate_simulation(limited, mask, development_end="2024-01-14")["passed"]
     with pytest.raises(ValueError, match="either a calibration file or a site calibration"):
         run_default_and_calibrated(**arguments, output_dir=tmp_path / "two", site_calibration_file=path,
                                    calibration_file=path)
@@ -346,6 +407,11 @@ def test_effective_rainfall_option():
     xr.testing.assert_identical(compute_effective_precipitation(rain, "float32"), smith)
     plain = compute_effective_precipitation(rain, "float32", "none")
     np.testing.assert_array_equal(plain.values, values)
+    # A negative day counts as no rain, as in the Smith path; a missing day stays missing for that day alone.
+    odd = rain.copy()
+    odd[2, 0, 0], odd[7, 0, 1] = -.4, np.nan
+    passed = compute_effective_precipitation(odd, "float32", "none")
+    assert passed.values[2, 0, 0] == 0. and np.isnan(passed.values[7, 0, 1]) and int(np.isnan(passed.values).sum()) == 1
     assert plain.name == "effective_precipitation" and plain.attrs["method"].startswith("none")
     assert float(smith.sum()) < float(plain.sum())
     with pytest.raises(ValueError, match="effective_rainfall"):

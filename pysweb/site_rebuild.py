@@ -353,21 +353,23 @@ def retrieve(plan):
     workers = min(2, cfg['run']['workers'], plan.get('scene_workers', 2))
     with xr.open_dataset(product, decode_coords='all') as ds:
         stored_demand = ds.reference_et.load()
-    demand = None
+    demand, refused = None, []
     for reference_cells in footprint_candidates(package, manifest, old_plan):
-        candidate = footprint_demand(plan, reference_cells, dates)
         try:
+            candidate = footprint_demand(plan, reference_cells, dates)
             chip = candidate.sel(x=stored_demand.x, y=stored_demand.y).transpose(*stored_demand.dims)
-        except KeyError:
-            # A footprint that does not hold every pixel of the chip is another footprint.
+        except (KeyError, ValueError) as error:
+            # A footprint that cannot be built, or that does not hold every pixel of the chip, is another footprint.
+            refused.append(f'{type(error).__name__}: {error}'[:200])
             continue
         if np.array_equal(chip.values, stored_demand.values, equal_nan=True):
             demand = candidate
             break
+        refused.append('demand differs on the chip')
     if demand is None:
-        raise ValueError('The reference demand of the plan differs from the one stored in the package')
+        raise ValueError(f'The reference demand of the plan differs from the one stored in the package ({"; ".join(refused)})')
     series = demand.mean([dim for dim in demand.dims if dim != 'time'], skipna=True).to_series()
-    del demand, candidate, chip, stored_demand
+    del demand, candidate, stored_demand
     # 1. Under the rule of the package, the scene fields must give back its stored daily fields.
     old_rule = old_cfg['forcing']['reconstruction']
     again = daily_fields(product, dates, reconstruction=old_rule, development_end=old_plan['development_end'],

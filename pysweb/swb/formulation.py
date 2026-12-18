@@ -186,7 +186,8 @@ def load_site_calibration(path):
     extraction_threshold_factor and diffusivity_scale, and it names its own content in artifact_id. The
     factors apply to every layer of every column of the site, with the hydraulic wilting point as the base
     of the extraction threshold. Further keys (the fitting period, the observations, the objective) are
-    kept as provenance.
+    kept as provenance. An optional key precipitation (product, effective_rainfall) names the rain input
+    of the fit, because a fitted bound belongs to the site under one rain input.
     """
     record = json.loads(Path(path).read_text())
     if record.get("schema_version") != SITE_CALIBRATION_VERSION or record.get("artifact_id") != canonical_id(record):
@@ -199,7 +200,8 @@ def load_site_calibration(path):
                   extraction_threshold_factor=float(record["extraction_threshold_factor"]),
                   diffusivity_scale=record["diffusivity_scale"])
     validate_column_options(**values)
-    return dict(values, artifact_id=record["artifact_id"], site=record["site"])
+    # The rain input under which the site was fitted, when the record states it; the site workflow checks it.
+    return dict(values, artifact_id=record["artifact_id"], site=record["site"], precipitation=record.get("precipitation"))
 
 
 def load_calibration(path, reference_file=None, **fixed_settings):

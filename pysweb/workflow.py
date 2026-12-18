@@ -227,6 +227,13 @@ def load_config(path):
         value = Path(raw).expanduser()
         retrieval['meteorology_files'][key] = str(value if value.is_absolute() else (path.parent/value).resolve())
     from pysweb.swb.spinup import enabled_spinup
+    site_options = bool(config.get('model', {}).get('site_calibration_file')
+                        or config.get('model', {}).get('extraction_threshold', 'reference') != 'reference')
+    if site_options and enabled_spinup(config.get('spinup')):
+        # The convergence gate of a repeated spin-up runs the column with the reference thresholds.
+        raise ValueError('A site calibration record or the wilting-point threshold cannot be combined with an enabled spin-up')
+    if run['grid_mode'] == 'legacy' and config.get('model', {}).get('site_calibration_file'):
+        raise ValueError('A site calibration record requires grid_mode=native, which writes the default and calibrated scenarios')
     if run['grid_mode'] == 'legacy' and (enabled_spinup(config.get('spinup'))
             or any(config.get(k) for k in ('landsat','forcing','evaluation'))):
         raise ValueError('Configured protocol integration requires grid_mode=native')
