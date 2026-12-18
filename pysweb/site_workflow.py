@@ -170,6 +170,9 @@ def science_identity(plan):
     cfg['landsat'].pop('manifest_file', None)
     if cfg['landsat'].get('cross_sensor') == 'none':
         del cfg['landsat']['cross_sensor']
+    # The default partition written out is the same experiment as an absent key.
+    if (cfg['forcing'].get('reconstruction') or {}).get('partition') == 'development':
+        del cfg['forcing']['reconstruction']['partition']
     manifest = Path(plan['config_values']['landsat']['manifest_file'])
     catalogue = json.loads(manifest.read_text()) if manifest.exists() else {'scenes': []}
     if not manifest.exists() and not plan.get('acquire_missing_sources'):

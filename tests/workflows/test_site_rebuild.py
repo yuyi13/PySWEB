@@ -3,7 +3,7 @@ Script: test_site_rebuild.py
 Objective: Verify that the daily forcing of a site package is rebuilt from its scene fields exactly, changes only what the reconstruction rule decides, and is refused when the package, the plan or the result does not fit.
 Author: Yi Yu (with assistance from Claude)
 Created: 2026-12-18
-Last updated: 2026-12-18
+Last updated: 2026-12-19
 Inputs: A small synthetic package (retrieval product, provenance records, source container) written into a temporary folder.
 Outputs: Assertions on the rebuilt retrieval product and on the refusals.
 Usage: python -m pytest tests/workflows/test_site_rebuild.py
@@ -376,3 +376,172 @@ def test_workflow_sends_the_first_stages_of_a_rebuild_to_the_package(tmp_path, m
         run_plan(plan, ['preprocess'])
     with pytest.raises(ValueError, match='derive_physical_reference'):
         run_plan({**plan, 'derive_physical_reference': True}, ['acquire'])
+
+
+def test_rebuilt_product_takes_the_partition_label_from_its_new_fields(tmp_path):
+    # A package made as one series and rebuilt under the split rule must not keep the label of its source.
+    package, plan, demand = write_package(tmp_path, rule=dict(RULE, partition='none'))
+    product, output = package/'products/SSEBop_ET.nc', tmp_path/'rebuilt.nc'
+    with xr.open_dataset(product) as old:
+        assert old.attrs['reconstruction_partition'] == 'none'
+    fields = site_rebuild.daily_fields(product, pd.date_range(START, END), reconstruction=RULE,
+                                       development_end=BOUNDARY, demand=demand)
+    site_rebuild.write_product(product, output, fields, dict(fields.attrs))
+    with xr.open_dataset(output) as new:
+        assert 'reconstruction_partition' not in new.attrs and new.attrs['component_schema'] == 'test'
+        assert new.attrs['low_demand_gap_json'] == fields.attrs['low_demand_gap_json']
+
+
+@pytest.mark.parametrize('key, inside', [('destination', ''), ('destination', 'products'), ('base', 'work')])
+def test_rebuild_refuses_to_write_into_the_package_it_reads(tmp_path, key, inside):
+    package, plan, _ = write_package(tmp_path)
+    site_rebuild.validate(plan)
+    with pytest.raises(ValueError, match=f'cannot write into the package it reads: {key}'):
+        site_rebuild.validate({**plan, key: str(package/inside)})
+    with pytest.raises(ValueError, match='cannot write into the package it reads'):
+        site_rebuild.acquire({**plan, key: str(package/inside)})
+
+
+def test_lost_ndvi_values_are_counted_and_refused(tmp_path, monkeypatch):
+    package, plan, demand = write_package(tmp_path)
+    product = package/'products/SSEBop_ET.nc'
+    fields = site_rebuild.daily_fields(product, pd.date_range(START, END), reconstruction=dict(RULE, partition='none'),
+                                       development_end=BOUNDARY, demand=demand)
+    assert site_rebuild.describe_change(product, fields, BOUNDARY)['ndvi_values_lost'] == 0
+    fewer = fields.copy(deep=True)
+    fewer['ndvi_interp'][3:8, 1, 1] = np.nan
+    change = site_rebuild.describe_change(product, fewer, BOUNDARY)
+    assert change['ndvi_values_lost'] == 5 and change['values_lost'] == 0
+    # The stage stops on lost NDVI values as it does on lost values of the ET fraction.
+    footprint(package, monkeypatch)
+    original = site_rebuild.daily_fields
+    def without_ndvi(*args, **kwargs):
+        result = original(*args, **kwargs)
+        if kwargs['reconstruction'].get('partition') == 'none':
+            result['ndvi_interp'][3:8, 1, 1] = np.nan
+        return result
+    monkeypatch.setattr(site_rebuild, 'daily_fields', without_ndvi)
+    with pytest.raises(ValueError, match='5 of NDVI without forcing'):
+        site_rebuild.retrieve(plan)
+    assert not json.loads((Path(plan['base'])/'forcing-rebuild.json').read_text())['passed']
+    assert not (Path(plan['base'])/f'ssebop/et_daily_ssebop_{START}_{END}.nc').exists()
+
+
+def test_default_partition_written_out_keeps_the_science_identity(tmp_path):
+    package, plan, _ = write_package(tmp_path)
+    absent, written = copy.deepcopy(plan), copy.deepcopy(plan)
+    del absent['config_values']['forcing']['reconstruction']['partition']
+    written['config_values']['forcing']['reconstruction']['partition'] = 'development'
+    assert science_identity(absent) == science_identity(written)
+    assert science_identity(plan) != science_identity(absent)
+    # The plan itself keeps what it states.
+    assert written['config_values']['forcing']['reconstruction']['partition'] == 'development'
+
+
+def test_rebuild_equals_a_fresh_retrieval_of_the_same_scenes(tmp_path):
+    """No stand-in: scenes go through the scene workflow twice, under the split rule (A) and as one series (B).
+
+    Under its own rule A gives back its daily fields; rebuilt as one series it equals B in every variable and
+    attribute, and the demand of the footprint is the stored one. The package fixture above builds its daily
+    fields with site_rebuild.daily_fields itself, so only this test sees a wrong formula in that function.
+    """
+    import rasterio
+    from rasterio import Affine
+    from rasterio.warp import transform_bounds
+    from tests.io.test_native_grids import raster
+    from pysweb.ssebop.scene_protocol import run_scene_workflow
+    transform = Affine(30, 0, 496160, 0, -30, 6103840)
+    source_grid = raster(np.ones((256, 256)), transform)
+    target = source_grid.isel(x=slice(122, 134), y=slice(122, 134))
+    extent = list(transform_bounds(target.rio.crs, 'EPSG:4326', *target.rio.bounds(), densify_pts=21))
+    rng = np.random.default_rng(11)
+    days = pd.date_range('2014-05-20', '2014-08-24', freq='8D')
+    days = days[(days < '2014-07-01') | (days > '2014-07-20')]
+    scenes = []
+    for index, day in enumerate(days):
+        path = tmp_path/f'LC08_001001_{day:%Y%m%d}.tif'
+        thermal = np.full((256, 256), 42000)+rng.integers(-900, 900, (256, 256))
+        qa = np.zeros((256, 256))
+        if index in (2, 3, 5, 6):
+            qa[124:128, 123:130] = 1 << 3
+        if index >= 6:
+            qa[130:132, 130:133] = 1 << 3
+        data = np.stack([thermal, np.full((256, 256), 12000+300*(index % 4)), np.full((256, 256), 23000-200*(index % 3)),
+                         qa, np.zeros((256, 256))]).astype('uint16')
+        with rasterio.open(path, 'w', driver='GTiff', width=256, height=256, count=5, dtype='uint16',
+                           crs=source_grid.rio.crs, transform=transform) as dst:
+            dst.write(data)
+            dst.descriptions = ('ST_B10', 'SR_B4', 'SR_B5', 'QA_PIXEL', 'QA_RADSAT')
+        scenes.append(str(path))
+    dem, landcover = tmp_path/'dem.tif', tmp_path/'worldcover.tif'
+    (source_grid*100).rio.to_raster(dem)
+    (source_grid*40).rio.to_raster(landcover)
+    geographic = raster(np.ones((6, 6)), Affine(.1, 0, 8.7, 0, -.1, 55.3), 'EPSG:4326')
+    dates, files = pd.date_range('2013-01-01', '2014-12-31'), {}
+    season = xr.DataArray(4+2*np.sin(2*np.pi*np.arange(len(dates))/365.), dims='time', coords={'time': dates})
+    for name, value in dict(tmax=30., tmin=15., rs=20., ea=1.5, et_tall_crop=1.).items():
+        field = (geographic*value).expand_dims(time=dates)
+        if name == 'et_tall_crop':
+            # Demand varies in time and across the footprint, so that its mean depends on the footprint.
+            field = (field*season).transpose('time', 'y', 'x')*(1+.01*xr.DataArray(np.arange(6), dims='x', coords={'x': geographic.x}))
+        field.rename(name).to_netcdf(tmp_path/f'{name}.nc')
+        files[name] = str(tmp_path/f'{name}.nc')
+    padding = dict(primary_bounds=[497120, 6097120, 502880, 6102880], comparison_bounds=list(source_grid.rio.bounds()),
+                   crs='EPSG:32632', maximum_fallback_fraction=1e-8, minimum_agreement=.99, maximum_p99_difference=.01)
+    boundary, period = '2014-06-30', ('2014-05-16', '2014-08-28')
+    calendar = pd.date_range(*period)
+    rule = dict(acquisition_max_gap_days=16, original_max_gap_days=16, boundary_carry=True, minimum_samples=3,
+                low_demand_gap=dict(max_gap_days=40, max_demand_days=40))
+    products = {}
+    for partition in ('development', 'none'):
+        protocol = dict(development_end=boundary, climatology_start='2013-01-01', climatology_end='2013-12-31',
+                        meteorology_files=files, scene_cache_dir=str(tmp_path/f'cache_{partition}'), padding=padding,
+                        landcover_file=str(landcover))
+        products[partition] = run_scene_workflow(date_range=f'{period[0]} to {period[1]}', scene_files=scenes,
+            gapfill_products={}, dem=str(dem), output_dir=tmp_path/f'seb_{partition}', extent=extent, protocol=protocol,
+            reconstruction=dict(rule) if partition == 'development' else dict(rule, partition='none'), workers=1)
+    split, single = products['development'], products['none']
+    plan = dict(config_values=dict(run=dict(extent=extent),
+                                   forcing=dict(retrieval=dict(template_file=scenes[0], meteorology_files=files))))
+    demand = site_rebuild.footprint_demand(plan, False, calendar)
+    with xr.open_dataset(split, decode_coords='all') as ds:
+        stored = ds.reference_et.load()
+    np.testing.assert_array_equal(demand.sel(x=stored.x, y=stored.y).transpose(*stored.dims).values, stored.values)
+    series = demand.mean([dim for dim in demand.dims if dim != 'time'], skipna=True).to_series()
+    exact = dict(differing_values=0, largest_difference=0.0)
+    again = site_rebuild.daily_fields(split, calendar, reconstruction=rule, development_end=boundary, demand=series)
+    assert all(item == exact for item in site_rebuild.compare_with_stored(split, again).values())
+    rebuilt = site_rebuild.daily_fields(split, calendar, reconstruction=dict(rule, partition='none'),
+                                        development_end=boundary, demand=series)
+    against_single = site_rebuild.compare_with_stored(single, rebuilt)
+    assert set(against_single) >= {*site_rebuild.DAILY_VALUES, *site_rebuild.DAILY_FLAGS}
+    assert all(item == exact for item in against_single.values())
+    # The two rules differ on these scenes, so the comparison above is not empty.
+    assert sum(item['differing_values'] for item in site_rebuild.compare_with_stored(split, rebuilt).values()) > 1000
+    output = tmp_path/'rebuilt.nc'
+    site_rebuild.write_product(split, output, rebuilt, dict(rebuilt.attrs))
+    with xr.open_dataset(output, decode_coords='all') as new, xr.open_dataset(single, decode_coords='all') as fresh:
+        assert set(new.variables) == set(fresh.variables) and dict(new.attrs) == dict(fresh.attrs)
+        for name in fresh.variables:
+            assert new[name].dtype == fresh[name].dtype
+            np.testing.assert_array_equal(new[name].values, fresh[name].values)
+        # The gap across the boundary is judged as one gap by the single series only.
+        assert json.loads(new.attrs['low_demand_gap_json'])['gaps'][0]['admitted']
+    with xr.open_dataset(split) as old:
+        assert json.loads(old.attrs['low_demand_gap_json'])['gaps'] == []
+
+
+def test_unpassed_manifest_and_another_scene_catalogue_are_refused(tmp_path):
+    package, plan, _ = write_package(tmp_path)
+    # Another scene catalogue than the one the package was made with.
+    catalogue = Path(plan['config_values']['landsat']['manifest_file'])
+    catalogue.write_text(json.dumps(dict(scenes=[dict(product_id='b', file='b.tif')])))
+    with pytest.raises(ValueError, match='scene catalogue differs'):
+        site_rebuild.acquire(plan)
+    # A package whose manifest does not state that it passed.
+    manifest = package/'provenance/output_manifest.json'
+    manifest.write_text(json.dumps(dict(json.loads(manifest.read_text()), passed=False)))
+    unpassed = copy.deepcopy(plan)
+    unpassed['rebuild_from_package']['output_manifest_sha256'] = sha256(manifest)
+    with pytest.raises(ValueError, match='not marked as passed'):
+        site_rebuild.acquire(unpassed)

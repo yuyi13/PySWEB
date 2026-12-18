@@ -31,6 +31,9 @@ DAILY_FLAGS = ('scene_supported', 'original_supported', 'spatial_fill_needed', '
 SCENE_RECORDS = ('selected-scenes.json', 'thermal-screen.json', 'gapfill-prepared.json')
 RETRIEVAL_RECORDS = ('padding_acceptance.json', 'scene-calendar.json')
 IDENTITY_TOLERANCE = 1e-6
+# The reconstruction writes this attribute only for a partition other than the default, so a rebuilt product
+# takes it from its new fields and never from its source.
+RULE_ATTRIBUTES = ('reconstruction_partition',)
 
 
 def _source(plan):
@@ -93,6 +96,13 @@ def validate(plan):
             raise ValueError(f'A rebuild from a package cannot be combined with {key}')
     if plan.get('reference_coverage_policy') is not None:
         raise ValueError('A rebuild from a package reuses the physical reference of the package')
+    # The package is only read. A destination or working folder inside it would replace its products.
+    package = Path(plan['rebuild_from_package']['package']).resolve()
+    for key in ('destination', 'base'):
+        if plan.get(key):
+            folder = Path(plan[key]).resolve()
+            if folder == package or package in folder.parents:
+                raise ValueError(f'A rebuild cannot write into the package it reads: {key}')
 
 
 def acquire(plan):
@@ -283,7 +293,7 @@ def write_product(product, output, fields, attributes):
     try:
         with nc.Dataset(product) as source, nc.Dataset(temporary, 'w') as target:
             daily = _daily_names(source, fields)
-            target.setncatts({name: source.getncattr(name) for name in source.ncattrs()})
+            target.setncatts({name: source.getncattr(name) for name in source.ncattrs() if name not in RULE_ATTRIBUTES})
             target.setncatts(attributes)
             for name, dimension in source.dimensions.items():
                 target.createDimension(name, len(dimension))
@@ -314,10 +324,12 @@ def describe_change(product, fields, development_end):
     """Where the rebuilt ET fraction leaves the stored one, and whether any stored day is lost.
 
     Pixels with a value on every day up to development_end form the support of the model run and of
-    the physical reference, so their number before and after is recorded.
+    the physical reference, so their number before and after is recorded. NDVI follows its own fill,
+    so stored NDVI values that the new fields no longer hold are counted beside those of the ET fraction.
     """
     with xr.open_dataset(product, decode_coords='all') as ds:
         old = ds.etf_interp.load()
+        ndvi_lost = np.isfinite(ds.ndvi_interp.values) & ~np.isfinite(fields['ndvi_interp'].transpose(*ds.ndvi_interp.dims).values)
     new = fields['etf_interp'].transpose(*old.dims).values.astype(old.dtype)
     days = pd.DatetimeIndex(old.time.values)
     present_old, present_new = np.isfinite(old.values), np.isfinite(new)
@@ -333,7 +345,7 @@ def describe_change(product, fields, development_end):
         first_changed_day=str(days[changed[0]].date()) if len(changed) else None,
         last_changed_day=str(days[changed[-1]].date()) if len(changed) else None,
         largest_change=float(np.nanmax(delta)) if np.isfinite(delta).any() else 0.0,
-        values_lost=int(lost.sum()), values_gained=int(gained.sum()),
+        values_lost=int(lost.sum()), values_gained=int(gained.sum()), ndvi_values_lost=int(ndvi_lost.sum()),
         first_day_with_loss=span(lost)[0], last_day_with_loss=span(lost)[1],
         first_day_with_gain=span(gained)[0], last_day_with_gain=span(gained)[1],
         pixels_complete_in_development=[int(before.sum()), int(after.sum())],
@@ -393,11 +405,12 @@ def retrieve(plan):
                           development_end=plan['development_end'], demand=series, workers=workers)
     change = describe_change(product, fields, plan['development_end'])
     record.update(change=change)
-    if change['values_lost']:
+    if change['values_lost'] or change['ndvi_values_lost']:
         # A gap that the split carried across the boundary can be refused once it is judged as one gap.
         atomic_json(base/'forcing-rebuild.json', record)
-        raise ValueError(f"The rule of the plan leaves {change['values_lost']} stored values without forcing "
-                         f"({change['first_day_with_loss']} to {change['last_day_with_loss']})")
+        raise ValueError(f"The rule of the plan leaves {change['values_lost']} stored values of the ET fraction "
+                         f"({change['first_day_with_loss']} to {change['last_day_with_loss']}) and "
+                         f"{change['ndvi_values_lost']} of NDVI without forcing")
     output = base/'ssebop'/f'et_daily_ssebop_{start}_{end}.nc'
     attributes = {key: value for key, value in fields.attrs.items()}
     write_product(product, output, fields, attributes)

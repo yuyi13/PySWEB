@@ -1,5 +1,13 @@
 # Changelog
 
+## Corrections to the rebuild of a package after an independent read — 2026-12-19
+
+- A rebuilt product no longer keeps the attribute `reconstruction_partition` of its source. The attribute is written for a partition other than the default only, so a package made as one series and rebuilt under the default rule carried the label `"none"` on values of the split reconstruction. The values were right; the label was wrong.
+- A rebuild refuses a destination or a working folder that is the package it reads or lies inside it. The finalise stage would otherwise replace the products and the manifest of that package.
+- A rebuild counts the stored NDVI values that its new daily fields no longer hold (`ndvi_values_lost` in `forcing-rebuild.json`) and stops on them, as it does on lost values of the ET fraction.
+- `forcing.reconstruction.partition` is checked when the configuration is read. An unknown value was refused only after every scene had been retrieved, or after the source container of a rebuild had been unpacked.
+- A configuration that writes the default `partition = "development"` out has the science identity of a configuration without the key.
+
 ## Site calibration of the storage bounds and GSMaP precipitation — 2026-12-19
 
 - Add three optional settings of the soil column. `porosity_factor` multiplies the porosity of every layer (kept 0.01 above field capacity and below 0.95; conductivity parameters stay as mapped). `extraction_threshold_factor` multiplies the extraction threshold of every layer (kept below the porosity in use). `diffusivity_scale = "retention-curve"` takes the diffusivity length of each column from its own retention curve, `b ψe / θs` with `ψe = 33 kPa (θfc/θs)^b`, in place of the scalar `diff_factor`. Absent or neutral, a run is formulation v5 unchanged, with the same values and the same output attributes.

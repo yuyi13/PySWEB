@@ -163,6 +163,15 @@ def test_configuration_checks_the_new_settings(tmp_path):
             load_config(write_toml(tmp_path, model, forcing, calibration))
 
 
+def test_configuration_refuses_an_unknown_reconstruction_partition(tmp_path):
+    # Refused when the configuration is read, before any scene is retrieved or any package is unpacked.
+    for value in ('none', 'development'):
+        loaded = load_config(write_toml(tmp_path, forcing=f'[forcing.reconstruction]\npartition = "{value}"'))
+        assert loaded['forcing']['reconstruction']['partition'] == value
+    with pytest.raises(ValueError, match='forcing.reconstruction.partition must be development or none'):
+        load_config(write_toml(tmp_path, forcing='[forcing.reconstruction]\npartition = "holdout"'))
+
+
 def test_site_calibration_enters_the_identity_through_its_content(tmp_path):
     package, plan, _ = write_package(tmp_path)
     first, _ = site_record(tmp_path)

@@ -1,5 +1,9 @@
 # Migration to the maintained package
 
+## Corrections to the rebuild of a package (19 December 2026)
+
+Existing configurations need no change and give the same values as before. Four behaviours differ: a rebuild stops when stored NDVI values would be lost; a rebuild plan whose destination or working folder lies inside the package it reads is refused; an unknown `forcing.reconstruction.partition` is refused when the configuration is read; and `partition = "development"` written out has the science identity of an absent key, so the stage receipts of a run that wrote the default out are stale. A product rebuilt before this correction from a package made as one series, under the default rule, carries `reconstruction_partition = "none"` on split values; the rule that was used is in `rule.partition` of its `provenance/forcing-rebuild.json`.
+
 ## Site calibration of the storage bounds and GSMaP precipitation (19 December 2026)
 
 Existing configurations need no change and give the same values as before. The package code changes, so every stage receipt made under an earlier source is stale and the stages run again on the next run.

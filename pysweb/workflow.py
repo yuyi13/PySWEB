@@ -132,6 +132,9 @@ def load_config(path):
             or config.get("model", {}).get("extraction_threshold", "reference") != "reference"):
         # The fit against the reference soil moisture uses the reference thresholds and its own two coefficients.
         raise ValueError("An enabled calibration cannot be combined with a site calibration record or the wilting-point threshold")
+    if (config.get("forcing", {}).get("reconstruction") or {}).get("partition", "development") not in ("development", "none"):
+        # Refused here, before any scene is retrieved or any package is unpacked.
+        raise ValueError("forcing.reconstruction.partition must be development or none")
     rain_settings = config.get("forcing", {}).get("precipitation", {})
     if set(rain_settings) - {"product", "effective_rainfall"}:
         raise ValueError(f"Unknown forcing.precipitation settings: {sorted(set(rain_settings) - {'product', 'effective_rainfall'})}")
