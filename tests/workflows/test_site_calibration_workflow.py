@@ -19,12 +19,14 @@ import xarray as xr
 from rasterio import Affine
 from rasterio.warp import transform_bounds
 
+from pathlib import Path
+
 from pysweb import site_rebuild
 from pysweb.site_workflow import external_inputs, science_identity
 from pysweb.swb.formulation import FORMULATION_VERSION, SITE_CALIBRATION_VERSION, canonical_id
 from pysweb.workflow import load_config, run_config
 from tests.io.test_native_grids import raster
-from tests.workflows.test_site_rebuild import write_package
+from tests.workflows.test_site_rebuild import footprint, seal, write_package
 
 
 def site_record(folder, name="site-calibration.json", **changes):
@@ -197,3 +199,55 @@ def test_rebuild_admits_another_rain_input_and_the_model_options(tmp_path):
         other['config_values'][section][key] = value
         with pytest.raises(ValueError, match='more than the reconstruction partition'):
             site_rebuild.acquire(other)
+
+
+def test_rebuild_of_a_rebuilt_package_finds_the_footprint_of_its_retrieval(tmp_path, monkeypatch):
+    """The plan of a rebuilt package no longer says that the reference was derived; the stored demand decides."""
+    package, plan, _ = write_package(tmp_path)
+    wide = footprint(package, monkeypatch)
+    calls = []
+
+    def demand(plan, reference_cells, dates):
+        calls.append(reference_cells)
+        # Only the retrieval over the reference cells gives the stored demand.
+        return wide if reference_cells else wide + np.float32(.001)
+
+    monkeypatch.setattr(site_rebuild, 'footprint_demand', demand)
+    site_rebuild.acquire(plan)
+    site_rebuild.retrieve(plan)
+    first = json.loads((Path(plan['base'])/'forcing-rebuild.json').read_text())
+    assert calls == [True] and first['reference_cell_footprint'] is True
+    # A package rebuilt by an earlier version: a plan without the key and a rebuild record without the fact.
+    old_plan = json.loads((package/'provenance/site_plan.json').read_text())
+    old_plan.pop('derive_physical_reference')
+    old_plan['rebuild_from_package'] = dict(package='earlier', output_manifest_sha256='earlier')
+    (package/'provenance/site_plan.json').write_text(json.dumps(old_plan))
+    (package/'provenance/forcing-rebuild.json').write_text(json.dumps(dict(passed=True)))
+    seal(package)
+    plan['rebuild_from_package']['output_manifest_sha256'] = site_rebuild.sha256(package/'provenance/output_manifest.json')
+    calls.clear()
+    site_rebuild.retrieve(plan)
+    assert calls == [True] and json.loads((Path(plan['base'])/'forcing-rebuild.json').read_text())['reference_cell_footprint'] is True
+    # The other footprint is tried when the first does not give the stored demand.
+    monkeypatch.setattr(site_rebuild, 'footprint_demand',
+                        lambda plan, reference_cells, dates: (calls.append(reference_cells), wide + np.float32(.001) if reference_cells else wide)[1])
+    calls.clear()
+    site_rebuild.retrieve(plan)
+    assert calls == [True, False] and json.loads((Path(plan['base'])/'forcing-rebuild.json').read_text())['reference_cell_footprint'] is False
+    # A package whose record states the footprint is rebuilt with that footprint only.
+    (package/'provenance/forcing-rebuild.json').write_text(json.dumps(dict(passed=True, reference_cell_footprint=True)))
+    seal(package)
+    plan['rebuild_from_package']['output_manifest_sha256'] = site_rebuild.sha256(package/'provenance/output_manifest.json')
+    calls.clear()
+    with pytest.raises(ValueError, match='reference demand'):
+        site_rebuild.retrieve(plan)
+    assert calls == [True]
+    # A plain package without the plan key was retrieved over the run extent.
+    (package/'provenance/forcing-rebuild.json').unlink()
+    old_plan.pop('rebuild_from_package')
+    (package/'provenance/site_plan.json').write_text(json.dumps(old_plan))
+    seal(package)
+    plan['rebuild_from_package']['output_manifest_sha256'] = site_rebuild.sha256(package/'provenance/output_manifest.json')
+    calls.clear()
+    site_rebuild.retrieve(plan)
+    assert calls == [False]

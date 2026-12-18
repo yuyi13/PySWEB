@@ -165,6 +165,22 @@ def footprint_demand(plan, derived_reference, dates):
     return align_to_grid(field.sel(time=dates), template).astype('float32')
 
 
+def footprint_candidates(package, manifest, old_plan):
+    """Whether the retrieval of the package covered the reference cells of its extent.
+
+    A plan that derived its physical reference retrieved over those cells, and the footprint mean of the
+    demand, which the gap rule reads, depends on it. A package that is itself a rebuild holds the fact in
+    its rebuild record. A rebuild made before the record held it leaves both footprints open; the stored
+    reference demand, which must be reproduced exactly, then decides.
+    """
+    if 'provenance/forcing-rebuild.json' in manifest['files']:
+        earlier = json.loads(_verified(package, manifest, 'provenance/forcing-rebuild.json').read_text())
+        if 'reference_cell_footprint' in earlier:
+            return [bool(earlier['reference_cell_footprint'])]
+        return [True, False]
+    return [bool(old_plan.get('derive_physical_reference'))]
+
+
 def daily_fields(product, dates, *, reconstruction, development_end, demand=None, workers=1):
     """Daily forcing from the scene fields of a retrieval product, computed as the retrieval computes it."""
     from pysweb.forcing import reconstruct
@@ -335,14 +351,23 @@ def retrieve(plan):
     start, end = cfg['run']['start'], cfg['run']['end']
     dates = pd.date_range(start, end)
     workers = min(2, cfg['run']['workers'], plan.get('scene_workers', 2))
-    demand = footprint_demand(plan, bool(old_plan.get('derive_physical_reference')), dates)
     with xr.open_dataset(product, decode_coords='all') as ds:
         stored_demand = ds.reference_et.load()
-    chip = demand.sel(x=stored_demand.x, y=stored_demand.y).transpose(*stored_demand.dims)
-    if not np.array_equal(chip.values, stored_demand.values, equal_nan=True):
+    demand = None
+    for reference_cells in footprint_candidates(package, manifest, old_plan):
+        candidate = footprint_demand(plan, reference_cells, dates)
+        try:
+            chip = candidate.sel(x=stored_demand.x, y=stored_demand.y).transpose(*stored_demand.dims)
+        except KeyError:
+            # A footprint that does not hold every pixel of the chip is another footprint.
+            continue
+        if np.array_equal(chip.values, stored_demand.values, equal_nan=True):
+            demand = candidate
+            break
+    if demand is None:
         raise ValueError('The reference demand of the plan differs from the one stored in the package')
     series = demand.mean([dim for dim in demand.dims if dim != 'time'], skipna=True).to_series()
-    del demand, chip, stored_demand
+    del demand, candidate, chip, stored_demand
     # 1. Under the rule of the package, the scene fields must give back its stored daily fields.
     old_rule = old_cfg['forcing']['reconstruction']
     again = daily_fields(product, dates, reconstruction=old_rule, development_end=old_plan['development_end'],
@@ -350,7 +375,7 @@ def retrieve(plan):
     identity = compare_with_stored(product, again)
     worst = max(item['largest_difference'] for item in identity.values())
     record = dict(passed=False, package=str(package), source_rule=old_rule, rule=cfg['forcing']['reconstruction'],
-        identity_tolerance=IDENTITY_TOLERANCE, identity=identity)
+        identity_tolerance=IDENTITY_TOLERANCE, identity=identity, reference_cell_footprint=bool(reference_cells))
     if worst > IDENTITY_TOLERANCE:
         atomic_json(base/'forcing-rebuild.json', record)
         raise ValueError('The scene fields of the package do not give back its daily fields')

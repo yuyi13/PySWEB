@@ -258,6 +258,30 @@ def test_gridded_run_applies_the_site_calibration(tmp_path):
             np.testing.assert_array_equal(same[name].values, plain[name].values, err_msg=name)
 
 
+def test_compiled_backend_gives_the_adjusted_column(tmp_path):
+    pytest.importorskip("numba")
+    from pysweb.swb.accelerated import soil_water_balance_1d as compiled
+    times, rain, et, tr = forcing()
+    options = dict(column(), porosity_factor=1.12, extraction_threshold_factor=.6, diffusivity_scale="retention-curve")
+    slow = soil_water_balance_1d(rain, et, options, times, transpiration_data=tr)
+    fast = compiled(rain, et, options, times, transpiration_data=tr)
+    np.testing.assert_allclose(fast.to_numpy(), slow.to_numpy(), rtol=0, atol=1e-12)
+    np.testing.assert_allclose(fast.attrs["water_balance"]["actual_et"], slow.attrs["water_balance"]["actual_et"], rtol=0, atol=1e-10)
+    assert fast.attrs["diffusivity_factor"] == slow.attrs["diffusivity_factor"] and fast.attrs["solver_backend"] == "numba"
+    np.testing.assert_array_equal(fast.attrs["porosity"], slow.attrs["porosity"])
+    # The gridded run with worker processes passes the options to every column.
+    runner = import_module("pysweb.swb.run")
+    reference, inputs, arguments = demo_inputs(tmp_path)
+    path, _ = record(tmp_path)
+    serial = runner.run_swb_workflow(**arguments, output_dir=str(tmp_path / "serial"), site_calibration_file=str(path))
+    arguments.update(workers=2, solver_backend="numba")
+    parallel = runner.run_swb_workflow(**arguments, output_dir=str(tmp_path / "parallel"), site_calibration_file=str(path))
+    with xr.open_dataset(serial) as slow, xr.open_dataset(parallel) as fast:
+        assert fast.attrs["solver_backend"] == "numba" and fast.attrs["porosity_factor"] == 1.12
+        for name in slow.data_vars:
+            np.testing.assert_allclose(fast[name], slow[name], rtol=1e-6, atol=1e-7, equal_nan=True, err_msg=name)
+
+
 def test_wilting_point_base_ignores_the_reference_factor(tmp_path, monkeypatch):
     runner = import_module("pysweb.swb.run")
     reference, inputs, arguments = demo_inputs(tmp_path)
