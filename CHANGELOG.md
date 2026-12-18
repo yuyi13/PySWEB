@@ -3,6 +3,7 @@
 ## Continuous reconstruction of the daily ET fraction — 2026-12-18
 
 - Add the optional key `forcing.reconstruction.partition`. The default `"development"` keeps the separate reconstruction on either side of `development_end`: the first accepted ET fraction after the boundary is carried back to the first day after it, which can hold the fraction constant for months where accepted retrievals are rare. `"none"` reconstructs the whole calendar as one series. Default products and configurations are unchanged.
+- Add `pysweb.site_rebuild` and the plan key `rebuild_from_package` (package folder, SHA-256 of its output manifest and, optionally, `source_container`). A plan with this key takes the scene fields of the retrieval product, the source container and the physical reference from one delivered package, recomputes the daily fields (ET fraction, NDVI, ET and its components, support flags) under the reconstruction rule of the plan, and runs preprocessing, simulation, evaluation, figures and packaging as usual. No scene is downloaded or retrieved again. The stage first recomputes the daily fields under the rule of the package and stops unless they equal the stored ones (tolerance 1e-6); it stops as well when the new rule leaves a stored value without forcing, or when the configuration differs from the package in more than `forcing.reconstruction.partition`. `forcing-rebuild.json` records both comparisons and the days that change. Plans without the key run as before.
 
 
 ## Landsat 7 gap-fill test scene — 2026-12-16

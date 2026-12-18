@@ -4,6 +4,8 @@
 
 Existing configurations need no change. Add `partition = "none"` under `[forcing.reconstruction]` to reconstruct the ET fraction and NDVI of the whole record as one series. The key enters the science identity, so the retrieval and all later stages of a site run again; the package code changes as well, so every stage receipt made under an earlier source is stale. Scores up to `development_end` then rest on forcing that also used later scenes.
 
+A delivered package can take the new rule without a new retrieval: write a plan with `rebuild_from_package` (see "Rerun of a delivered package with another reconstruction rule" in `docs/workflows.md`), a configuration that differs from the one of the package in the partition only (work root and `model.reference_file` are paths and may differ), and a new destination. The new package carries its own receipts under the current source; its `acquisition_inputs.json` and `forcing-rebuild.json` name the package it came from.
+
 
 ## Landsat 7 gap-fill test scene (16 December 2026)
 

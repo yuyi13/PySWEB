@@ -83,3 +83,19 @@ The [revised SWB contract](swb-formulation.md) defines fixed GSSM references, ph
 See [the site workflow guide](../workflows/README.md) for portable individual stages, a local launcher and an explicit Gadi submission adapter. The existing numbered scripts remain compatible. The new composition adds verified restart receipts and observation/figure deliverables; all scientific kernels remain in the package. It prepares native soil caches during acquisition so subsequent computation can enforce offline execution.
 
 For an uncalibrated actual-prefix experiment, set `run.analysis_start` explicitly. The native planner retains earlier actual dates as initialisation and the simulation continues across `run.holdout_start`. Existing defaults are unchanged when the new setting is absent.
+
+### Rerun of a delivered package with another reconstruction rule
+
+A delivered package holds every scene-level field of its retrieval in `products/SSEBop_ET.nc`. When only the temporal reconstruction changes (`forcing.reconstruction.partition`), the plan can name that package:
+
+```json
+"rebuild_from_package": {"package": "/path/to/package", "output_manifest_sha256": "<sha256 of provenance/output_manifest.json>"}
+```
+
+Run it with `--stages all`. The stages then do the following.
+
+1. `acquire` verifies the package against its manifest, compares the configuration (only the partition may differ), the scene catalogue and the physical reference, and unpacks the source container of the package into the working folder. Nothing is downloaded.
+2. `retrieve` recomputes the daily fields from the stored scene fields with `pysweb.forcing.reconstruct`, first under the rule of the package (the result must equal the stored daily fields) and then under the rule of the plan, and writes the retrieval product on the chip grid. Scene, weather and static fields are copied as stored.
+3. `preprocess` to `finalise` run unchanged. The chip window must equal the one of the package.
+
+The plan sets no `derive_physical_reference` and no `reference_coverage_policy`: `model.reference_file` is a copy of `provenance/physical-reference.json` of the package. The reference depends on the forcing through the support mask only (cells with forcing on every development day); `forcing-rebuild.json` gives the number of such pixels on the chip before and after, so that a change of support is seen. `source_container` names the folder that holds `sources.tar` and its manifest when the package was set aside without its `inputs` folder.
