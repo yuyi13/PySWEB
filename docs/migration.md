@@ -1,5 +1,16 @@
 # Migration to the maintained package
 
+## Site calibration of the storage bounds and GSMaP precipitation (19 December 2026)
+
+Existing configurations need no change and give the same values as before. The package code changes, so every stage receipt made under an earlier source is stale and the stages run again on the next run.
+
+- To run without the dry factor of the reference artifact, add `extraction_threshold = "wilting-point"` under `[model]`. The reference file stays in the plan, because the site workflow still validates it.
+- To add a site-calibrated scenario, write a site calibration record (see "Optional site adjustments" in `docs/swb-formulation.md`) and name it with `site_calibration_file` under `[model]`. The product then holds `rzsm_default` and `rzsm_calibrated` with their budgets, about twice the size of a product with one scenario. A site calibration cannot be combined with `calibration.enabled = true`.
+- To use GSMaP rain, write the file with `python -m pysweb.met.gsmap`, name it under `[forcing.retrieval.meteorology_files]` as `precipitation`, and add `[forcing.precipitation]` with `product = "gsmap-v8-gauge-adjusted"`. Add `effective_rainfall = "none"` to pass all of the rain to the soil column. GSMaP covers 60°S to 60°N and starts in January 1998.
+- A delivered package can take these settings without a new retrieval through `rebuild_from_package` (see `docs/workflows.md`).
+
+The evaluation and figure stages of the site workflow still describe the scenario `default` only.
+
 ## Continuous reconstruction of the daily ET fraction (18 December 2026)
 
 Existing configurations need no change. Add `partition = "none"` under `[forcing.reconstruction]` to reconstruct the ET fraction and NDVI of the whole record as one series. The key enters the science identity, so the retrieval and all later stages of a site run again; the package code changes as well, so every stage receipt made under an earlier source is stale. Scores up to `development_end` then rest on forcing that also used later scenes.

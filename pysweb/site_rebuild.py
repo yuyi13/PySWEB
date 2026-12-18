@@ -1,9 +1,9 @@
 """
 Script: site_rebuild.py
-Objective: Rebuild the daily forcing of a delivered site package from its stored scene fields under the reconstruction rule of a new plan, so that the model stages run again without a new retrieval.
+Objective: Rebuild the daily forcing of a delivered site package from its stored scene fields under the reconstruction rule of a new plan, so that the model stages run again without a new retrieval; the new plan may also name another precipitation input and other model options.
 Author: Yi Yu (with assistance from Claude)
 Created: 2026-12-18
-Last updated: 2026-12-18
+Last updated: 2026-12-19
 Inputs: A site plan with rebuild_from_package (package folder, the SHA-256 of its output manifest and, where the source container lies elsewhere, source_container); the package's retrieval product, provenance records and source container; the meteorology and template files of the configuration.
 Outputs: In the working folder: the source container unpacked, acquisition_inputs.json, a retrieval product on the chip grid (ssebop/et_daily_ssebop_START_END.nc) with its scene records, and forcing-rebuild.json.
 Usage: python workflows/run_site.py --plan site.json --stages all  (the plan names rebuild_from_package)
@@ -55,7 +55,12 @@ def _verified(package, manifest, name, folder=None):
 
 
 def _comparable(cfg):
-    """Scientific configuration without paths and without the reconstruction partition."""
+    """Scientific configuration without paths and without what a rebuild may change.
+
+    A rebuild may change the reconstruction partition, the precipitation input (its file is among the
+    meteorology paths) and the model options that act after the retrieval: the base of the extraction
+    threshold and a site calibration record. The scene retrieval and the reference demand stay as stored.
+    """
     cfg = copy.deepcopy(cfg)
     for key in ('root', 'name', 'workers', 'gee_project'):
         cfg['run'].pop(key, None)
@@ -69,6 +74,9 @@ def _comparable(cfg):
     if cfg['landsat'].get('cross_sensor') == 'none':
         del cfg['landsat']['cross_sensor']
     cfg['forcing']['reconstruction'].pop('partition', None)
+    cfg['forcing'].pop('precipitation', None)
+    for key in ('extraction_threshold', 'site_calibration_file'):
+        cfg['model'].pop(key, None)
     return cfg
 
 
@@ -94,7 +102,8 @@ def acquire(plan):
     package, manifest = _source(plan)
     old_plan, old_cfg = _package_records(package, manifest)
     if _comparable(old_cfg) != _comparable(cfg):
-        raise ValueError('The plan differs from the package in more than the reconstruction partition')
+        raise ValueError('The plan differs from the package in more than the reconstruction partition, '
+                         'the precipitation input and the model options of a rebuild')
     for key in ('site_key', 'development_end', 'scientific_baseline'):
         if old_plan.get(key) != plan.get(key):
             raise ValueError(f'The plan differs from the package: {key}')

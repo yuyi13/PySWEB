@@ -3,8 +3,8 @@ Script: paired.py
 Objective: Run default and calibrated SWB and stream both scenarios into one NetCDF.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-17
-Last updated: 2026-12-09
-Inputs: Common prepared forcing/soil, optional calibrated scalars and run options.
+Last updated: 2026-12-19
+Inputs: Common prepared forcing/soil, optional calibrated scalars or a site calibration record, and run options.
 Outputs: Consolidated RZSM scenarios, shared auxiliaries, budgets and provenance.
 Usage: from pysweb.swb.paired import run_default_and_calibrated
 Dependencies: numpy, netCDF4, pysweb
@@ -131,7 +131,8 @@ def combine_scenarios(scenarios, output, auxiliaries=None, config=None):
                     for name,variable in source.variables.items():
                         if name not in common:
                             _copy_variable(result,variable,f'{name}_{scenario}')
-                    for key in ('diffusivity_factor','root_beta','formulation_version','reference_artifact_id','tau_days','interface_diffusivity','time_integration','time_step_days','dry_reference_factor','wet_reference_factor','max_root_depth_mm'):
+                    for key in ('diffusivity_factor','root_beta','formulation_version','reference_artifact_id','tau_days','interface_diffusivity','time_integration','time_step_days','dry_reference_factor','wet_reference_factor','max_root_depth_mm',
+                                'extraction_threshold','porosity_factor','extraction_threshold_factor','diffusivity_scale','site_calibration_id','site_calibration_site'):
                         if key in source.ncattrs():
                             result.setncattr(f'{key}_{scenario}',source.getncattr(key))
             for name,(path,variable_name) in auxiliaries.items():
@@ -159,14 +160,22 @@ def combine_scenarios(scenarios, output, auxiliaries=None, config=None):
 
 
 def run_default_and_calibrated(*, output_dir, output_file='SWEB_RZSM.nc', calibration_file=None,
-                               auxiliary_inputs=None, initialization=None, **kwargs):
-    """Use identical forcing, initial-state convention and soil for both runs."""
+                               site_calibration_file=None, auxiliary_inputs=None, initialization=None, **kwargs):
+    """Use identical forcing, initial-state convention and soil for both runs.
+
+    The calibrated scenario takes either the two fitted coefficients of a calibration file or the storage
+    bounds of a site calibration record.
+    """
+    if calibration_file and site_calibration_file:
+        raise ValueError('Give either a calibration file or a site calibration record')
     output_dir = Path(output_dir)
     scenarios = {}
     options = dict(kwargs)
-    for scenario in ('default', 'calibrated') if calibration_file else ('default',):
+    for scenario in ('default', 'calibrated') if calibration_file or site_calibration_file else ('default',):
         scenario_options = dict(options)
-        if scenario == 'calibrated':
+        if scenario == 'calibrated' and site_calibration_file:
+            scenario_options['site_calibration_file'] = str(site_calibration_file)
+        elif scenario == 'calibrated':
             scenario_options['calibration_file'] = str(calibration_file)
         scenarios[scenario] = run_swb_workflow(**scenario_options,
             output_dir=str(output_dir/'intermediate'/scenario), output_file='SWB.nc')
@@ -178,4 +187,5 @@ def run_default_and_calibrated(*, output_dir, output_file='SWEB_RZSM.nc', calibr
         auxiliaries['soil_'+name] = (str(Path(options['soil_dir'])/filename),name)
     return combine_scenarios(scenarios,output_dir/output_file,auxiliaries,
         config={**options,'calibration_file':str(calibration_file) if calibration_file else None,
+                **({'site_calibration_file':str(site_calibration_file)} if site_calibration_file else {}),
                 'initialization':initialization})

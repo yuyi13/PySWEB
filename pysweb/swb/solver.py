@@ -3,8 +3,8 @@ Script: solver.py
 Objective: Solve daily soil-water balances and vertical redistribution for a layered soil column.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-04-17
-Last updated: 2026-12-09
-Inputs: Daily forcing, per-layer hydraulic properties, initial states and solver settings.
+Last updated: 2026-12-19
+Inputs: Daily forcing, per-layer hydraulic properties, initial states, solver settings and optional site adjustments.
 Outputs: Layer moisture and final states, hydraulic coefficients, water-budget terms and quality flags.
 Usage: import pysweb.swb.solver
 Dependencies: numpy, pandas; pysweb
@@ -18,7 +18,8 @@ from pysweb.contracts import layer_bottoms
 
 from pysweb.swb.formulation import (DEFAULT_DIFF_FACTOR, DEFAULT_ROOT_BETA, EXTRACTION_PROFILE, FORMULATION_VERSION,
     INTERFACE_DIFFUSIVITY, INTERFACE_DIFFUSIVITY_OPTIONS, TAU_DAYS, TIME_INTEGRATION, budget_names,
-    extraction_thresholds, reject_legacy)
+    adjusted_porosity, adjusted_threshold, extraction_thresholds, reject_legacy, retention_length,
+    validate_column_options)
 from pysweb.swb.conservative import column_kernel
 
 
@@ -82,6 +83,16 @@ def _solve(precip_data, et_data, soil_properties, time, time_step=1.,
     tr = vector(transpiration_data) if transpiration_data is not None else np.maximum(et, 0.) * (1-fraction)
     if not len(rain) == len(et) == len(tr) == len(times):
         raise ValueError("Forcing and time lengths disagree")
+    # Site adjustments; absent or neutral, the column is the mapped one and the run is unchanged.
+    porosity_factor = float(props.get("porosity_factor", 1.))
+    threshold_factor = float(props.get("extraction_threshold_factor", 1.))
+    scale = props.get("diffusivity_scale", "fixed")
+    validate_column_options(porosity_factor, threshold_factor, scale)
+    if scale == "retention-curve":
+        # The length belongs to the mapped soil, so it is taken before the porosity factor acts.
+        diff_factor = float(retention_length(por, fc, b, thick))
+    if porosity_factor != 1.:
+        por = adjusted_porosity(por, fc, porosity_factor)
     initial = fc.copy() if initial_soil_moisture is None else np.asarray(initial_soil_moisture, dtype=float).copy()
     if initial.shape != shape or not np.isfinite(initial).all() or np.any(initial < 0) or np.any(initial > por):
         raise ValueError("Initial soil moisture is outside physical storage bounds")
@@ -90,6 +101,8 @@ def _solve(precip_data, et_data, soil_properties, time, time_step=1.,
     if not (np.isfinite(dry_factor) and 0 <= dry_factor <= 1 and np.isfinite(wet_factor) and wet_factor >= 1):
         raise ValueError("Invalid fixed dry/wet reference factors")
     dry, wet = extraction_thresholds(wp, bottoms, dry_factor), por.copy()
+    if threshold_factor != 1.:
+        dry = adjusted_threshold(dry, por, threshold_factor)
     shallow = bottoms <= 150.
     wet[shallow] *= wet_factor
     roots = _compute_root_distribution_beta(props, beta=props.get("root_beta"),
@@ -133,6 +146,8 @@ def _solve(precip_data, et_data, soil_properties, time, time_step=1.,
     result.attrs.update(state_timing=state_timing, initial_state=initial,
         final_state=final, final_state_time=times[-1]+pd.Timedelta(days=time_step),
         formulation_version=FORMULATION_VERSION, supply_tau_days=tau, interface_diffusivity=law,
+        diffusivity_factor=float(diff_factor), diffusivity_scale=scale, porosity=por.copy(),
+        porosity_factor=porosity_factor, extraction_threshold_factor=threshold_factor,
         time_integration=TIME_INTEGRATION, time_step_days=float(time_step),
         water_balance={key: budgets[:, i] for i, key in enumerate(budget_names(len(bottoms)))},
         forcing_valid=valid, dry_reference=dry, wet_reference=wet,

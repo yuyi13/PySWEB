@@ -1,9 +1,9 @@
 """
 Script: workflow.py
 Objective: Run explicitly configured stages with shared paths and model settings.
-Author: Yi Yu (with assistance from Codex)
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-09-12
-Last updated: 2026-12-11
+Last updated: 2026-12-19
 Inputs: Study TOML configuration, requested stages and optional dry-run flag.
 Outputs: Resolved configuration and products from the selected model stages.
 Usage: pysweb workflow --config examples/workflow.toml --dry-run
@@ -120,9 +120,23 @@ def load_config(path):
     from pysweb.swb.formulation import reject_legacy
     reject_legacy(config.get("model", {}))
     reject_legacy(config.get("calibration", {}))
-    if config.get("model", {}).get("reference_file"):
-        reference = Path(config["model"]["reference_file"]).expanduser()
-        config["model"]["reference_file"] = str(reference if reference.is_absolute() else (path.parent/reference).resolve())
+    for key in ("reference_file", "site_calibration_file"):
+        if config.get("model", {}).get(key):
+            value = Path(config["model"][key]).expanduser()
+            config["model"][key] = str(value if value.is_absolute() else (path.parent/value).resolve())
+    from pysweb.swb.formulation import EXTRACTION_THRESHOLD_OPTIONS
+    if config.get("model", {}).get("extraction_threshold", "reference") not in EXTRACTION_THRESHOLD_OPTIONS:
+        raise ValueError(f"model.extraction_threshold must be one of {EXTRACTION_THRESHOLD_OPTIONS}")
+    if config.get("calibration", {}).get("enabled") and (
+            config.get("model", {}).get("site_calibration_file")
+            or config.get("model", {}).get("extraction_threshold", "reference") != "reference"):
+        # The fit against the reference soil moisture uses the reference thresholds and its own two coefficients.
+        raise ValueError("An enabled calibration cannot be combined with a site calibration record or the wilting-point threshold")
+    rain_settings = config.get("forcing", {}).get("precipitation", {})
+    if set(rain_settings) - {"product", "effective_rainfall"}:
+        raise ValueError(f"Unknown forcing.precipitation settings: {sorted(set(rain_settings) - {'product', 'effective_rainfall'})}")
+    if rain_settings.get("effective_rainfall", "smith1992") not in ("smith1992", "none"):
+        raise ValueError("forcing.precipitation.effective_rainfall must be smith1992 or none")
     allowed_model = {
         "reference_file",
         "max_root_depth",
@@ -136,6 +150,8 @@ def load_config(path):
         "skip_existing",
         "nan_to_zero",
         "solver_backend",
+        "extraction_threshold",
+        "site_calibration_file",
     }
     allowed_calibration = {
         "enabled",
@@ -186,7 +202,7 @@ def load_config(path):
         "landsat": {"manifest_file", "sensor_windows", "wrs", "gapfill", "cross_sensor", "thermal_screen"},
         "spinup": {"enabled", "source_year", "source_years", "repeats", "tolerance", "minimum_fraction",
                    "solver_backend", "convergence_mode", "convergence_action"},
-        "forcing": {"peer_runs", "reconstruction", "precipitation_qc", "retrieval"},
+        "forcing": {"peer_runs", "reconstruction", "precipitation_qc", "retrieval", "precipitation"},
         "evaluation": {"longitude", "latitude", "depth_interval_mm", "observations_file", "regimes_file",
                        "regime_column", "pairs", "phases", "scoring_start"},
     }.items():

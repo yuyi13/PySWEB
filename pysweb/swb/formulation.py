@@ -3,9 +3,9 @@ Script: formulation.py
 Objective: Define the versioned two-parameter SWB contract and reject incompatible calibrations.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-18
-Last updated: 2026-12-09
-Inputs: Fixed reference artifacts, model settings and calibration CSV files.
-Outputs: Validated fixed settings, artifact identities and fitted coefficients.
+Last updated: 2026-12-19
+Inputs: Fixed reference artifacts, model settings, calibration CSV files and site calibration records.
+Outputs: Validated fixed settings, artifact identities, fitted coefficients and site adjustments.
 Usage: import pysweb.swb.formulation
 Dependencies: numpy, pandas; pysweb
 """
@@ -36,6 +36,22 @@ TAU_DAYS = 5.0
 # flux leaves; "upper-layer" is the law of formulations up to v4, kept for comparison.
 INTERFACE_DIFFUSIVITY = "upstream"
 INTERFACE_DIFFUSIVITY_OPTIONS = ("upstream", "upper-layer")
+# Column options beside the two-parameter contract. Absent or at their defaults, a run is formulation v5 unchanged.
+# Extraction threshold of a run: "reference" scales the wilting point of the upper layers with the dry factor of
+# the reference artifact; "wilting-point" uses the hydraulic wilting point of every layer and needs no reference.
+EXTRACTION_THRESHOLD_OPTIONS = ("reference", "wilting-point")
+# Diffusivity scale: "fixed" is the scalar diff_factor; "retention-curve" takes the length of each column from
+# its own retention curve (retention_length).
+DIFFUSIVITY_SCALE_OPTIONS = ("fixed", "retention-curve")
+# A site calibration holds two storage bounds fitted for one site against its own observations.
+SITE_CALIBRATION_VERSION = "site-storage-bounds-v1"
+POROSITY_FACTOR_BOUNDS = (0.5, 2.0)
+EXTRACTION_FACTOR_BOUNDS = (0.0, 1.5)
+# An adjusted porosity stays this far above field capacity and below this ceiling.
+POROSITY_MARGIN = 0.01
+POROSITY_CEILING = 0.95
+# Field capacity is the water content at 33 kPa; 1 kPa is 101.97 mm of water.
+RETENTION_PRESSURE_MM = 33. * 101.97
 LEGACY_KEYS = {"sm_max_factor", "sm_min_factor", "sm_max_bounds", "sm_min_bounds",
                "sm_min_bound", "sm_max_bound", "sm_min_relax_tau_days",
                "sm_min_relax_trigger_factor", "sm_min_factor_max_depth_mm",
@@ -119,6 +135,71 @@ def extraction_thresholds(wilting_point, bottoms_mm, dry_factor):
     half = np.maximum(0., np.minimum(bottoms, 300.) - np.maximum(tops, 150.))
     weight = (full + .5 * half) / (bottoms - tops)
     return wp * (1. - (1. - dry_factor) * weight)
+
+
+def retention_length(porosity, field_capacity, b_coefficient, thickness):
+    """Diffusivity length scale of a column from its retention curve (mm).
+
+    With the Campbell curve psi = psi_e S^-b through field capacity at 33 kPa, D = K dpsi/dtheta equals
+    (b psi_e / theta_s) Ksat S^(b+2), so b psi_e / theta_s takes the place of the scalar diff_factor.
+    The column value is the thickness-weighted mean over the layers (first axis).
+    """
+    porosity, field_capacity = np.asarray(porosity, dtype=float), np.asarray(field_capacity, dtype=float)
+    b = np.asarray(b_coefficient, dtype=float)
+    entry = RETENTION_PRESSURE_MM * np.power(field_capacity / porosity, b)
+    return np.average(b * entry / porosity, axis=0, weights=np.asarray(thickness, dtype=float))
+
+
+def adjusted_porosity(porosity, field_capacity, factor):
+    """Porosity of every layer times a site factor, kept above field capacity and below the ceiling.
+
+    A mapped porosity that already lies outside these limits keeps its mapped value at that limit, so a
+    factor never makes a valid column invalid. Conductivity parameters stay as mapped.
+    """
+    porosity, field_capacity = np.asarray(porosity, dtype=float), np.asarray(field_capacity, dtype=float)
+    lower = np.minimum(field_capacity + POROSITY_MARGIN, porosity)
+    upper = np.maximum(POROSITY_CEILING, porosity)
+    return np.clip(porosity * factor, lower, upper)
+
+
+def adjusted_threshold(threshold, porosity, factor):
+    """Extraction threshold of every layer times a site factor, kept below the porosity in use."""
+    return np.minimum(np.asarray(threshold, dtype=float) * factor, .999 * np.asarray(porosity, dtype=float))
+
+
+def validate_column_options(porosity_factor=1., extraction_threshold_factor=1., diffusivity_scale="fixed"):
+    """Reject site adjustments outside the supported ranges."""
+    low, high = POROSITY_FACTOR_BOUNDS
+    if not (np.isfinite(porosity_factor) and low <= porosity_factor <= high):
+        raise ValueError(f"porosity_factor must lie between {low} and {high}")
+    low, high = EXTRACTION_FACTOR_BOUNDS
+    if not (np.isfinite(extraction_threshold_factor) and low <= extraction_threshold_factor <= high):
+        raise ValueError(f"extraction_threshold_factor must lie between {low} and {high}")
+    if diffusivity_scale not in DIFFUSIVITY_SCALE_OPTIONS:
+        raise ValueError(f"diffusivity_scale must be one of {DIFFUSIVITY_SCALE_OPTIONS}")
+
+
+def load_site_calibration(path):
+    """Read a site calibration record: two storage bounds of one site and the rule of its diffusivity scale.
+
+    The record is a JSON object with schema_version, formulation_version, site, porosity_factor,
+    extraction_threshold_factor and diffusivity_scale, and it names its own content in artifact_id. The
+    factors apply to every layer of every column of the site, with the hydraulic wilting point as the base
+    of the extraction threshold. Further keys (the fitting period, the observations, the objective) are
+    kept as provenance.
+    """
+    record = json.loads(Path(path).read_text())
+    if record.get("schema_version") != SITE_CALIBRATION_VERSION or record.get("artifact_id") != canonical_id(record):
+        raise ValueError("Incompatible or modified site calibration record")
+    if record.get("formulation_version") != FORMULATION_VERSION:
+        raise ValueError("Site calibration formulation version differs; fit the site again")
+    if not record.get("site"):
+        raise ValueError("Site calibration record names no site")
+    values = dict(porosity_factor=float(record["porosity_factor"]),
+                  extraction_threshold_factor=float(record["extraction_threshold_factor"]),
+                  diffusivity_scale=record["diffusivity_scale"])
+    validate_column_options(**values)
+    return dict(values, artifact_id=record["artifact_id"], site=record["site"])
 
 
 def load_calibration(path, reference_file=None, **fixed_settings):

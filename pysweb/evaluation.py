@@ -1,9 +1,9 @@
 """
 Script: evaluation.py
 Objective: Extract configured observation operators and score explicit paired support.
-Author: Yi Yu (with assistance from Codex)
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-17
-Last updated: 2026-10-18
+Last updated: 2026-12-19
 Inputs: Consolidated SWB products, fixed site/depth rules and observed daily series.
 Outputs: Point series, cumulative-validity flags and annual/pooled paired metrics.
 Usage: from pysweb.evaluation import extract_point, evaluate_series
@@ -197,6 +197,12 @@ def validate_simulation(path, mask, *, development_end, closure_tolerance=1e-4,
                 if ds.attrs.get('formulation_version') != FORMULATION_VERSION:
                     raise ValueError('Legacy output requires its pinned legacy evaluation code')
                 upper=ds.soil_porosity.transpose('layer',*spatial).values
+                factor=float(ds.attrs.get(f'porosity_factor_{scenario}',1.))
+                if factor != 1.:
+                    # A scenario with a site porosity factor is bounded by the porosity it used.
+                    from pysweb.swb.formulation import adjusted_porosity
+                    capacity=(ds.soil_wilting_point+ds.soil_available_water_capacity).transpose('layer',*spatial).values
+                    upper=adjusted_porosity(upper,capacity,factor)
                 lower=np.zeros_like(upper)
                 if np.any(block[f'storage_adjustment_{scenario}'].values[valid] != 0):
                     violations += 1

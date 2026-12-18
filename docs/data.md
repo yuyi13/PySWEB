@@ -6,6 +6,7 @@ The repository redistributes generated synthetic demo inputs only. Full applicat
 |---|---|---|
 | Landsat | [Collection 2 Level 2](https://developers.google.com/earth-engine/datasets/catalog/LANDSAT_LC08_C02_T1_L2), LC08/LC09 | Surface temperature and reflectance; QA masking and scaling in `pysweb.ssebop.landsat` |
 | Meteorology | [ECMWF/ERA5_LAND/DAILY_AGGR](https://developers.google.com/earth-engine/datasets/catalog/ECMWF_ERA5_LAND_DAILY_AGGR) | Daily forcing and reference ET; package conversion to model units |
+| Precipitation (optional) | [JAXA/GPM_L3/GSMaP/v8/operational](https://developers.google.com/earth-engine/datasets/catalog/JAXA_GPM_L3_GSMaP_v8_operational), band `hourlyPrecipRateGC` | Hourly rates adjusted to daily gauge analyses, 0.1 degree, 60°S to 60°N, from 1998; `pysweb.met.gsmap` sums the valid hours of each UTC day and leaves a day with fewer than 20 valid hours missing |
 | Elevation | [NASA/NASADEM_HGT/001](https://developers.google.com/earth-engine/datasets/catalog/NASA_NASADEM_HGT_001) | Elevation correction and meteorological calculations; coverage limits apply |
 | Global soil | [OpenLandMap](https://openlandmap.org/), clay/sand/SOC `v02` | Predictor assets listed below; hydraulic estimates require pedotransfer assumptions |
 | Reference SSM | `users/qianrswaterr/GlobalSSM1km0509` | Current default user-hosted GEE asset; access, coverage and scientific provenance must be checked for the study |

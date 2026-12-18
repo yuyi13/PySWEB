@@ -3,7 +3,7 @@ Script: site_workflow.py
 Objective: Compose resumable site stages around the maintained scientific APIs.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-23
-Last updated: 2026-12-18
+Last updated: 2026-12-19
 Inputs: Portable site JSON plan, scientific TOML, immutable inputs and observations.
 Outputs: Stage receipts, validated products, evaluation, figures and site manifests.
 Usage: python workflows/run_site.py --plan site.json --stages compute
@@ -145,6 +145,8 @@ def science_identity(plan):
         retrieval.pop(key, None)
     for section in ('soil', 'model'):
         cfg[section].pop('reference_file', None)
+    # The site calibration enters through its content, not through its path.
+    site_calibration = cfg['model'].pop('site_calibration_file', None)
     cfg['landsat'].pop('manifest_file', None)
     if cfg['landsat'].get('cross_sensor') == 'none':
         del cfg['landsat']['cross_sensor']
@@ -161,6 +163,9 @@ def science_identity(plan):
     if plan.get('rebuild_from_package'):
         # The daily forcing then comes from the scene fields of one identified package.
         result['rebuild_from_package'] = plan['rebuild_from_package']['output_manifest_sha256']
+    if site_calibration:
+        from pysweb.swb.formulation import load_site_calibration
+        result['site_calibration'] = load_site_calibration(site_calibration)['artifact_id']
     return result
 
 
@@ -189,7 +194,8 @@ def external_inputs(plan):
     cfg = plan['config_values']
     r = cfg['forcing']['retrieval']
     fixed = [] if plan.get('derive_physical_reference') else [Path(cfg['model']['reference_file'])]
-    return [Path(r['dem_file']), *fixed, Path(cfg['soil']['reference_file']),
+    record = [Path(cfg['model']['site_calibration_file'])] if cfg['model'].get('site_calibration_file') else []
+    return [Path(r['dem_file']), *fixed, *record, Path(cfg['soil']['reference_file']),
             *map(Path, r['meteorology_files'].values()), *Path(plan['retained_soil']).glob('*.nc')]
 
 
@@ -586,8 +592,20 @@ def validate_product(plan):
         initial = json.loads(ds.attrs['initialization_json'])
         assert initial['analysis_start'] == cfg['run']['analysis_start']
         assert initial['artificial_warmup_days'] == 0 and not initial['repeated_spinup_enabled']
-        assert ds.attrs['scenarios'] == 'default'
-        assert not any(n.endswith('_calibrated') for n in ds.data_vars)
+        if cfg['model'].get('site_calibration_file'):
+            # The site calibration adds one scenario; its record must be the one the plan names.
+            from pysweb.swb.formulation import load_site_calibration
+            record = load_site_calibration(cfg['model']['site_calibration_file'])
+            if record['site'] != plan['site_key']:
+                raise ValueError('The site calibration record belongs to another site')
+            assert ds.attrs['scenarios'] == 'default,calibrated'
+            assert ds.attrs['site_calibration_id_calibrated'] == record['artifact_id']
+            assert float(ds.attrs['porosity_factor_calibrated']) == record['porosity_factor']
+            assert float(ds.attrs['extraction_threshold_factor_calibrated']) == record['extraction_threshold_factor']
+            assert ds.attrs['diffusivity_scale_calibrated'] == record['diffusivity_scale']
+        else:
+            assert ds.attrs['scenarios'] == 'default'
+            assert not any(n.endswith('_calibrated') for n in ds.data_vars)
         np.testing.assert_array_equal(ds.is_warmup.values.astype(bool), dates < pd.Timestamp(cfg['run']['analysis_start']))
         initial_state = ds.rzsm_default.isel(time=0).transpose('layer','y','x').values
         capacity = (ds.soil_wilting_point+ds.soil_available_water_capacity).transpose('layer','y','x').values
@@ -625,6 +643,8 @@ def finalise(plan):
     for source in (base/'ssebop').glob('*.json'):
         copy_verified(source,destination/'provenance'/source.name)
     copy_verified(plan['config'],destination/'provenance/config.toml')
+    if plan['config_values']['model'].get('site_calibration_file'):
+        copy_verified(plan['config_values']['model']['site_calibration_file'],destination/'provenance/site-calibration.json')
     copy_verified(plan['config_values']['landsat']['manifest_file'],destination/'provenance/scenes.json')
     atomic_json(destination/'provenance/site_plan.json',
                 {key:value for key,value in plan.items() if key not in ('config_values','base')})

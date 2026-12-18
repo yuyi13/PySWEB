@@ -4,7 +4,7 @@ Script: run.py
 Objective: Run serial or parallel gridded SWB simulations using the shared soil-water solver.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-04-17
-Last updated: 2026-12-09
+Last updated: 2026-12-19
 Inputs: Forcing and soil NetCDFs, simulation dates, model settings and optional calibration or parameter files.
 Outputs: A NetCDF of soil moisture, final states, water budgets and quality flags, plus a provenance manifest.
 Usage: pysweb swb-run --help
@@ -40,8 +40,9 @@ from pysweb.swb.core import (
     prepare_soil_property_grids,
 )
 from pysweb.swb.solver import soil_water_balance_1d
-from pysweb.swb.formulation import (DEFAULT_DIFF_FACTOR, DEFAULT_ROOT_BETA, budget_names, settings_identity, reference_properties,
-    load_calibration, reject_legacy)
+from pysweb.swb.formulation import (DEFAULT_DIFF_FACTOR, DEFAULT_ROOT_BETA, DIFFUSIVITY_SCALE_OPTIONS, EXTRACTION_THRESHOLD_OPTIONS,
+    budget_names, settings_identity, reference_properties, load_calibration, load_site_calibration, reject_legacy, retention_length,
+    validate_column_options)
 from pysweb.contracts import daily_data
 from pysweb.io.provenance import input_manifest, atomic_netcdf, save_output_manifest, validate_existing_output
 
@@ -121,6 +122,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     parser.add_argument("--reference-file", help="Frozen GSSM reference JSON; required to reuse its calibrated coefficients.")
+    parser.add_argument("--extraction-threshold", choices=EXTRACTION_THRESHOLD_OPTIONS, default="reference",
+                        help="Base of the extraction threshold: the dry factor of the reference artifact in the upper layers, or the hydraulic wilting point of every layer.")
+    parser.add_argument("--porosity-factor", type=float, default=1., help="Site factor on the porosity of every layer.")
+    parser.add_argument("--extraction-threshold-factor", type=float, default=1., help="Site factor on the extraction threshold of every layer.")
+    parser.add_argument("--diffusivity-scale", choices=DIFFUSIVITY_SCALE_OPTIONS, default="fixed",
+                        help="Diffusivity scale: the scalar diff_factor, or the retention-curve length of each column.")
+    parser.add_argument("--site-calibration-file", help="JSON record of a site calibration (storage bounds and diffusivity rule); it sets the three options above and the wilting-point base.")
     parser.add_argument("--max-root-depth", type=float, default=1000., help="Fixed maximum root depth in mm.")
     parser.add_argument("--root-beta", type=float, default=DEFAULT_ROOT_BETA, help="Root distribution beta parameter.")
     parser.add_argument("--drainage-slope", type=float, default=0.5, help="Drainage slope parameter.")
@@ -242,6 +250,7 @@ def _compute_row_soil_moisture(
     state_timing: str = "start",
     solver_backend: str = "reference",
     spinup=None,
+    column_options: Optional[Dict[str, object]] = None,
 ) -> np.ndarray:
     solver = soil_water_balance_1d
     if solver_backend == "numba":
@@ -273,6 +282,9 @@ def _compute_row_soil_moisture(
             continue
 
         soil_props["use_ndvi_root_depth"] = bool(use_ndvi_root_depth)
+        if column_options:
+            # Site adjustments of the run (storage bound factors, diffusivity rule) apply to every column.
+            soil_props.update(column_options)
         if use_ndvi_root_depth and ndvi_mean_values is not None:
             ndvi_value = float(ndvi_mean_values[lat_idx, lon_idx])
             if np.isfinite(ndvi_value):
@@ -329,6 +341,7 @@ def _init_process_run_worker(
     state_timing: str,
     solver_backend: str = "reference",
     spinup=None,
+    column_options: Optional[Dict[str, object]] = None,
 ) -> None:
     global _PROCESS_RUN_STATE
     _PROCESS_RUN_STATE = {
@@ -345,6 +358,7 @@ def _init_process_run_worker(
         "state_timing": state_timing,
         "solver_backend": solver_backend,
         "spinup": spinup,
+        "column_options": column_options,
     }
 
 
@@ -379,6 +393,7 @@ def _run_model_for_lat_process(lat_idx: int) -> tuple[int, np.ndarray]:
         state_timing = state["state_timing"],
         solver_backend = state["solver_backend"],
         spinup = state["spinup"],
+        column_options = state["column_options"],
     )
     return lat_idx, row_soil_moisture
 
@@ -393,6 +408,30 @@ def run_swb_workflow(**workflow_kwargs) -> Path | None:
     if args.calibration_file:
         for key, value in load_calibration(args.calibration_file, args.reference_file, **fixed_settings).items():
             setattr(args, key, value)
+    site_calibration = None
+    if args.site_calibration_file:
+        if args.calibration_file or args.param_grid:
+            raise ValueError("A site calibration cannot be combined with a calibration file or a parameter grid")
+        site_calibration = load_site_calibration(args.site_calibration_file)
+        # The record sets the bound factors and the diffusivity rule; its thresholds start from the wilting point.
+        for key in ("porosity_factor", "extraction_threshold_factor", "diffusivity_scale"):
+            setattr(args, key, site_calibration[key])
+        args.extraction_threshold = "wilting-point"
+    validate_column_options(args.porosity_factor, args.extraction_threshold_factor, args.diffusivity_scale)
+    if args.extraction_threshold not in EXTRACTION_THRESHOLD_OPTIONS:
+        raise ValueError(f"extraction_threshold must be one of {EXTRACTION_THRESHOLD_OPTIONS}")
+    if args.diffusivity_scale != "fixed" and args.param_grid:
+        raise ValueError("A parameter grid of diff_factor needs the fixed diffusivity scale")
+    column_options = {}
+    if args.porosity_factor != 1.:
+        column_options["porosity_factor"] = float(args.porosity_factor)
+    if args.extraction_threshold_factor != 1.:
+        column_options["extraction_threshold_factor"] = float(args.extraction_threshold_factor)
+    if args.diffusivity_scale != "fixed":
+        column_options["diffusivity_scale"] = args.diffusivity_scale
+    # Without the reference base, the dry and wet factors of the artifact are not applied.
+    threshold_factors = (reference_properties(args.reference_file) if args.extraction_threshold == "reference"
+                         else dict(dry_reference_factor=1., wet_reference_factor=1.))
     if args.time_step != 1.0:
         raise ValueError("Daily SWB forcing requires time_step=1 day.")
     if args.workers < 1:
@@ -488,7 +527,7 @@ def run_swb_workflow(**workflow_kwargs) -> Path | None:
         drainage_slope = args.drainage_slope,
         drainage_upper_limit = args.drainage_upper_limit,
         drainage_lower_limit = args.drainage_lower_limit,
-        **reference_properties(args.reference_file),
+        **threshold_factors,
         max_root_depth=args.max_root_depth,
     )
     param_values = None
@@ -540,7 +579,8 @@ def run_swb_workflow(**workflow_kwargs) -> Path | None:
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     source_paths = [args.precip, args.effective_precip, args.et, args.transpiration, *soil_paths.values()]
-    source_paths += [p for p in [args.ndvi, args.param_grid, args.calibration_file, args.reference_file] if p]
+    source_paths += [p for p in [args.ndvi, args.param_grid, args.calibration_file, args.reference_file,
+                                 args.site_calibration_file] if p]
     manifest = input_manifest(vars(args), source_paths)
     if args.skip_existing and output_path.exists():
         validate_existing_output(output_path, manifest)
@@ -573,6 +613,7 @@ def run_swb_workflow(**workflow_kwargs) -> Path | None:
                 state_timing = args.state_timing,
                 solver_backend = args.solver_backend,
                 spinup = spinup,
+                column_options = column_options,
             )
             soil_moisture[:, :, lat_idx, :], final_soil_moisture[:, lat_idx, :], budget_values[:, :, lat_idx, :], forcing_valid[:, lat_idx, :] = row_soil_moisture
             processed_cells += n_lon
@@ -608,6 +649,7 @@ def run_swb_workflow(**workflow_kwargs) -> Path | None:
                 args.state_timing,
                 args.solver_backend,
                 spinup,
+                column_options,
             ),
         ) as executor:
             futures = {executor.submit(_run_model_for_lat_process, lat_idx) for lat_idx in range(n_lat)}
@@ -704,7 +746,8 @@ def run_swb_workflow(**workflow_kwargs) -> Path | None:
         attrs = {
             "long_name": "Daily effective precipitation",
             "units": "mm day-1",
-            "method": "Smith (1992) CROPWAT monthly effective rainfall scaled by daily precipitation share",
+            "method": effective_precip.attrs.get(
+                "method", "Smith (1992) CROPWAT monthly effective rainfall scaled by daily precipitation share"),
         },
     )
 
@@ -767,6 +810,8 @@ def run_swb_workflow(**workflow_kwargs) -> Path | None:
         "layer_thickness_mm": np.asarray(layer_thickness, dtype=float).tolist(),
         "effective_rainfall_method": (
             "Precomputed from preprocessing using Smith (1992) CROPWAT monthly method"
+            if "method" not in effective_precip.attrs or effective_precip.attrs["method"].startswith("Smith (1992)")
+            else f"Precomputed from preprocessing: {effective_precip.attrs['method']}"
         ),
         "precipitation_source": str(Path(args.precip).expanduser().resolve()),
         "effective_precipitation_source": str(Path(args.effective_precip).expanduser().resolve()),
@@ -777,10 +822,31 @@ def run_swb_workflow(**workflow_kwargs) -> Path | None:
         attrs["ndvi_source"] = str(Path(args.ndvi).expanduser().resolve())
     if param_path is not None:
         attrs["parameter_grid"] = str(param_path)
-    else:
+    elif args.diffusivity_scale == "fixed":
         attrs["diffusivity_factor"] = args.diff_factor
     attrs.update(formulation)
-    attrs.update(reference_properties(args.reference_file))
+    attrs.update(threshold_factors)
+    if args.extraction_threshold != "reference":
+        attrs["extraction_threshold"] = args.extraction_threshold
+    if column_options or site_calibration is not None:
+        # Recorded only where a site adjustment or a site record acts, so an unadjusted run keeps its former attributes.
+        attrs["porosity_factor"] = float(args.porosity_factor)
+        attrs["extraction_threshold_factor"] = float(args.extraction_threshold_factor)
+        attrs["diffusivity_scale"] = args.diffusivity_scale
+    if site_calibration is not None:
+        attrs["site_calibration_id"] = site_calibration["artifact_id"]
+        attrs["site_calibration_site"] = site_calibration["site"]
+        attrs["site_calibration_source"] = str(Path(args.site_calibration_file).expanduser().resolve())
+    if args.diffusivity_scale == "retention-curve":
+        # The length that each column used, from its mapped soil properties.
+        capacity = soil_grids["wilting_point"] + soil_grids["available_water_capacity"]
+        with np.errstate(invalid="ignore", divide="ignore"):
+            length = retention_length(soil_grids["porosity"], capacity, soil_grids["b_coefficient"], layer_thickness)
+        length = np.where(np.any(forcing_valid, axis=0), length, np.nan)
+        da = xr.DataArray(length, dims=(args.lat_dim, args.lon_dim), coords={args.lat_dim: latitudes, args.lon_dim: longitudes},
+                          attrs={"units": "mm", "long_name": "Diffusivity length scale from the retention curve",
+                                 "comment": "b psi_e / theta_s of the Campbell curve through field capacity at 33 kPa; thickness-weighted mean over the layers"})
+        ds_rzsm["diffusivity_length"] = _maybe_resample(da, args.lat_dim, args.lon_dim, sm_target_lat, sm_target_lon)
     attrs["max_root_depth_mm"] = args.max_root_depth
     attrs["storage_adjustment_comment"] = "Always zero; no water restoration to WP or reference bounds"
     ds_rzsm.attrs.update(attrs)

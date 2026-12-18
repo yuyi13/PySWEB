@@ -4,7 +4,7 @@ Script: preprocess.py
 Objective: Align forcing, selected soil data and optional reference SSM on the SWB model grid.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-04-19
-Last updated: 2026-12-06
+Last updated: 2026-12-19
 Inputs: Dates, extent, forcing files, soil-source settings, optional reference SSM and output paths.
 Outputs: Aligned forcing, soil-property and optional reference SSM NetCDFs with provenance manifests.
 Usage: pysweb swb-preprocess --help
@@ -356,6 +356,24 @@ def _crop_raster_to_grid(da: xr.DataArray, grid: TargetGrid, buffer_pixels: int 
         maxx = maxx + buffer_x,
         maxy = maxy + buffer_y,
     )
+
+
+EFFECTIVE_RAINFALL_OPTIONS = ("smith1992", "none")
+
+
+def compute_effective_precipitation(rain: xr.DataArray, dtype: str, method: str = "smith1992") -> xr.DataArray:
+    """Daily water input of the soil column: the Smith (1992) share of the rain, or all of it ("none")."""
+    if method == "smith1992":
+        return compute_effective_precipitation_smith(rain, dtype)
+    if method != "none":
+        raise ValueError(f"effective_rainfall must be one of {EFFECTIVE_RAINFALL_OPTIONS}")
+    effective = rain.astype(dtype).rename("effective_precipitation")
+    effective.attrs = {
+        "long_name": "Daily effective precipitation",
+        "units": "mm day-1",
+        "method": "none: equal to the daily precipitation",
+    }
+    return effective
 
 
 def _reproject_to_template(
@@ -1143,6 +1161,8 @@ def build_parser() -> argparse.ArgumentParser:
         help = "Base directory for precipitation NetCDFs.",
     )
     parser.add_argument("--rain-var", default = "rain", help = "Variable name in precipitation files.")
+    parser.add_argument("--effective-rainfall", choices = EFFECTIVE_RAINFALL_OPTIONS, default = "smith1992",
+                        help = "Share of the precipitation that enters the soil column: Smith (1992) monthly factor, or all of it.")
     parser.add_argument("--rain-filename-pattern", help = "Filename pattern with {year} and {month} placeholders.")
 
     parser.add_argument("--et-file", help = "Single NetCDF file containing daily ET and transpiration inputs.")
@@ -1273,7 +1293,7 @@ def preprocess_inputs(**kwargs):
 
     month_start, month_end = month_bounds(start, end)
     rain_context = process_precipitation(args, grid, month_start, month_end)
-    effective_context = compute_effective_precipitation_smith(rain_context, args.dtype)
+    effective_context = compute_effective_precipitation(rain_context, args.dtype, args.effective_rainfall)
     rain = rain_context.sel(time=slice(start, end))
     effective_precip = effective_context.sel(time=slice(start, end))
     et_components = process_et(args, grid, dates)

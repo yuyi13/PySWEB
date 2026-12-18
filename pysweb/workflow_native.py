@@ -3,7 +3,7 @@ Script: workflow_native.py
 Objective: Orchestrate native downloads, GSSM calibration and shared Landsat-grid products.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-17
-Last updated: 2026-12-11
+Last updated: 2026-12-19
 Inputs: Validated workflow configuration and selected execution stages.
 Outputs: Two final NetCDFs, coarse calibration inputs, parameters and grid checks.
 Usage: pysweb workflow --config examples/workflow.toml
@@ -315,6 +315,14 @@ def run_native(config, stages, dry_run=False):
             soil_args['openlandmap_maximum_om_percent'] = soil['maximum_organic_matter_percent']
         rain_file = config.get('forcing',{}).get('retrieval',{}).get('meteorology_files',{}).get(
             'precipitation',str(met/f'precipitation_daily_{first:%Y-%m-%d}_{last:%Y-%m-%d}.nc'))
+        rain_settings = config.get('forcing',{}).get('precipitation',{})
+        if rain_settings.get('product'):
+            # A named product must be the one the precipitation file states for itself.
+            import xarray as xr
+            with xr.open_dataset(rain_file) as source:
+                stated = source.precipitation.attrs.get('product')
+            if stated != rain_settings['product']:
+                raise ValueError(f"Precipitation file states product {stated!r}, configuration names {rain_settings['product']!r}")
         if config.get('forcing',{}).get('precipitation_qc'):
             import xarray as xr
             from pysweb.forcing import precipitation_qc
@@ -330,6 +338,7 @@ def run_native(config, stages, dry_run=False):
             rain_file = str(corrected_path)
         common = dict(start_date=start,extent=run['extent'],gee_project=run.get('gee_project'),
             rain_file=rain_file,rain_var='precipitation',
+            **({'effective_rainfall':rain_settings['effective_rainfall']} if 'effective_rainfall' in rain_settings else {}),
             et_file=str(seb_internal),et_var='ET',soil_evaporation_var='E_s',transpiration_var='E_t',
             native_cache_dir=str(prepared/'soil_native'),workers=run['workers'],**soil_args)
         if 'center' in run:
@@ -369,6 +378,10 @@ def run_native(config, stages, dry_run=False):
 
     calibration_file = base/'calibration.csv'
     model = dict(config.get('model',{}))
+    # A site calibration record defines the calibrated scenario of the run stage only.
+    site_calibration = model.pop('site_calibration_file', None)
+    if site_calibration and enabled:
+        raise ValueError('A site calibration record cannot be combined with an enabled calibration')
     if boundary:
         model['ndvi_reference_end'] = boundary
     if ('calibrate' in stages or 'benchmark' in stages) and enabled:
@@ -442,6 +455,7 @@ def run_native(config, stages, dry_run=False):
         output = run_default_and_calibrated(**args,**model, precip=rain,output_dir=str(products),
             output_file='SWEB_with_spinup.nc' if spinup and 'source_years' not in spinup else 'SWEB_RZSM.nc',
             calibration_file=calibration_file if enabled else None,
+            site_calibration_file=site_calibration,
             initialization=plan['initialization'],
             auxiliary_inputs={'soil_evaporation_forcing':evaporation})
         if spinup and 'source_years' not in spinup:

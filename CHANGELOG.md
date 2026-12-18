@@ -1,5 +1,15 @@
 # Changelog
 
+## Site calibration of the storage bounds and GSMaP precipitation — 2026-12-19
+
+- Add three optional settings of the soil column. `porosity_factor` multiplies the porosity of every layer (kept 0.01 above field capacity and below 0.95; conductivity parameters stay as mapped). `extraction_threshold_factor` multiplies the extraction threshold of every layer (kept below the porosity in use). `diffusivity_scale = "retention-curve"` takes the diffusivity length of each column from its own retention curve, `b ψe / θs` with `ψe = 33 kPa (θfc/θs)^b`, in place of the scalar `diff_factor`. Absent or neutral, a run is formulation v5 unchanged, with the same values and the same output attributes.
+- Add the site calibration record (`site-storage-bounds-v1`): a JSON file that holds the two factors and the diffusivity rule fitted for one site against its own observations, and names its content in `artifact_id`. `model.site_calibration_file` adds the scenario `calibrated` to the product of the run stage; the scenario `default` is unchanged. The record enters the science identity through its content and is copied to `provenance/site-calibration.json`.
+- Add `model.extraction_threshold = "wilting-point"`: the run uses the hydraulic wilting point of every layer as extraction threshold and does not apply the dry factor of the reference artifact. The default `"reference"` keeps the earlier behaviour. A site calibration always starts from the wilting point.
+- Add `[forcing.precipitation]` with `effective_rainfall` (`"smith1992"`, the default, or `"none"`, which passes all of the precipitation to the soil column) and `product` (a name that the precipitation file must state for itself).
+- Add `pysweb.met.gsmap`: daily precipitation of GSMaP version 8 (hourly rates adjusted to daily gauge analyses, 0.1 degree, from 1998) from Earth Engine, written as a stack file in the layout of the ERA5-Land precipitation file. Earth Engine sums the valid hourly rates of each UTC day; a day with fewer than 20 valid hours is missing. The file is supplied through `forcing.retrieval.meteorology_files.precipitation`; the acquisition of missing sources still builds the ERA5-Land file only.
+- A plan with `rebuild_from_package` may now differ from its package in the precipitation settings, `model.extraction_threshold` and `model.site_calibration_file`, beside the reconstruction partition.
+- The numerical validation of a product bounds each scenario by the porosity that the scenario used.
+
 ## Continuous reconstruction of the daily ET fraction — 2026-12-18
 
 - Add the optional key `forcing.reconstruction.partition`. The default `"development"` keeps the separate reconstruction on either side of `development_end`: the first accepted ET fraction after the boundary is carried back to the first day after it, which can hold the fraction constant for months where accepted retrievals are rare. `"none"` reconstructs the whole calendar as one series. Default products and configurations are unchanged.
