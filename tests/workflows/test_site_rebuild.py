@@ -28,8 +28,11 @@ RULE = dict(acquisition_max_gap_days=64, original_max_gap_days=32, window_days=3
             boundary_carry=True, low_demand_gap=dict(max_gap_days=160, max_demand_days=64))
 
 
-def scene_fields(scene_dates=None):
-    """Three by four pixels; one pixel has no accepted value from late December to late February."""
+def scene_fields(scene_dates=None, sparse_pixel=False):
+    """Three by four pixels; one pixel has no accepted value from late December to late February.
+
+    sparse_pixel leaves one pixel with two accepted values before the boundary, fewer than the fill needs.
+    """
     dates = pd.DatetimeIndex(scene_dates) if scene_dates is not None else pd.date_range('2020-09-05', END, freq='16D')
     rng = np.random.default_rng(7)
     etf = (.2+.5*rng.random((len(dates), 3, 4))).astype('float32')
@@ -38,6 +41,8 @@ def scene_fields(scene_dates=None):
     etf[dates <= '2020-12-20', 0, 0], etf[dates >= '2021-02-20', 0, 0] = .2, .8
     etf[winter, 0, 0] = np.nan
     etf[2:4, 1, 2] = np.nan
+    if sparse_pixel:
+        etf[(dates <= BOUNDARY) & ~np.isin(dates, dates[[1, 4]]), 2, 3] = np.nan
     ndvi = (.3+.4*rng.random(etf.shape)).astype('float32')
     ndvi[~np.isfinite(etf)] = np.nan
     coords = dict(scene_time=dates, y=[90., 60., 30.], x=[15., 45., 75., 105.])
@@ -47,13 +52,13 @@ def scene_fields(scene_dates=None):
         scene_valid=(dims, np.isfinite(etf).astype('float32'))), coords=coords)
 
 
-def write_package(tmp_path, rule=RULE, scene_dates=None):
+def write_package(tmp_path, rule=RULE, scene_dates=None, sparse_pixel=False):
     """A package whose daily fields come from the split reconstruction, with the records a rebuild reads."""
     package = tmp_path/'package'
     for folder in ('products', 'provenance', 'inputs'):
         (package/folder).mkdir(parents=True)
     calendar = pd.date_range(START, END)
-    scenes = scene_fields(scene_dates)
+    scenes = scene_fields(scene_dates, sparse_pixel)
     reference = xr.DataArray((3+np.zeros((len(calendar), 3, 4))+np.arange(4)*.1).astype('float32'), dims=('time', 'y', 'x'),
         coords=dict(time=calendar, y=scenes.y, x=scenes.x), attrs=dict(units='mm day-1'))
     first = package/'products/first.nc'
@@ -183,10 +188,27 @@ def test_rebuilt_product_changes_only_what_the_rule_decides(tmp_path):
         assert abs(step(old)) > .1 and abs(step(new)) < .02
         assert new.attrs['reconstruction_partition'] == 'none' and 'reconstruction_partition' not in old.attrs
         assert new.attrs['component_schema'] == 'test'
-    change = site_rebuild.describe_change(product, fields)
+    change = site_rebuild.describe_change(product, fields, BOUNDARY)
     assert change['values_lost'] == 0 and change['changed_days'] > 0
+    # Every pixel has a value on each development day in both versions, so the model support stays.
+    assert change['pixels_complete_in_development'] == [12, 12] and change['pixels_newly_complete_in_development'] == 0
+    assert change['first_day_with_gain'] is None
+    same = site_rebuild.daily_fields(product, calendar, reconstruction=RULE, development_end=BOUNDARY, demand=demand)
+    assert site_rebuild.describe_change(product, same, BOUNDARY)['largest_change'] == 0
     # Days far from the boundary keep their values.
     assert change['first_changed_day'] > '2020-11-01' and change['last_changed_day'] < '2021-03-15'
+
+
+def test_change_record_counts_pixels_that_become_complete_in_development(tmp_path):
+    # Two accepted values before the boundary do not fill the development days; with the later values they do.
+    package, plan, demand = write_package(tmp_path, sparse_pixel=True)
+    product = package/'products/SSEBop_ET.nc'
+    calendar = pd.date_range(START, END)
+    fields = site_rebuild.daily_fields(product, calendar, reconstruction=dict(RULE, partition='none'),
+                                       development_end=BOUNDARY, demand=demand)
+    change = site_rebuild.describe_change(product, fields, BOUNDARY)
+    assert change['pixels_complete_in_development'] == [11, 12] and change['pixels_newly_complete_in_development'] == 1
+    assert change['values_gained'] > 0 and change['first_day_with_gain'] <= BOUNDARY and change['values_lost'] == 0
 
 
 def test_acquire_verifies_the_package_and_unpacks_its_sources(tmp_path):
@@ -207,6 +229,17 @@ def test_acquire_verifies_the_package_and_unpacks_its_sources(tmp_path):
     other['development_end'] = '2019-12-31'
     with pytest.raises(ValueError, match='development_end'):
         site_rebuild.acquire(other)
+    # A package set aside without its inputs: the plan names the folder that holds the source container.
+    held = tmp_path/'held'
+    (package/'inputs').rename(held)
+    with pytest.raises(ValueError, match='missing or changed: inputs/sources.tar'):
+        site_rebuild.acquire(plan)
+    elsewhere = copy.deepcopy(plan)
+    elsewhere['rebuild_from_package']['source_container'] = str(held)
+    assert len(site_rebuild.acquire(elsewhere)) == 3
+    (held/'sources.tar').write_bytes(b'another container')
+    with pytest.raises(ValueError, match='missing or changed: inputs/sources.tar'):
+        site_rebuild.acquire(elsewhere)
     (base/'physical-reference.json').write_text('{"artifact_id": "another"}')
     with pytest.raises(ValueError, match='physical reference'):
         site_rebuild.acquire(plan)

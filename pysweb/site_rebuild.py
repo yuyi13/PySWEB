@@ -4,7 +4,7 @@ Objective: Rebuild the daily forcing of a delivered site package from its stored
 Author: Yi Yu (with assistance from Claude)
 Created: 2026-12-18
 Last updated: 2026-12-18
-Inputs: A site plan with rebuild_from_package (package folder and the SHA-256 of its output manifest); the package's retrieval product, provenance records and source container; the meteorology and template files of the configuration.
+Inputs: A site plan with rebuild_from_package (package folder, the SHA-256 of its output manifest and, where the source container lies elsewhere, source_container); the package's retrieval product, provenance records and source container; the meteorology and template files of the configuration.
 Outputs: In the working folder: the source container unpacked, acquisition_inputs.json, a retrieval product on the chip grid (ssebop/et_daily_ssebop_START_END.nc) with its scene records, and forcing-rebuild.json.
 Usage: python workflows/run_site.py --plan site.json --stages all  (the plan names rebuild_from_package)
 Dependencies: numpy, pandas, xarray, rioxarray, netCDF4, pysweb.
@@ -45,8 +45,9 @@ def _source(plan):
     return package, manifest
 
 
-def _verified(package, manifest, name):
-    path = package/name
+def _verified(package, manifest, name, folder=None):
+    """A file of the package that equals its manifest entry; folder names another place that holds it."""
+    path = Path(folder)/Path(name).name if folder else package/name
     entry = manifest['files'].get(name)
     if entry is None or not path.is_file() or sha256(path) != entry['sha256']:
         raise ValueError(f'Source package file missing or changed: {name}')
@@ -105,8 +106,11 @@ def acquire(plan):
     if sha256(cfg['model']['reference_file']) != reference['sha256']:
         raise ValueError('The physical reference differs from the one of the package')
     product = _verified(package, manifest, 'products/SSEBop_ET.nc')
-    container = _verified(package, manifest, 'inputs/sources.tar')
-    members = json.loads(_verified(package, manifest, 'inputs/sources.manifest.json').read_text())
+    # A package that was set aside for its replacement leaves its inputs in place; the plan then names
+    # the folder that holds the source container.
+    held = plan['rebuild_from_package'].get('source_container')
+    container = _verified(package, manifest, 'inputs/sources.tar', held)
+    members = json.loads(_verified(package, manifest, 'inputs/sources.manifest.json', held).read_text())
     if not members.get('passed') or sha256(container) != members['archive_sha256']:
         raise ValueError('The source container of the package changed')
     unpacked = []
@@ -281,24 +285,34 @@ def write_product(product, output, fields, attributes):
         temporary.unlink(missing_ok=True)
 
 
-def describe_change(product, fields):
-    """Where the rebuilt ET fraction leaves the stored one, and whether any stored day is lost."""
+def describe_change(product, fields, development_end):
+    """Where the rebuilt ET fraction leaves the stored one, and whether any stored day is lost.
+
+    Pixels with a value on every day up to development_end form the support of the model run and of
+    the physical reference, so their number before and after is recorded.
+    """
     with xr.open_dataset(product, decode_coords='all') as ds:
         old = ds.etf_interp.load()
-    new = fields['etf_interp'].transpose(*old.dims)
-    lost = np.isfinite(old.values) & ~np.isfinite(new.values)
-    gained = ~np.isfinite(old.values) & np.isfinite(new.values)
-    delta = np.abs(new.values.astype('float64')-old.values.astype('float64'))
-    changed = np.flatnonzero(np.nan_to_num(delta, nan=0.0).reshape(len(old.time), -1).max(axis=1) > IDENTITY_TOLERANCE)
+    new = fields['etf_interp'].transpose(*old.dims).values.astype(old.dtype)
     days = pd.DatetimeIndex(old.time.values)
-    lost_days = np.flatnonzero(lost.reshape(len(days), -1).any(axis=1))
+    present_old, present_new = np.isfinite(old.values), np.isfinite(new)
+    lost, gained = present_old & ~present_new, ~present_old & present_new
+    delta = np.abs(new.astype('float64')-old.values.astype('float64'))
+    changed = np.flatnonzero(np.nan_to_num(delta, nan=0.0).reshape(len(days), -1).max(axis=1) > IDENTITY_TOLERANCE)
+    span = lambda flags: [str(days[index].date()) for index in np.flatnonzero(flags.reshape(len(days), -1).any(axis=1))[[0, -1]]] \
+        if flags.any() else [None, None]
+    development = days <= pd.Timestamp(development_end)
+    complete = lambda present: present[development].all(axis=0)
+    before, after = complete(present_old), complete(present_new)
     return dict(changed_days=int(len(changed)),
         first_changed_day=str(days[changed[0]].date()) if len(changed) else None,
         last_changed_day=str(days[changed[-1]].date()) if len(changed) else None,
         largest_change=float(np.nanmax(delta)) if np.isfinite(delta).any() else 0.0,
         values_lost=int(lost.sum()), values_gained=int(gained.sum()),
-        first_day_with_loss=str(days[lost_days[0]].date()) if len(lost_days) else None,
-        last_day_with_loss=str(days[lost_days[-1]].date()) if len(lost_days) else None)
+        first_day_with_loss=span(lost)[0], last_day_with_loss=span(lost)[1],
+        first_day_with_gain=span(gained)[0], last_day_with_gain=span(gained)[1],
+        pixels_complete_in_development=[int(before.sum()), int(after.sum())],
+        pixels_newly_complete_in_development=int((after & ~before).sum()))
 
 
 def retrieve(plan):
@@ -341,7 +355,7 @@ def retrieve(plan):
     # 2. The daily fields under the rule of the plan.
     fields = daily_fields(product, dates, reconstruction=cfg['forcing']['reconstruction'],
                           development_end=plan['development_end'], demand=series, workers=workers)
-    change = describe_change(product, fields)
+    change = describe_change(product, fields, plan['development_end'])
     record.update(change=change)
     if change['values_lost']:
         # A gap that the split carried across the boundary can be refused once it is judged as one gap.
