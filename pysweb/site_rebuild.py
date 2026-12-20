@@ -1,9 +1,9 @@
 """
 Script: site_rebuild.py
-Objective: Rebuild the daily forcing of a delivered site package from its stored scene fields under the reconstruction rule of a new plan, so that the model stages run again without a new retrieval; the new plan may also name another precipitation input and other model options.
+Objective: Rebuild the daily forcing of a delivered site package from its stored scene fields under the reconstruction rule of a new plan, so that the model stages run again without a new retrieval; the new plan may also name another precipitation input, other model options and a later first day of the run.
 Author: Yi Yu (with assistance from Claude)
 Created: 2026-12-18
-Last updated: 2026-12-19
+Last updated: 2026-12-21
 Inputs: A site plan with rebuild_from_package (package folder, the SHA-256 of its output manifest and, where the source container lies elsewhere, source_container); the package's retrieval product, provenance records and source container; the meteorology and template files of the configuration.
 Outputs: In the working folder: the source container unpacked, acquisition_inputs.json, a retrieval product on the chip grid (ssebop/et_daily_ssebop_START_END.nc) with its scene records, and forcing-rebuild.json.
 Usage: python workflows/run_site.py --plan site.json --stages all  (the plan names rebuild_from_package)
@@ -62,10 +62,11 @@ def _comparable(cfg):
 
     A rebuild may change the reconstruction partition, the precipitation input (its file is among the
     meteorology paths) and the model options that act after the retrieval: the base of the extraction
-    threshold and a site calibration record. The scene retrieval and the reference demand stay as stored.
+    threshold and a site calibration record. It may also start later than its package (run_calendars
+    bounds the first day). The scene retrieval and the reference demand stay as stored.
     """
     cfg = copy.deepcopy(cfg)
-    for key in ('root', 'name', 'workers', 'gee_project'):
+    for key in ('root', 'name', 'workers', 'gee_project', 'start'):
         cfg['run'].pop(key, None)
     retrieval = cfg['forcing']['retrieval']
     for key in ('landcover_file', 'dem_file', 'template_file', 'scene_cache_dir',
@@ -81,6 +82,26 @@ def _comparable(cfg):
     for key in ('extraction_threshold', 'site_calibration_file'):
         cfg['model'].pop(key, None)
     return cfg
+
+
+def run_calendars(old_cfg, cfg):
+    """Days of the package and days of the rebuilt run.
+
+    The rebuilt run may start later than its package, for example where a precipitation product begins
+    after the first day of the package. It ends on the same day, and it starts no later than the first
+    day of the analysis, so that the evaluated period keeps its warm-up. The daily forcing is still
+    reconstructed on the calendar of the package and then cut, so every kept day holds the value that
+    the full scene record gives it.
+    """
+    package_days = pd.date_range(old_cfg['run']['start'], old_cfg['run']['end'])
+    days = pd.date_range(cfg['run']['start'], cfg['run']['end'])
+    if not len(days) or days[-1] != package_days[-1]:
+        raise ValueError('A rebuild ends on the last day of its package')
+    if days[0] < package_days[0]:
+        raise ValueError('A rebuild cannot start before its package')
+    if days[0] > pd.Timestamp(cfg['run']['analysis_start']):
+        raise ValueError('A rebuild cannot start after the first day of its analysis')
+    return package_days, days
 
 
 def _package_records(package, manifest):
@@ -114,6 +135,7 @@ def acquire(plan):
     if _comparable(old_cfg) != _comparable(cfg):
         raise ValueError('The plan differs from the package in more than the reconstruction partition, '
                          'the precipitation input and the model options of a rebuild')
+    run_calendars(old_cfg, cfg)
     for key in ('site_key', 'development_end', 'scientific_baseline'):
         if old_plan.get(key) != plan.get(key):
             raise ValueError(f'The plan differs from the package: {key}')
@@ -284,8 +306,12 @@ def compare_with_stored(product, fields):
     return record
 
 
-def write_product(product, output, fields, attributes):
-    """Copy a retrieval product with new daily fields; all other variables keep their stored values."""
+def write_product(product, output, fields, attributes, first_day=0):
+    """Copy a retrieval product with new daily fields; all other variables keep their stored values.
+
+    first_day is the number of leading days of the product that the output leaves out: every variable
+    along time then begins on that day, and fields holds the kept days only. Scene fields keep every scene.
+    """
     import netCDF4 as nc
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -295,8 +321,10 @@ def write_product(product, output, fields, attributes):
             daily = _daily_names(source, fields)
             target.setncatts({name: source.getncattr(name) for name in source.ncattrs() if name not in RULE_ATTRIBUTES})
             target.setncatts(attributes)
+            if first_day and not 0 < first_day < len(source.dimensions['time']):
+                raise ValueError('The first kept day lies outside the product calendar')
             for name, dimension in source.dimensions.items():
-                target.createDimension(name, len(dimension))
+                target.createDimension(name, len(dimension)-(first_day if name == 'time' else 0))
             for name, variable in source.variables.items():
                 fill = variable.getncattr('_FillValue') if '_FillValue' in variable.ncattrs() else None
                 options = {'zlib': True, 'complevel': 3} if variable.ndim else {}
@@ -311,10 +339,17 @@ def write_product(product, output, fields, attributes):
                     new[...] = variable[...]
                     continue
                 values = fields[name].transpose(*variable.dimensions) if name in daily else None
+                # Only the leading dimension may be time, so that a later first day is one offset of the blocks.
+                if 'time' in variable.dimensions[1:]:
+                    raise ValueError(f'Unexpected dimension order: {name}')
+                skipped = first_day if variable.dimensions[0] == 'time' else 0
+                if values is not None and values.sizes['time'] != new.shape[0]:
+                    raise ValueError(f'The rebuilt field {name} does not hold the days of the output')
                 step = _step(variable)
-                for begin in range(0, variable.shape[0], step):
+                for begin in range(0, new.shape[0], step):
                     part = slice(begin, begin+step)
-                    new[part] = variable[part] if values is None else _stored(variable, values.isel(time=part).values)
+                    stored = slice(skipped+begin, min(skipped+begin+step, variable.shape[0]))
+                    new[part] = variable[stored] if values is None else _stored(variable, values.isel(time=part).values)
         temporary.replace(output)
     finally:
         temporary.unlink(missing_ok=True)
@@ -361,7 +396,9 @@ def retrieve(plan):
     old_plan, old_cfg = _package_records(package, manifest)
     product = _verified(package, manifest, 'products/SSEBop_ET.nc')
     start, end = cfg['run']['start'], cfg['run']['end']
-    dates = pd.date_range(start, end)
+    # The reconstruction runs on the calendar of the package; a later first day of the plan cuts its result.
+    dates, kept = run_calendars(old_cfg, cfg)
+    first_day = int(len(dates)-len(kept))
     workers = min(2, cfg['run']['workers'], plan.get('scene_workers', 2))
     with xr.open_dataset(product, decode_coords='all') as ds:
         stored_demand = ds.reference_et.load()
@@ -389,7 +426,9 @@ def retrieve(plan):
     identity = compare_with_stored(product, again)
     worst = max(item['largest_difference'] for item in identity.values())
     record = dict(passed=False, package=str(package), source_rule=old_rule, rule=cfg['forcing']['reconstruction'],
-        identity_tolerance=IDENTITY_TOLERANCE, identity=identity, reference_cell_footprint=bool(reference_cells))
+        identity_tolerance=IDENTITY_TOLERANCE, identity=identity, reference_cell_footprint=bool(reference_cells),
+        calendar=dict(package_start=str(dates[0].date()), start=str(kept[0].date()), end=str(kept[-1].date()),
+                      leading_days_left_out=first_day, reconstructed_on='calendar of the package'))
     if worst > IDENTITY_TOLERANCE:
         atomic_json(base/'forcing-rebuild.json', record)
         raise ValueError('The scene fields of the package do not give back its daily fields')
@@ -413,7 +452,12 @@ def retrieve(plan):
                          f"{change['ndvi_values_lost']} of NDVI without forcing")
     output = base/'ssebop'/f'et_daily_ssebop_{start}_{end}.nc'
     attributes = {key: value for key, value in fields.attrs.items()}
-    write_product(product, output, fields, attributes)
+    if first_day:
+        # The gap decisions in the attributes and in the gap record cover the calendar of the package.
+        fields = fields.sel(time=kept)
+        attributes['rebuild_calendar'] = (f'daily fields reconstructed from {dates[0].date()} and '
+                                          f'kept from {kept[0].date()}')
+    write_product(product, output, fields, attributes, first_day)
     gap_record = base/'ssebop/low-demand-gaps.json'
     if 'low_demand_gap_json' in fields.attrs:
         atomic_json(gap_record, json.loads(fields.attrs['low_demand_gap_json']))
