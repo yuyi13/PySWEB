@@ -3,7 +3,7 @@ Script: formulation.py
 Objective: Define the versioned two-parameter SWB contract and reject incompatible calibrations.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-18
-Last updated: 2026-12-19
+Last updated: 2026-12-21
 Inputs: Fixed reference artifacts, model settings, calibration CSV files and site calibration records.
 Outputs: Validated fixed settings, artifact identities, fitted coefficients and site adjustments.
 Usage: import pysweb.swb.formulation
@@ -43,8 +43,12 @@ EXTRACTION_THRESHOLD_OPTIONS = ("reference", "wilting-point")
 # Diffusivity scale: "fixed" is the scalar diff_factor; "retention-curve" takes the length of each column from
 # its own retention curve (retention_length).
 DIFFUSIVITY_SCALE_OPTIONS = ("fixed", "retention-curve")
-# A site calibration holds two storage bounds fitted for one site against its own observations.
-SITE_CALIBRATION_VERSION = "site-storage-bounds-v1"
+# A site calibration holds two storage bounds fitted for one site against its own observations. A version-1
+# record scales the hydraulic wilting point of every layer. A version-2 record names the base of its extraction
+# threshold in extraction_threshold_base, one of EXTRACTION_THRESHOLD_OPTIONS; "reference" scales the threshold
+# of the reference run (the wilting point times the dry factor of the reference artifact in the upper layers).
+SITE_CALIBRATION_VERSION = "site-storage-bounds-v2"
+SITE_CALIBRATION_VERSIONS = ("site-storage-bounds-v1", SITE_CALIBRATION_VERSION)
 POROSITY_FACTOR_BOUNDS = (0.5, 2.0)
 EXTRACTION_FACTOR_BOUNDS = (0.0, 1.5)
 # An adjusted porosity stays this far above field capacity and below this ceiling.
@@ -180,28 +184,43 @@ def validate_column_options(porosity_factor=1., extraction_threshold_factor=1., 
 
 
 def load_site_calibration(path):
-    """Read a site calibration record: two storage bounds of one site and the rule of its diffusivity scale.
+    """Read a site calibration record: two storage bounds of one site, the base of its extraction threshold
+    and the rule of its diffusivity scale.
 
     The record is a JSON object with schema_version, formulation_version, site, porosity_factor,
     extraction_threshold_factor and diffusivity_scale, and it names its own content in artifact_id. The
-    factors apply to every layer of every column of the site, with the hydraulic wilting point as the base
-    of the extraction threshold. Further keys (the fitting period, the observations, the objective) are
-    kept as provenance. An optional key precipitation (product, effective_rainfall) names the rain input
-    of the fit, because a fitted bound belongs to the site under one rain input.
+    factors apply to every layer of every column of the site. A version-2 record names the base of the
+    extraction threshold in extraction_threshold_base: "reference" multiplies the threshold of the reference
+    run, which carries the dry factor of the reference artifact in the upper layers, and "wilting-point" the
+    hydraulic wilting point of every layer. A version-1 record states no base and has the wilting-point base.
+    Further keys (the fitting period, the observations, the objective) are kept as provenance. An optional key
+    precipitation (product, effective_rainfall) names the rain input of the fit, because a fitted bound belongs
+    to the site under one rain input.
     """
     record = json.loads(Path(path).read_text())
-    if record.get("schema_version") != SITE_CALIBRATION_VERSION or record.get("artifact_id") != canonical_id(record):
+    version = record.get("schema_version")
+    if version not in SITE_CALIBRATION_VERSIONS or record.get("artifact_id") != canonical_id(record):
         raise ValueError("Incompatible or modified site calibration record")
     if record.get("formulation_version") != FORMULATION_VERSION:
         raise ValueError("Site calibration formulation version differs; fit the site again")
     if not record.get("site"):
         raise ValueError("Site calibration record names no site")
+    if version == SITE_CALIBRATION_VERSIONS[0]:
+        # The schema fixes the base of a version-1 record, so a stated base would go unread.
+        if "extraction_threshold_base" in record:
+            raise ValueError("A version-1 site calibration record cannot state extraction_threshold_base")
+        base = "wilting-point"
+    else:
+        base = record.get("extraction_threshold_base")
+        if base not in EXTRACTION_THRESHOLD_OPTIONS:
+            raise ValueError(f"extraction_threshold_base must be one of {EXTRACTION_THRESHOLD_OPTIONS}")
     values = dict(porosity_factor=float(record["porosity_factor"]),
                   extraction_threshold_factor=float(record["extraction_threshold_factor"]),
                   diffusivity_scale=record["diffusivity_scale"])
     validate_column_options(**values)
     # The rain input under which the site was fitted, when the record states it; the site workflow checks it.
-    return dict(values, artifact_id=record["artifact_id"], site=record["site"], precipitation=record.get("precipitation"))
+    return dict(values, artifact_id=record["artifact_id"], site=record["site"], precipitation=record.get("precipitation"),
+                extraction_threshold_base=base, schema_version=version)
 
 
 def load_calibration(path, reference_file=None, **fixed_settings):

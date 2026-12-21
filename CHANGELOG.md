@@ -1,5 +1,12 @@
 # Changelog
 
+## Site calibration record on the reference thresholds — 2026-12-21
+
+- Add version 2 of the site calibration record (`site-storage-bounds-v2`). It names the base of its extraction threshold in `extraction_threshold_base`: `"reference"` multiplies the threshold of the reference run, which carries the dry factor of the reference artifact in the upper 300 mm, and `"wilting-point"` the hydraulic wilting point of every layer. The site factor acts after the dry factor and keeps the threshold below 0.999 of the porosity in use, as the column solver already did when both settings were given. A version-1 record is read as before and starts from the wilting point; a version-1 record that states a base is refused, because the schema fixes it.
+- The record sets the base of its own scenario whatever the options of the call, as version 1 did; `model.extraction_threshold` sets the base of the scenario `default`.
+- A scenario with a site record writes `extraction_threshold` on either base (`extraction_threshold_calibrated` in the paired product), so the base can be read from the product. Runs without a record keep their attributes, and a version-1 record gives the same values and attributes as before.
+- The product check of the site workflow requires the calibrated scenario to start from the base of its record: a dry factor of 1 on the wilting-point base, and the dry factor of the scenario `default` when both scenarios start from the reference thresholds.
+
 ## Corrections to the rebuild of a package after an independent read — 2026-12-19
 
 - A rebuilt product no longer keeps the attribute `reconstruction_partition` of its source. The attribute is written for a partition other than the default only, so a package made as one series and rebuilt under the default rule carried the label `"none"` on values of the split reconstruction. The values were right; the label was wrong.

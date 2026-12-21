@@ -1,9 +1,9 @@
 """
 Script: test_site_adjustments.py
-Objective: Verify the site adjustments of the soil column (porosity factor, extraction-threshold factor, retention-curve diffusivity scale, wilting-point threshold base), their records, and their passage through the gridded run and the paired product.
+Objective: Verify the site adjustments of the soil column (porosity factor, extraction-threshold factor, retention-curve diffusivity scale, wilting-point threshold base), their records with either threshold base, and their passage through the gridded run and the paired product.
 Author: Yi Yu (with assistance from Claude)
 Created: 2026-12-19
-Last updated: 2026-12-19
+Last updated: 2026-12-21
 Inputs: Synthetic soil columns and forcing; the offline demo inputs.
 Outputs: Pytest assertions.
 Usage: pytest tests/swb/test_site_adjustments.py
@@ -20,8 +20,8 @@ import xarray as xr
 from pysweb.demo import run_demo
 from pysweb.swb import formulation
 from pysweb.swb.conservative import column_kernel
-from pysweb.swb.formulation import (FORMULATION_VERSION, SITE_CALIBRATION_VERSION, adjusted_porosity, adjusted_threshold,
-    canonical_id, extraction_thresholds, load_site_calibration, retention_length)
+from pysweb.swb.formulation import (FORMULATION_VERSION, SITE_CALIBRATION_VERSION, SITE_CALIBRATION_VERSIONS, adjusted_porosity,
+    adjusted_threshold, canonical_id, extraction_thresholds, load_site_calibration, retention_length)
 from pysweb.swb.solver import _compute_root_distribution_beta, soil_water_balance_1d
 
 BOTTOMS = np.array([50., 150., 300., 600., 1000.])
@@ -56,8 +56,11 @@ def forcing(days=240, seed=3):
 def record(tmp_path, **changes):
     content = dict(schema_version=SITE_CALIBRATION_VERSION, formulation_version=FORMULATION_VERSION, site="site",
                    porosity_factor=1.12, extraction_threshold_factor=.6, diffusivity_scale="retention-curve",
+                   extraction_threshold_base="wilting-point",
                    fitted_on=["2016-01-01", "2020-12-31"], objective="correlation, variability and level")
     content.update(changes)
+    # A key set to None is left out, as a version-1 record leaves out the threshold base.
+    content = {key: value for key, value in content.items() if value is not None}
     content["artifact_id"] = canonical_id(content)
     path = tmp_path / "site-calibration.json"
     path.write_text(json.dumps(content))
@@ -97,9 +100,13 @@ def test_retention_length_is_the_diffusivity_of_the_campbell_curve():
     np.testing.assert_allclose(lengths, retention_length(por, fc, b, THICK))
 
 
-@pytest.mark.parametrize("f_por,f_dry", [(1.12, .6), (.85, 1.25), (1., .4), (1.3, 1.)])
-def test_adjusted_column_equals_the_direct_kernel_call(f_por, f_dry):
-    """The options give the column of the station-pixel fits: the fitted values keep their meaning."""
+@pytest.mark.parametrize("f_por,f_dry,c_dry", [(1.12, .6, 1.), (.85, 1.25, 1.), (1., .4, 1.), (1.3, 1., 1.), (1.12, .6, .3), (.85, 1.25, .25)])
+def test_adjusted_column_equals_the_direct_kernel_call(f_por, f_dry, c_dry):
+    """The options give the column of the station-pixel fits: the fitted values keep their meaning.
+
+    With a dry factor below one (the reference base of a version-2 record), the site factor multiplies the
+    threshold that already carries the dry factor in the upper layers.
+    """
     props = column()
     times, rain, et, tr = forcing()
     por0, wp, awc = props["porosity"], props["wilting_point"], props["available_water_capacity"]
@@ -107,12 +114,13 @@ def test_adjusted_column_equals_the_direct_kernel_call(f_por, f_dry):
     fc = wp + awc
     length = float(np.average(b * (33. * 101.97 * np.power(fc / por0, b)) / por0, weights=THICK))
     por = np.clip(por0 * f_por, fc + .01, .95)
-    dry = np.minimum(extraction_thresholds(wp, BOTTOMS, 1.) * f_dry, .999 * por)
+    dry = np.minimum(extraction_thresholds(wp, BOTTOMS, c_dry) * f_dry, .999 * por)
     roots = _compute_root_distribution_beta({"layer_depth": BOTTOMS}, beta=.96, max_root_depth_mm=1000.)
     states, budgets, valid, final = column_kernel(rain, et, np.minimum(tr, et), fc.copy(), por, wp, b, ks, THICK, dry,
                                                   por.copy(), roots, length, True, 1., .5, 25., 5., False)
     result = soil_water_balance_1d(rain, et, dict(props, porosity_factor=f_por, extraction_threshold_factor=f_dry,
-                                                  diffusivity_scale="retention-curve"), times, transpiration_data=tr)
+                                                  diffusivity_scale="retention-curve", dry_reference_factor=c_dry),
+                                   times, transpiration_data=tr)
     np.testing.assert_array_equal(result.to_numpy(), states)
     np.testing.assert_array_equal(result.attrs["final_state"], final)
     np.testing.assert_array_equal(result.attrs["water_balance"]["actual_et"], budgets[:, 1])
@@ -182,7 +190,14 @@ def test_site_calibration_record_is_checked(tmp_path):
     path, content = record(tmp_path)
     loaded = load_site_calibration(path)
     assert loaded == dict(porosity_factor=1.12, extraction_threshold_factor=.6, diffusivity_scale="retention-curve",
-                          artifact_id=content["artifact_id"], site="site", precipitation=None)
+                          artifact_id=content["artifact_id"], site="site", precipitation=None,
+                          extraction_threshold_base="wilting-point", schema_version="site-storage-bounds-v2")
+    # A version-1 record (19 December 2026) is read as before: it states no base and starts from the wilting point.
+    first, content = record(tmp_path, schema_version="site-storage-bounds-v1", extraction_threshold_base=None)
+    assert load_site_calibration(first) == dict(loaded, artifact_id=content["artifact_id"], schema_version="site-storage-bounds-v1")
+    assert SITE_CALIBRATION_VERSIONS == ("site-storage-bounds-v1", "site-storage-bounds-v2")
+    reference, content = record(tmp_path, extraction_threshold_base="reference")
+    assert load_site_calibration(reference)["extraction_threshold_base"] == "reference"
     stated, _ = record(tmp_path, precipitation=dict(product="gsmap-v8-gauge-adjusted", effective_rainfall="none"))
     assert load_site_calibration(stated)["precipitation"] == dict(product="gsmap-v8-gauge-adjusted", effective_rainfall="none")
     path, content = record(tmp_path)
@@ -192,7 +207,12 @@ def test_site_calibration_record_is_checked(tmp_path):
         load_site_calibration(path)
     for changes, message in [(dict(formulation_version="swb-implicit-depth-extraction-2p-v4"), "formulation version"),
                              (dict(schema_version="other"), "Incompatible"), (dict(porosity_factor=2.5), "porosity_factor"),
-                             (dict(site=""), "names no site"), (dict(diffusivity_scale="none"), "diffusivity_scale")]:
+                             (dict(site=""), "names no site"), (dict(diffusivity_scale="none"), "diffusivity_scale"),
+                             (dict(extraction_threshold_base=None), "extraction_threshold_base must be"),
+                             (dict(extraction_threshold_base="gssm"), "extraction_threshold_base must be"),
+                             (dict(schema_version="site-storage-bounds-v1"), "version-1 site calibration record cannot"),
+                             (dict(schema_version="site-storage-bounds-v1", extraction_threshold_base="reference"),
+                              "version-1 site calibration record cannot")]:
         other, _ = record(tmp_path, **changes)
         with pytest.raises(ValueError, match=message):
             load_site_calibration(other)
@@ -335,6 +355,56 @@ def test_wilting_point_base_ignores_the_reference_factor(tmp_path, monkeypatch):
         assert fitted.attrs["dry_reference_factor"] == 1. and fitted.attrs["wet_reference_factor"] == 1.
         for name in direct.data_vars:
             np.testing.assert_array_equal(fitted[name].values, direct[name].values, err_msg=name)
+
+
+def test_reference_base_record_scales_the_reference_threshold(tmp_path, monkeypatch):
+    """A version-2 record on the reference base keeps the dry factor of the artifact under its own factor."""
+    runner = import_module("pysweb.swb.run")
+    reference, inputs, arguments = demo_inputs(tmp_path)
+    # A demand large enough to dry the column, so that the extraction threshold acts.
+    for key in ("et", "transpiration"):
+        with xr.open_dataset(arguments[key]) as ds:
+            strong = (ds * 40.).load()
+        strong.to_netcdf(tmp_path / f"{key}_strong.nc")
+        arguments[key] = str(tmp_path / f"{key}_strong.nc")
+    monkeypatch.setattr(runner, "reference_properties", lambda path: dict(dry_reference_factor=.3, wet_reference_factor=1.2))
+    path, content = record(tmp_path, extraction_threshold_base="reference")
+    site = runner.run_swb_workflow(**arguments, output_dir=str(tmp_path / "site"), site_calibration_file=str(path))
+    # The same factors given as options on the reference base: the record and the options are the same run.
+    explicit = runner.run_swb_workflow(**arguments, output_dir=str(tmp_path / "explicit"), porosity_factor=1.12,
+                                       extraction_threshold_factor=.6, diffusivity_scale="retention-curve")
+    # An option of the call does not replace the base that the record names.
+    overridden = runner.run_swb_workflow(**arguments, output_dir=str(tmp_path / "overridden"), site_calibration_file=str(path),
+                                         extraction_threshold="wilting-point")
+    # The version-1 record with the same factors starts from the wilting point of every layer.
+    first, _ = record(tmp_path, schema_version="site-storage-bounds-v1", extraction_threshold_base=None)
+    wilting = runner.run_swb_workflow(**arguments, output_dir=str(tmp_path / "wilting"), site_calibration_file=str(first))
+    with xr.open_dataset(site) as fitted, xr.open_dataset(explicit) as direct, xr.open_dataset(overridden) as same, \
+            xr.open_dataset(wilting) as base:
+        for name in direct.data_vars:
+            np.testing.assert_array_equal(fitted[name].values, direct[name].values, err_msg=name)
+            np.testing.assert_array_equal(same[name].values, fitted[name].values, err_msg=name)
+        assert fitted.attrs["dry_reference_factor"] == .3 and fitted.attrs["wet_reference_factor"] == 1.2
+        assert fitted.attrs["extraction_threshold"] == "reference" and fitted.attrs["site_calibration_id"] == content["artifact_id"]
+        assert "extraction_threshold" not in direct.attrs
+        assert base.attrs["dry_reference_factor"] == 1. and base.attrs["extraction_threshold"] == "wilting-point"
+        # The lower thresholds of the upper layers let the roots take more water than on the wilting-point base.
+        assert float(fitted.actual_transpiration.sum()) > float(base.actual_transpiration.sum())
+
+
+def test_paired_product_names_the_threshold_base_of_each_scenario(tmp_path, monkeypatch):
+    from pysweb.swb.paired import run_default_and_calibrated
+    runner = import_module("pysweb.swb.run")
+    monkeypatch.setattr(runner, "reference_properties", lambda path: dict(dry_reference_factor=.4, wet_reference_factor=1.1))
+    reference, inputs, arguments = demo_inputs(tmp_path)
+    arguments["date_range"] = [arguments.pop("start_date"), arguments.pop("end_date")]
+    path, content = record(tmp_path, extraction_threshold_base="reference")
+    product = run_default_and_calibrated(**arguments, output_dir=tmp_path / "paired", site_calibration_file=path)
+    with xr.open_dataset(product) as ds:
+        assert ds.attrs["extraction_threshold_calibrated"] == "reference" and "extraction_threshold_default" not in ds.attrs
+        assert ds.attrs["dry_reference_factor_calibrated"] == ds.attrs["dry_reference_factor_default"] == .4
+        assert ds.attrs["wet_reference_factor_calibrated"] == 1.1
+        assert ds.attrs["site_calibration_id_calibrated"] == content["artifact_id"]
 
 
 def test_paired_product_holds_default_and_site_scenarios(tmp_path):

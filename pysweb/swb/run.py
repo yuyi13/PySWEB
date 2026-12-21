@@ -4,7 +4,7 @@ Script: run.py
 Objective: Run serial or parallel gridded SWB simulations using the shared soil-water solver.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-04-17
-Last updated: 2026-12-19
+Last updated: 2026-12-21
 Inputs: Forcing and soil NetCDFs, simulation dates, model settings and optional calibration or parameter files.
 Outputs: A NetCDF of soil moisture, final states, water budgets and quality flags, plus a provenance manifest.
 Usage: pysweb swb-run --help
@@ -128,7 +128,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--extraction-threshold-factor", type=float, default=1., help="Site factor on the extraction threshold of every layer.")
     parser.add_argument("--diffusivity-scale", choices=DIFFUSIVITY_SCALE_OPTIONS, default="fixed",
                         help="Diffusivity scale: the scalar diff_factor, or the retention-curve length of each column.")
-    parser.add_argument("--site-calibration-file", help="JSON record of a site calibration (storage bounds and diffusivity rule); it sets the three options above and the wilting-point base.")
+    parser.add_argument("--site-calibration-file", help="JSON record of a site calibration (storage bounds and diffusivity rule); it sets the three options above and the base of the extraction threshold (the wilting point for a version-1 record).")
     parser.add_argument("--max-root-depth", type=float, default=1000., help="Fixed maximum root depth in mm.")
     parser.add_argument("--root-beta", type=float, default=DEFAULT_ROOT_BETA, help="Root distribution beta parameter.")
     parser.add_argument("--drainage-slope", type=float, default=0.5, help="Drainage slope parameter.")
@@ -417,10 +417,11 @@ def run_swb_workflow(**workflow_kwargs) -> Path | None:
         if args.calibration_file or args.param_grid:
             raise ValueError("A site calibration cannot be combined with a calibration file or a parameter grid")
         site_calibration = load_site_calibration(args.site_calibration_file)
-        # The record sets the bound factors and the diffusivity rule; its thresholds start from the wilting point.
+        # The record sets the bound factors, the diffusivity rule and the base of its thresholds, whatever the
+        # options of the call: a version-1 record starts from the wilting point, a version-2 record names its base.
         for key in ("porosity_factor", "extraction_threshold_factor", "diffusivity_scale"):
             setattr(args, key, site_calibration[key])
-        args.extraction_threshold = "wilting-point"
+        args.extraction_threshold = site_calibration["extraction_threshold_base"]
     validate_column_options(args.porosity_factor, args.extraction_threshold_factor, args.diffusivity_scale)
     if args.extraction_threshold not in EXTRACTION_THRESHOLD_OPTIONS:
         raise ValueError(f"extraction_threshold must be one of {EXTRACTION_THRESHOLD_OPTIONS}")
@@ -830,7 +831,8 @@ def run_swb_workflow(**workflow_kwargs) -> Path | None:
         attrs["diffusivity_factor"] = args.diff_factor
     attrs.update(formulation)
     attrs.update(threshold_factors)
-    if args.extraction_threshold != "reference":
+    if args.extraction_threshold != "reference" or site_calibration is not None:
+        # A run on the reference base without a site record keeps its former attributes.
         attrs["extraction_threshold"] = args.extraction_threshold
     if args.porosity_factor != 1.:
         attrs["physical_upper_bound"] = "hydraulic_porosity_times_site_factor"

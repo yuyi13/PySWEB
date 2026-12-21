@@ -1,5 +1,13 @@
 # Migration to the maintained package
 
+## Site calibration record on the reference thresholds (21 December 2026)
+
+Existing configurations and version-1 site records need no change and give the same values as before; a scenario with a site record now also writes `extraction_threshold` on the reference base. The package code changes, so every stage receipt made under an earlier source is stale.
+
+- To fit a site on the reference thresholds, write a version-2 record (`schema_version = "site-storage-bounds-v2"`) with `extraction_threshold_base = "reference"`. The fit must then use the dry factor of the site's reference artifact (`dry_reference_factor` of `reference_properties`), applied with the depth weights of `extraction_thresholds` before the site factor, or the fitted factor loses its meaning.
+- A version-2 record with `extraction_threshold_base = "wilting-point"` is the version-1 record under another schema; its content, and so its `artifact_id`, differs.
+- A record states its base for its own scenario only: the scenario `default` keeps `model.extraction_threshold` of the configuration.
+
 ## Corrections to the rebuild of a package (19 December 2026)
 
 Existing configurations need no change and give the same values as before. Four behaviours differ: a rebuild stops when stored NDVI values would be lost; a rebuild plan whose destination or working folder lies inside the package it reads is refused; an unknown `forcing.reconstruction.partition` is refused when the configuration is read; and `partition = "development"` written out has the science identity of an absent key, so the stage receipts of a run that wrote the default out are stale. A product rebuilt before this correction from a package made as one series, under the default rule, carries `reconstruction_partition = "none"` on split values; the rule that was used is in `rule.partition` of its `provenance/forcing-rebuild.json`.

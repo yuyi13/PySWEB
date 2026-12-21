@@ -1,9 +1,9 @@
 """
 Script: test_site_calibration_workflow.py
-Objective: Verify that a site calibration record, the wilting-point threshold base and the precipitation settings pass through the configuration, the native workflow, the site workflow identity and the rebuild of a package.
+Objective: Verify that a site calibration record (either threshold base, and the version-1 record), the wilting-point threshold base and the precipitation settings pass through the configuration, the native workflow, the site workflow identity and the rebuild of a package.
 Author: Yi Yu (with assistance from Claude)
 Created: 2026-12-19
-Last updated: 2026-12-19
+Last updated: 2026-12-21
 Inputs: Small synthetic UTM retrieval product, geographic rain and custom hydraulic data; the synthetic package of test_site_rebuild.
 Outputs: Pytest assertions.
 Usage: python -m pytest tests/workflows/test_site_calibration_workflow.py
@@ -31,8 +31,11 @@ from tests.workflows.test_site_rebuild import footprint, seal, write_package
 
 def site_record(folder, name="site-calibration.json", **changes):
     content = dict(schema_version=SITE_CALIBRATION_VERSION, formulation_version=FORMULATION_VERSION, site="site",
-                   porosity_factor=1.1, extraction_threshold_factor=.7, diffusivity_scale="retention-curve")
+                   porosity_factor=1.1, extraction_threshold_factor=.7, diffusivity_scale="retention-curve",
+                   extraction_threshold_base="wilting-point")
     content.update(changes)
+    # A key set to None is left out, as a version-1 record leaves out the threshold base.
+    content = {key: value for key, value in content.items() if value is not None}
     content["artifact_id"] = canonical_id(content)
     path = folder / name
     path.write_text(json.dumps(content))
@@ -364,6 +367,60 @@ def test_site_product_validation_binds_the_record(tmp_path):
     changed['config_values']['model'].pop('site_calibration_file')
     with pytest.raises(AssertionError):
         validate_product(changed)
+
+
+def test_site_product_validation_binds_the_threshold_base(tmp_path, monkeypatch):
+    """A record on the reference base passes only for a product whose calibrated scenario kept the dry factor."""
+    import netCDF4
+    import pysweb.swb.run
+    from pysweb.site_workflow import validate_product
+    # A reference artifact with a dry factor below one, as the sites of the model paper hold.
+    monkeypatch.setattr(pysweb.swb.run, 'reference_properties', lambda path: dict(dry_reference_factor=.4, wet_reference_factor=1.))
+    config, base = prepared(tmp_path)
+    config['run']['analysis_start'] = '2020-01-02'
+    record, content = site_record(tmp_path, site='native', extraction_threshold_base='reference')
+    config['model'].update(site_calibration_file=str(record))
+    run_config(config, stages=['preprocess', 'run'])
+    plan = dict(base=str(base), config_values=config, development_end='2020-01-04', site_key='native')
+    validate_product(plan)
+    product = base / 'products/SWEB_RZSM.nc'
+    with xr.open_dataset(product) as ds:
+        assert ds.attrs['extraction_threshold_calibrated'] == 'reference' and ds.attrs['dry_reference_factor_calibrated'] == .4
+        assert 'extraction_threshold_default' not in ds.attrs and ds.attrs['dry_reference_factor_default'] == .4
+    # A product whose calibrated scenario names another base, or lacks the dry factor, is refused.
+    for key, value in (('extraction_threshold_calibrated', 'wilting-point'), ('dry_reference_factor_calibrated', 1.)):
+        with netCDF4.Dataset(product, 'a') as handle:
+            original = handle.getncattr(key)
+            handle.setncattr(key, value)
+        with pytest.raises(AssertionError):
+            validate_product(plan)
+        with netCDF4.Dataset(product, 'a') as handle:
+            handle.setncattr(key, original)
+    validate_product(plan)
+
+
+def test_version_one_record_runs_on_the_wilting_point_base(tmp_path):
+    """The records of 19 December 2026 stay valid: the calibrated scenario starts from the wilting point."""
+    from pysweb.site_workflow import validate_product
+    config, base = prepared(tmp_path)
+    config['run']['analysis_start'] = '2020-01-02'
+    record, content = site_record(tmp_path, site='native', schema_version='site-storage-bounds-v1',
+                                  extraction_threshold_base=None)
+    assert 'extraction_threshold_base' not in content
+    config['model'].update(site_calibration_file=str(record))
+    run_config(config, stages=['preprocess', 'run'])
+    plan = dict(base=str(base), config_values=config, development_end='2020-01-04', site_key='native')
+    validate_product(plan)
+    product = base / 'products/SWEB_RZSM.nc'
+    with xr.open_dataset(product) as ds:
+        assert ds.attrs['extraction_threshold_calibrated'] == 'wilting-point'
+        assert ds.attrs['dry_reference_factor_calibrated'] == 1. and 'extraction_threshold_default' not in ds.attrs
+    # On the wilting-point base a dry factor below one would mean that the reference thresholds acted.
+    import netCDF4
+    with netCDF4.Dataset(product, 'a') as handle:
+        handle.setncattr('dry_reference_factor_calibrated', .4)
+    with pytest.raises(AssertionError):
+        validate_product(plan)
 
 
 def test_footprint_that_cannot_be_built_or_misses_the_chip_is_passed_over(tmp_path, monkeypatch):
