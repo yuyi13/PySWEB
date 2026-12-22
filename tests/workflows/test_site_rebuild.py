@@ -3,7 +3,7 @@ Script: test_site_rebuild.py
 Objective: Verify that the daily forcing of a site package is rebuilt from its scene fields exactly, changes only what the reconstruction rule decides, and is refused when the package, the plan or the result does not fit.
 Author: Yi Yu (with assistance from Claude)
 Created: 2026-12-18
-Last updated: 2026-12-19
+Last updated: 2026-12-21
 Inputs: A small synthetic package (retrieval product, provenance records, source container) written into a temporary folder.
 Outputs: Assertions on the rebuilt retrieval product and on the refusals.
 Usage: python -m pytest tests/workflows/test_site_rebuild.py
@@ -545,3 +545,87 @@ def test_unpassed_manifest_and_another_scene_catalogue_are_refused(tmp_path):
     unpassed['rebuild_from_package']['output_manifest_sha256'] = sha256(manifest)
     with pytest.raises(ValueError, match='not marked as passed'):
         site_rebuild.acquire(unpassed)
+
+
+LATER = '2020-09-20'
+
+
+def test_rebuild_may_start_later_than_its_package(tmp_path, monkeypatch):
+    # A precipitation product can begin after the first day of a package; the run then starts with it.
+    package, plan, _ = write_package(tmp_path)
+    footprint(package, monkeypatch)
+    base = Path(plan['base'])
+    site_rebuild.acquire(plan)
+    site_rebuild.retrieve(plan)
+    full_path = base/f'ssebop/et_daily_ssebop_{START}_{END}.nc'
+    with xr.open_dataset(full_path) as ds:
+        full = ds.load()
+    full_record = json.loads((base/'forcing-rebuild.json').read_text())
+    assert full_record['calendar'] == dict(package_start=START, start=START, end=END, leading_days_left_out=0,
+                                           reconstructed_on='calendar of the package')
+    assert 'rebuild_calendar' not in full.attrs
+    later = copy.deepcopy(plan)
+    later['config_values']['run']['start'] = LATER
+    assert len(site_rebuild.acquire(later)) == 3
+    outputs = site_rebuild.retrieve(later)
+    product = base/f'ssebop/et_daily_ssebop_{LATER}_{END}.nc'
+    assert product in outputs
+    record = json.loads((base/'forcing-rebuild.json').read_text())
+    assert record['passed'] and record['output_sha256'] == sha256(product)
+    assert record['calendar'] == dict(package_start=START, start=LATER, end=END, leading_days_left_out=19,
+                                      reconstructed_on='calendar of the package')
+    # The identity test and the change record still cover the calendar of the package.
+    assert record['identity'] == full_record['identity'] and record['change'] == full_record['change']
+    with xr.open_dataset(product) as ds:
+        cut = ds.load()
+    assert pd.DatetimeIndex(cut.time.values).equals(pd.date_range(LATER, END))
+    # Every kept day holds the value of the rebuild over the whole calendar, and all scenes stay, also earlier ones.
+    assert set(cut.data_vars) == set(full.data_vars)
+    for name in full.data_vars:
+        expected = full[name].sel(time=slice(LATER, END)) if 'time' in full[name].dims else full[name]
+        xr.testing.assert_identical(cut[name], expected)
+    assert pd.Timestamp(cut.scene_time.values[0]) < pd.Timestamp(LATER)
+    assert cut.attrs['rebuild_calendar'] == f'daily fields reconstructed from {START} and kept from {LATER}'
+    assert {key: value for key, value in cut.attrs.items() if key != 'rebuild_calendar'} == full.attrs
+    assert json.loads((base/'ssebop/low-demand-gaps.json').read_text()) == json.loads(full.attrs['low_demand_gap_json'])
+    # A value near the first kept day rests on a scene before it, so a reconstruction on the cut calendar differs.
+    assert np.isfinite(cut.etf_interp.isel(time=0).values).any()
+
+
+@pytest.mark.parametrize('start, end, message', [
+    ('2020-08-31', END, 'cannot start before its package'),
+    ('2020-10-02', END, 'cannot start after the first day of its analysis'),
+    (LATER, '2021-04-29', 'more than the reconstruction partition')])
+def test_rebuild_calendar_outside_the_package_is_refused(tmp_path, start, end, message):
+    package, plan, _ = write_package(tmp_path)
+    plan['config_values']['run'].update(start=start, end=end)
+    with pytest.raises(ValueError, match=message):
+        site_rebuild.acquire(plan)
+
+
+def test_rebuild_may_start_on_the_first_day_of_its_analysis(tmp_path):
+    package, plan, _ = write_package(tmp_path)
+    plan['config_values']['run']['start'] = '2020-10-01'
+    assert len(site_rebuild.acquire(plan)) == 3
+
+
+def test_later_start_is_part_of_the_science_identity(tmp_path):
+    package, plan, _ = write_package(tmp_path)
+    later = copy.deepcopy(plan)
+    later['config_values']['run']['start'] = LATER
+    assert science_identity(later) != science_identity(plan)
+
+
+def test_written_product_refuses_days_that_do_not_fit(tmp_path):
+    package, plan, demand = write_package(tmp_path)
+    product = package/'products/SSEBop_ET.nc'
+    calendar = pd.date_range(START, END)
+    fields = site_rebuild.daily_fields(product, calendar, reconstruction=RULE, development_end=BOUNDARY, demand=demand)
+    with pytest.raises(ValueError, match='does not hold the days of the output'):
+        site_rebuild.write_product(product, tmp_path/'new.nc', fields, {}, first_day=19)
+    with pytest.raises(ValueError, match='does not hold the days of the output'):
+        site_rebuild.write_product(product, tmp_path/'new.nc', fields.isel(time=slice(19, None)), {})
+    for outside in (len(calendar), -1):
+        with pytest.raises(ValueError, match='outside the product calendar'):
+            site_rebuild.write_product(product, tmp_path/'new.nc', fields, {}, first_day=outside)
+    assert not (tmp_path/'new.nc').exists()

@@ -1,5 +1,13 @@
 # Changelog
 
+## Later first day of a rebuilt run — 2026-12-21
+
+- A plan with `rebuild_from_package` may set `run.start` later than the first day of its package, up to `run.analysis_start`; `run.end` stays the last day of the package. The purpose is a precipitation product that begins after the package does (GSMaP begins on 1 January 1998), so that no record mixes two precipitation products. A start before the package, a start after `run.analysis_start` and another last day are refused when the package is verified.
+- The daily fields are reconstructed on the calendar of the package, as before, and then cut to the days of the plan. A kept day therefore holds the value that the full scene record gives it, also where that value rests on a scene before the new first day. The identity test, the change record and the gap decisions cover the calendar of the package. All scene fields stay in the product.
+- `forcing-rebuild.json` holds `calendar` (first day of the package, first and last day of the run, number of leading days left out); a product that was cut carries the attribute `rebuild_calendar`.
+- `site_rebuild.write_product` takes `first_day` and refuses a variable whose time dimension is not its leading one.
+- Not yet merged: branch `feat/rebuild-later-start-20261221`; the merge waits for Yi Yu's word.
+
 ## Corrections to the rebuild of a package after an independent read — 2026-12-19
 
 - A rebuilt product no longer keeps the attribute `reconstruction_partition` of its source. The attribute is written for a partition other than the default only, so a package made as one series and rebuilt under the default rule carried the label `"none"` on values of the split reconstruction. The values were right; the label was wrong.
