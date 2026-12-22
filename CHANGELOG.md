@@ -6,7 +6,7 @@
 - The daily fields are reconstructed on the calendar of the package, as before, and then cut to the days of the plan. A kept day therefore holds the value that the full scene record gives it, also where that value rests on a scene before the new first day. The identity test, the change record and the gap decisions cover the calendar of the package. All scene fields stay in the product.
 - `forcing-rebuild.json` holds `calendar` (first day of the package, first and last day of the run, number of leading days left out); a product that was cut carries the attribute `rebuild_calendar`.
 - `site_rebuild.write_product` takes `first_day` and refuses a variable whose time dimension is not its leading one.
-- Not yet merged: branch `feat/rebuild-later-start-20261221`; the merge waits for Yi Yu's word.
+- Merged into `main` on 22 December 2026 together with the site calibration record below.
 
 ## Site calibration record on the reference thresholds — 2026-12-21
 
