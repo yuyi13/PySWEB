@@ -3,7 +3,7 @@ Script: site_workflow.py
 Objective: Compose resumable site stages around the maintained scientific APIs.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-23
-Last updated: 2026-12-19
+Last updated: 2026-12-21
 Inputs: Portable site JSON plan, scientific TOML, immutable inputs and observations.
 Outputs: Stage receipts, validated products, evaluation, figures and site manifests.
 Usage: python workflows/run_site.py --plan site.json --stages compute
@@ -622,6 +622,13 @@ def validate_product(plan):
             assert float(ds.attrs['porosity_factor_calibrated']) == record['porosity_factor']
             assert float(ds.attrs['extraction_threshold_factor_calibrated']) == record['extraction_threshold_factor']
             assert ds.attrs['diffusivity_scale_calibrated'] == record['diffusivity_scale']
+            # The thresholds of the scenario start from the base that the record names.
+            assert ds.attrs['extraction_threshold_calibrated'] == record['extraction_threshold_base']
+            if record['extraction_threshold_base'] == 'wilting-point':
+                assert float(ds.attrs['dry_reference_factor_calibrated']) == 1.
+            elif 'extraction_threshold_default' not in ds.attrs:
+                # Both scenarios start from the reference thresholds and so share the dry factor of the artifact.
+                assert ds.attrs['dry_reference_factor_calibrated'] == ds.attrs['dry_reference_factor_default']
         else:
             assert ds.attrs['scenarios'] == 'default'
             assert not any(n.endswith('_calibrated') for n in ds.data_vars)
