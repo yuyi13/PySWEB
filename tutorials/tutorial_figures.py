@@ -28,6 +28,8 @@ FILL_ALPHA = 0.60
 FONT_SIZE = 10
 PANEL_LABEL_SIZE = 14
 WIDTH = 7.5
+# Left margin as a share of the width: room for an axis title of 2 lines.
+LEFT = 0.125
 DPI = 300
 
 
@@ -93,7 +95,7 @@ def storage(frame: pd.DataFrame, layer_bottoms_mm) -> pd.Series:
     return (layer_table(frame) * thickness).sum(axis=1)
 
 
-def draw_panels(panels, figure: Path, panel_height: float = 2.05, shared_legend: bool = False) -> Path:
+def draw_panels(panels, figure: Path, panel_height: float = 1.7, shared_legend: bool = False) -> Path:
     """Stacked panels over one time axis, each with its legend below it.
 
     With `shared_legend`, the panels show the same series in the same colours,
@@ -110,6 +112,8 @@ def draw_panels(panels, figure: Path, panel_height: float = 2.05, shared_legend:
 
     count = len(panels)
     fig, axes = plt.subplots(count, 1, figsize=(WIDTH, panel_height * count + 0.35), sharex=True, squeeze=False)
+    fig.subplots_adjust(left=LEFT, right=0.985, top=1 - 0.30 / fig.get_figheight(),
+                        bottom=0.92 / fig.get_figheight(), hspace=0.30 if shared_legend else 0.58)
     shared = {}
     for index, (axis, panel) in enumerate(zip(axes[:, 0], panels)):
         handles = []
@@ -128,7 +132,7 @@ def draw_panels(panels, figure: Path, panel_height: float = 2.05, shared_legend:
             axis.set_ylim(bottom=0)
         # The panel label sits outside the panel, at its upper left corner.
         axis.annotate(
-            f"({chr(97 + index)})", xy=(0, 1), xycoords="axes fraction", xytext=(-42, 6),
+            f"({chr(97 + index)})", xy=(0, 1), xycoords="axes fraction", xytext=(-(LEFT * WIDTH * 72 - 4), 6),
             textcoords="offset points", fontsize=PANEL_LABEL_SIZE, va="bottom", ha="left",
         )
         if shared_legend:
@@ -138,8 +142,12 @@ def draw_panels(panels, figure: Path, panel_height: float = 2.05, shared_legend:
             if index < count - 1:
                 continue
             handles = list(shared.values())
+        # The legend sits a fixed distance below its panel: below the tick
+        # labels and the year of the last panel, close under the others.
+        height = axis.get_position().height * fig.get_figheight()
         axis.legend(
-            handles=handles, loc="upper center", bbox_to_anchor=(0.5, -0.30 if index == count - 1 else -0.12),
+            handles=handles, loc="upper center",
+            bbox_to_anchor=(0.5, -(0.50 if index == count - 1 else 0.14) / height),
             ncol=len(handles), frameon=False, handlelength=1.8, columnspacing=1.4, handletextpad=0.5,
         )
     last = axes[-1, 0]
@@ -152,8 +160,6 @@ def draw_panels(panels, figure: Path, panel_height: float = 2.05, shared_legend:
         last.xaxis.set_major_formatter(mdates.DateFormatter("%-d %b"))
     last.set_xlabel(str(span[0].year))
     fig.align_ylabels(axes[:, 0])
-    fig.subplots_adjust(left=0.105, right=0.985, top=1 - 0.30 / fig.get_figheight(),
-                        bottom=0.92 / fig.get_figheight(), hspace=0.28 if shared_legend else 0.50)
     fig.savefig(figure, dpi=DPI)
     plt.close(fig)
     return figure
@@ -167,16 +173,16 @@ def draw_water_balance(output: Path, figure: Path, layer_bottoms_mm) -> Path:
     names = layer_names(layer_bottoms_mm)
     panels = [
         {
-            "label": "Rain (mm day$^{-1}$)",
+            "label": "Rain\n(mm day$^{-1}$)",
             "bars": [("Rain entering the soil", frame["infiltration"], BLUE)],
         },
         {
-            "label": "ET (mm day$^{-1}$)",
+            "label": "ET\n(mm day$^{-1}$)",
             "fills": [("Unmet demand", frame["actual_et"], requested, ORANGE)],
             "lines": [("Requested ET", requested, SLATE), ("Realised ET", frame["actual_et"], RED)],
         },
         {
-            "label": "Soil moisture (m$^{3}$ m$^{-3}$)",
+            "label": "Soil moisture\n(m$^{3}$ m$^{-3}$)",
             "lines": [
                 (names[i], layers.iloc[:, i], LAYER_COLOURS[i % len(LAYER_COLOURS)])
                 for i in range(layers.shape[1])
@@ -194,12 +200,12 @@ def draw_two_soils(frames: dict, figure: Path, layer_bottoms_mm) -> Path:
     depth = f"0\u2013{layer_bottoms_mm[-1] / 1000:g} m"
     panels = [
         {
-            "label": "ET (mm day$^{-1}$)",
+            "label": "ET\n(mm day$^{-1}$)",
             "lines": [("Requested ET", requested, SLATE)]
             + [(name, frame["actual_et"], colour) for (name, frame), colour in zip(frames.items(), colours)],
         },
         {
-            "label": f"Soil water, {depth} (mm)",
+            "label": f"Soil water,\n{depth} (mm)",
             "lines": [
                 (name, storage(frame, layer_bottoms_mm), colour)
                 for (name, frame), colour in zip(frames.items(), colours)
@@ -217,11 +223,11 @@ def draw_rain_options(frames: dict, figure: Path, layer_bottoms_mm) -> Path:
     depth = f"0\u2013{layer_bottoms_mm[-1] / 1000:g} m"
     panels = [
         {
-            "label": "Rain entering the soil,\ncumulative (mm)",
+            "label": "Cumulative\nrain (mm)",
             "lines": [(labels[option], frames[option]["infiltration"].cumsum(), colours[option]) for option in labels],
         },
         {
-            "label": f"Soil water, {depth} (mm)",
+            "label": f"Soil water,\n{depth} (mm)",
             "lines": [
                 (labels[option], storage(frames[option], layer_bottoms_mm), colours[option]) for option in labels
             ],

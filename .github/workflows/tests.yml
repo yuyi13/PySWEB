@@ -1,9 +1,16 @@
 name: Tests
+
+# Runs the tests on Linux and macOS, with and without the compiled solver, then
+# builds the package, installs the wheel and runs the demonstration outside the
+# checkout.
+
 on:
   push:
   pull_request:
+
 permissions:
   contents: read
+
 jobs:
   test:
     strategy:
@@ -22,13 +29,33 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
           cache: pip
-      - run: python -m pip install -e ".[${{ matrix.extras }}]"
-      - run: python -m pytest -q
-      - run: python -m build
+
+      - name: Install the package
+        run: python -m pip install -e ".[${{ matrix.extras }}]"
+
+      # The tests cover the package, the command line, the tutorials and the layout.
+      - name: Tests
+        shell: bash
+        run: python -m pytest -q 2>&1 | tee pytest.log
+
+      # An annotation can be read without opening the log of the job.
+      - name: Report the failed tests
+        if: failure()
+        shell: bash
+        run: |
+          report=$(grep -E "^(FAILED|ERROR) " pytest.log | head -n 30 | cut -c1-400 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+          echo "::error title=pytest::${report}"
+
+      - name: Build the source distribution and the wheel
+        run: python -m build
+
       - name: Test the installed wheel outside the checkout
         shell: bash
         run: |
@@ -36,4 +63,6 @@ jobs:
           python -m pip install dist/*.whl
           cd "$RUNNER_TEMP"
           pysweb --help
+          pysweb --version
+          python -m pysweb --version
           pysweb demo --output-dir "$RUNNER_TEMP/pysweb-demo" --workers 2

@@ -1,0 +1,7 @@
+# Files of the source distribution beside those that setuptools finds itself.
+include CHANGELOG.md CITATION.cff
+prune tests
+prune tutorials
+prune pipeline
+prune docs/assets
+global-exclude __pycache__/* *.py[cod]

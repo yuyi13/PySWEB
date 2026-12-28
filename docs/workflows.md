@@ -2,23 +2,22 @@
 
 ## Shared configuration
 
-Use `pysweb workflow --config study.toml --dry-run` to check a configuration before execution. The committed TOML examples describe the accepted sections. Paths are relative to the TOML file, and dates are inclusive. Native outputs are `<run.root>/<run.name>/{inputs,ssebop,calibration_inputs,run_inputs,products}`; legacy runs retain `swb_inputs` and `swb`. Each run saves its resolved configuration. Study data can live on a separate filesystem.
+Use `pysweb workflow --config study.toml --dry-run` to check a configuration before execution. The TOML files in [`pipeline/global/`](../pipeline/global/README.md) describe the accepted sections. Paths are relative to the TOML file, and dates are inclusive. Native outputs are `<run.root>/<run.name>/{inputs,ssebop,calibration_inputs,run_inputs,products}`; legacy runs retain `swb_inputs` and `swb`. Each run saves its resolved configuration. Study data can live on a separate filesystem.
 
-The CLI and `notebooks/01_run_pysweb.ipynb` both call `load_config` and `run_config` in `pysweb.workflow`. Shell launchers use the same implementation:
+The command calls `load_config` and `run_config` in `pysweb.workflow`, and `--stages` selects the stages to run:
 
 ```bash
-bash workflows/ssebop_runner_landsat.sh --config study.toml
-bash workflows/sweb_domain_runner.sh --config study.toml
-bash spec/sweb_mlcons_runner.sh --config study.toml
+pysweb workflow --config study.toml --stages prepare,ssebop
+pysweb workflow --config study.toml --stages preprocess,calibrate,run
 ```
 
-Set `PYTHON` to the desired interpreter when using these launchers. They work from any working directory and do not use GNU `date` or embed institutional paths. The `spec` shell launcher follows the soil source in the configuration; set it explicitly to `mlcons` or `custom`.
+The command works from any working directory. `python -m pysweb workflow` is the same command for an interpreter that has the package on its path without the installed command. The soil source follows `[soil] source` in the configuration: `openlandmap`, `custom` or `mlcons` ([your own data](own-data.md)).
 
 ## Earth Engine and offline execution
 
 Run `earthengine authenticate` using your supported Earth Engine account. Set `run.gee_project` to a project you can use. The prepare stage requires internet access. OpenLandMap soil acquisition and remote reference SSM acquisition also require Earth Engine. No account or project is needed by the demo, custom/MLConstraints preprocessing with a local reference (or `skip_reference_ssm=True`), calibration of existing files, or the SWB simulation.
 
-On Gadi, download and preprocess online inputs on a network-enabled host. Submit local-data stages through your normal PBS environment, with `workers` matched to the CPU allocation. A configured OpenLandMap preprocess still needs network access: offline PBS jobs should begin at `calibrate,run` after preprocessing, or use local soil data. The run notebook keeps imports and execution toggles at the front and imports plotting dependencies only when diagnostics are enabled. No scheduler resources are requested automatically.
+On Gadi, download and preprocess online inputs on a network-enabled host. Submit local-data stages through your normal PBS environment, with `workers` matched to the CPU allocation. A configured OpenLandMap preprocess still needs network access: offline PBS jobs should begin at `calibrate,run` after preprocessing, or use local soil data. No scheduler resources are requested automatically.
 
 ## Individual stages and Python APIs
 
@@ -43,10 +42,10 @@ import pysweb
 pysweb.swb.preprocess(
     start_date="2024-01-01", end_date="2024-01-14",
     extent=[148.0, -35.02, 148.02, -35.0], sm_res=0.01,
-    rain_file="examples/outputs/demo/source/rain.nc", rain_var="precipitation",
-    et_file="examples/outputs/demo/source/et.nc", et_var="ET", transpiration_var="E_t",
-    soil_source="custom", soil_file="examples/outputs/demo/source/custom_soil.nc",
-    skip_reference_ssm=True, output_dir="examples/outputs/custom-prepared",
+    rain_file="outputs/demo/source/rain.nc", rain_var="precipitation",
+    et_file="outputs/demo/source/et.nc", et_var="ET", transpiration_var="E_t",
+    soil_source="custom", soil_file="outputs/demo/source/custom_soil.nc",
+    skip_reference_ssm=True, output_dir="outputs/custom-prepared",
 )
 ```
 
@@ -80,7 +79,7 @@ The [revised SWB contract](swb-formulation.md) defines fixed GSSM references, ph
 
 ## Resumable site composition
 
-See [the site workflow guide](../workflows/README.md) for portable individual stages, a local launcher and an explicit Gadi submission adapter. The existing numbered scripts remain compatible. The new composition adds verified restart receipts and observation/figure deliverables; all scientific kernels remain in the package. It prepares native soil caches during acquisition so subsequent computation can enforce offline execution.
+See [the station workflow guide](../pipeline/stations/README.md) for portable individual stages, a local launcher and an explicit Gadi submission adapter. The composition adds verified restart receipts and observation/figure deliverables; all scientific kernels remain in the package. It prepares native soil caches during acquisition so subsequent computation can enforce offline execution.
 
 For an uncalibrated actual-prefix experiment, set `run.analysis_start` explicitly. The native planner retains earlier actual dates as initialisation and the simulation continues across `run.holdout_start`. Existing defaults are unchanged when the new setting is absent.
 

@@ -1,0 +1,101 @@
+name: Publish
+
+# Builds the source distribution and the wheel of the Python package, checks
+# both with the demonstration, and keeps the files as artifacts of the run. A
+# run publishes only when it is started by hand with a destination. The files
+# then go to PyPI through trusted publishing, which needs no stored password
+# or token.
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish the built files"
+        type: choice
+        options: ["no", "testpypi", "pypi"]
+        default: "no"
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Source distribution and wheel
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # A release on PyPI is built from the tag that carries its version.
+      - name: Compare the version with the tag
+        if: github.event_name == 'workflow_dispatch' && inputs.publish == 'pypi'
+        run: |
+          version=$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")
+          test "${GITHUB_REF}" = "refs/tags/v${version}"
+
+      - name: Build and check the files
+        run: |
+          python -m pip install build twine
+          python -m build
+          python -m twine check dist/*
+
+      - name: Install the wheel and run the demonstration outside the checkout
+        run: |
+          python -m pip install dist/*.whl
+          cd "${RUNNER_TEMP}"
+          pysweb --version
+          pysweb demo --output-dir "${RUNNER_TEMP}/demo-wheel"
+
+      # The source distribution has to hold everything that an installation needs.
+      - name: Install the source distribution in a fresh environment and run the demonstration
+        run: |
+          python -m venv "${RUNNER_TEMP}/sdist-environment"
+          "${RUNNER_TEMP}/sdist-environment/bin/python" -m pip install dist/*.tar.gz
+          cd "${RUNNER_TEMP}"
+          "${RUNNER_TEMP}/sdist-environment/bin/pysweb" demo --output-dir "${RUNNER_TEMP}/demo-sdist"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/*
+
+  publish-testpypi:
+    name: Publish to TestPyPI
+    if: github.event_name == 'workflow_dispatch' && inputs.publish == 'testpypi'
+    needs: [build]
+    runs-on: ubuntu-latest
+    environment: testpypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+
+  publish-pypi:
+    name: Publish to PyPI
+    if: github.event_name == 'workflow_dispatch' && inputs.publish == 'pypi'
+    needs: [build]
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+
+      - uses: pypa/gh-action-pypi-publish@release/v1

@@ -1,0 +1,6 @@
+# Text files keep Unix line endings on every system.
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.pdf binary

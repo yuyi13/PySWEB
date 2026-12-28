@@ -1,11 +1,21 @@
 cff-version: 1.2.0
-message: "Please cite the software version or commit used in your analysis."
-title: "PySWEB: Soil Water-Energy Balance"
+message: "Please cite the software with the commit that you used, until the model description is published."
+title: "PySWEB: the Sydney Soil Water-Energy Balance model in Python"
 type: software
 authors:
   - family-names: Yu
     given-names: Yi
+    orcid: "https://orcid.org/0000-0002-1140-2713"
 version: 0.1.0
 license: MIT
 repository-code: "https://github.com/yuyi13/PySWEB"
 url: "https://github.com/yuyi13/PySWEB"
+keywords:
+  - evapotranspiration
+  - root-zone soil moisture
+  - soil water balance
+  - surface energy balance
+  - SSEBop
+  - Landsat
+  - remote sensing
+  - hydrology

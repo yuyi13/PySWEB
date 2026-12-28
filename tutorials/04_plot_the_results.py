@@ -8,7 +8,7 @@ Last updated: 2026-12-28
 Inputs: Synthetic daily rain and evapotranspiration and a synthetic soil, written by tutorial_data.py.
 Outputs: In the output folder: 04_plots/ (inputs, prepared inputs and results), 04_heatmap.png, 04_heatmap.csv, 04_time_series.png and 04_time_series.csv.
 Usage: python tutorials/04_plot_the_results.py [--output-dir DIR] [--workers N] [--quick]
-Dependencies: pysweb with matplotlib (python -m pip install "pysweb[plot]").
+Dependencies: pysweb with matplotlib (python -m pip install ".[plot]" in a clone of the repository).
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ def main() -> None:
     soil = dict(soil_file=str(tutorial_data.write_soil_netcdf(folder / "inputs" / "soil.nc")))
     output = tutorial_data.run_case(folder, "run", start, end, soil=soil, workers=args.workers)
     if not tutorial_figures.matplotlib_is_available():
-        print('The plots need matplotlib: python -m pip install "pysweb[plot]"')
+        print('The plots need matplotlib: python -m pip install ".[plot]" in a clone of the repository')
         return
 
     # Step 1: the heatmap. Each call below is the command line

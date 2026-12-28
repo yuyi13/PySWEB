@@ -1,70 +1,276 @@
 """
-Script: test_docs_and_notebooks.py
-Objective: Verify documented entrypoints, local links and notebook execution without remote services.
-Author: Yi Yu (with assistance from Codex)
+Script: test_layout.py
+Objective: Check the layout of the repository: its folders and guides, the links between them, the public text, and the files that must not change.
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-04-19
-Last updated: 2026-09-12
-Inputs: Repository documentation, notebooks, package source files and a stubbed demo runner.
-Outputs: Regression assertions.
-Usage: python -m pytest tests/package/test_docs_and_notebooks.py
-Dependencies: pytest; pysweb
+Last updated: 2026-12-28
+Inputs: The files of the repository; no network.
+Outputs: Pytest assertions.
+Usage: python -m pytest tests/layout -v
+Dependencies: pytest; Python standard library; PyYAML
 """
 
+from __future__ import annotations
+
 import ast
+import hashlib
 import json
-from pathlib import Path
 import re
+import tomllib
+from pathlib import Path
+
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 
+#: Pages that a visitor reads. Their relative links have to resolve.
+PAGES = [
+    ROOT / "README.md",
+    ROOT / "CONTRIBUTING.md",
+    ROOT / "CHANGELOG.md",
+    *sorted((ROOT / "docs").glob("*.md")),
+    *sorted((ROOT / "tutorials").glob("*.md")),
+    *sorted((ROOT / "pipeline").rglob("*.md")),
+]
 
-def test_documented_local_links_exist():
-    for path in [
-        ROOT / "README.md",
-        *ROOT.glob("docs/*.md"),
-        ROOT / "spec/README.md",
-        ROOT / "notebooks/README.md",
-    ]:
-        text = path.read_text()
-        for target in re.findall(r"\]\(([^)]+)\)", text):
-            if target.startswith(("https:", "http:", "#")):
+#: Records of earlier changes. They may name paths that no longer exist.
+RECORDS = {"CHANGELOG.md", "migration.md", "validation.md"}
+
+#: Paths of the layout before 28 December 2026.
+FORMER = ("workflows", "spec", "examples", "notebooks", "core", "docs/superpowers", "docs/assets/pysweb-logo.png")
+
+
+def sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def heading_anchors(page: Path) -> set[str]:
+    """The anchors that GitHub gives the headings of a Markdown page."""
+    anchors = set()
+    for line in page.read_text(encoding="utf-8").splitlines():
+        match = re.match(r"^#{1,6}\s+(.*)$", line)
+        if match:
+            anchors.add(re.sub(r"[^\w\- ]", "", match.group(1).strip().lower()).replace(" ", "-"))
+    return anchors
+
+
+def test_the_folders_of_a_model_repository_and_their_guides_exist() -> None:
+    expected = [
+        # the model
+        "pyproject.toml",
+        "pysweb/__init__.py",
+        "pysweb/__main__.py",
+        "pysweb/cli.py",
+        "pysweb/ssebop/api.py",
+        "pysweb/swb/solver.py",
+        "pysweb/soil/custom.py",
+        # tutorials
+        "tutorials/README.md",
+        "tutorials/tutorial_data.py",
+        "tutorials/tutorial_figures.py",
+        # pipeline
+        "pipeline/README.md",
+        "pipeline/global/README.md",
+        "pipeline/global/workflow.toml",
+        "pipeline/stations/README.md",
+        "pipeline/stations/run_site.sh",
+        "pipeline/stations/site-plan.example.json",
+        "pipeline/stations/hpc/gadi/submit_sites.py",
+        "pipeline/stations/hpc/gadi/verify_allocation.py",
+        "pipeline/stations/hpc/gadi/execution.example.json",
+        # guides and records
+        "README.md",
+        "README.pdf",
+        "CHANGELOG.md",
+        "CITATION.cff",
+        "CONTRIBUTING.md",
+        "LICENSE",
+        "docs/methods.md",
+        "docs/swb-formulation.md",
+        "docs/own-data.md",
+        "docs/migration.md",
+        "docs/validation.md",
+        "docs/pypi.md",
+        "docs/assets/recap/readme-banner-light.svg",
+        "docs/assets/recap/readme-banner-dark.svg",
+        "docs/assets/recap/recap-model.svg",
+        "docs/assets/recap/recap-pipeline.svg",
+        ".github/workflows/tests.yml",
+        ".github/workflows/publish.yaml",
+    ]
+    missing = [name for name in expected if not (ROOT / name).exists()]
+    assert missing == []
+
+
+def test_earlier_layouts_are_gone() -> None:
+    assert [name for name in FORMER if (ROOT / name).exists()] == []
+
+
+def test_relative_links_and_anchors_of_the_guides_resolve() -> None:
+    broken = []
+    for page in PAGES:
+        text = page.read_text(encoding="utf-8")
+        targets = re.findall(r"\]\(([^)\s]+)\)", text) + re.findall(r'(?:src|srcset|href)="([^"]+)"', text)
+        for target in targets:
+            if target.startswith(("http://", "https://", "mailto:")):
                 continue
-            assert (path.parent / target.split("#")[0]).exists(), f"{path}: {target}"
-    assert (ROOT / "docs/assets/pysweb-logo.png").exists()
+            name, _, fragment = target.partition("#")
+            destination = page if not name else (page.parent / name).resolve()
+            if not destination.exists():
+                broken.append(f"{page.relative_to(ROOT)}: {target}")
+            elif fragment and destination.suffix == ".md" and fragment not in heading_anchors(destination):
+                broken.append(f"{page.relative_to(ROOT)}: {target} (no such heading)")
+    assert broken == []
 
 
-def test_run_notebook_executes_as_offline_script(monkeypatch, tmp_path):
-    import pysweb.demo
+def test_guides_name_no_path_of_the_earlier_layout() -> None:
+    pattern = re.compile(r"(?<![\w/.-])(workflows|spec|examples|notebooks)/[\w.-]+")
+    found = []
+    for page in PAGES:
+        if page.name in RECORDS:
+            continue
+        for number, line in enumerate(page.read_text(encoding="utf-8").splitlines(), start=1):
+            for match in pattern.finditer(line):
+                # GitHub Actions keeps its files in .github/workflows, and the
+                # station guide names the adapter of an earlier source archive.
+                if ".github/" + match.group(0) in line or "workflows/hpc/gadi/" in line:
+                    continue
+                found.append(f"{page.relative_to(ROOT)}:{number}: {match.group(0)}")
+    assert found == []
 
-    called = []
-    monkeypatch.setattr(pysweb.demo, "run_demo", lambda output: called.append(output))
-    nb = json.loads((ROOT / "notebooks/01_run_pysweb.ipynb").read_text())
-    script = "\n".join(
-        "".join(cell["source"]) for cell in nb["cells"] if cell["cell_type"] == "code"
+
+def test_code_names_no_path_of_the_earlier_layout() -> None:
+    # pysweb/site_sources.py keeps its header (see the next test), and the Gadi
+    # adapter names the earlier adapter in the message of a job that stops.
+    allowed = {"pysweb/site_sources.py", "pipeline/stations/hpc/gadi/submit_sites.py"}
+    pattern = re.compile(r"(workflows/(run_site|evaluate_site|finalise_site|local|hpc|\d)|examples/|spec/|notebooks/)")
+    files = [
+        *(ROOT / "pysweb").rglob("*.py"),
+        *(ROOT / "tutorials").glob("*.py"),
+        *(ROOT / "pipeline").rglob("*.py"),
+        *(ROOT / "pipeline").rglob("*.sh"),
+        *(ROOT / "pipeline").rglob("*.toml"),
+    ]
+    found = [
+        f"{path.relative_to(ROOT)}: {match.group(0)}"
+        for path in files
+        if path.relative_to(ROOT).as_posix() not in allowed
+        for match in pattern.finditer(path.read_text(encoding="utf-8"))
+    ]
+    assert found == []
+
+
+def test_site_sources_is_unchanged_byte_for_byte() -> None:
+    """The receipts of downloaded sources are keyed on the content of this file.
+
+    `pysweb.site_sources.cached_step` stores the checksum of the file in every
+    receipt of a downloaded source. After any edit, a header line included,
+    every station downloads its reference, weather and soil inputs again, and a
+    new download can differ from the earlier one. Change this checksum only
+    together with a change of the acquisition itself.
+    """
+    assert sha256(ROOT / "pysweb" / "site_sources.py") == (
+        "91293d2d8e003ed596f97ebc78b899feee73c7de9d797480ccdffeeaa852b838"
     )
-    monkeypatch.chdir(tmp_path)
-    exec(compile(script, "run-notebook", "exec"), {})
-    assert called == [tmp_path / "examples/outputs/demo"]
-    assert not list(tmp_path.iterdir())
 
 
-def test_notebooks_are_clean_and_python_cells_compile():
-    for path in (ROOT / "notebooks").glob("*.ipynb"):
-        nb = json.loads(path.read_text())
-        for cell in nb["cells"]:
-            if cell["cell_type"] == "code":
-                assert not cell.get("outputs"), path
-                ast.parse("".join(cell["source"]))
+def test_public_text_names_no_local_store_or_account() -> None:
+    pattern = re.compile(r"/g/data/|/scratch/[a-z]|/home/\d|/Users/|\b(yx97|ym05|dt1|yy4778)\b")
+    suffixes = {".py", ".md", ".toml", ".json", ".sh", ".yml", ".yaml", ".cff", ".in"}
+    found = []
+    for path in ROOT.rglob("*"):
+        relative = path.relative_to(ROOT)
+        if not path.is_file() or path.suffix not in suffixes or relative.parts[0] in {".git", "outputs", "build", "dist"}:
+            continue
+        if "outputs" in relative.parts or path.resolve() == Path(__file__).resolve():
+            continue
+        for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
+            if pattern.search(line):
+                found.append(f"{relative}:{number}")
+    assert found == []
 
 
-def test_package_has_no_retired_core_imports():
+def test_package_has_no_retired_core_imports() -> None:
     for path in (ROOT / "pysweb").rglob("*.py"):
-        for node in ast.walk(ast.parse(path.read_text())):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.ImportFrom):
                 assert not (node.module or "").startswith("core"), path
             elif isinstance(node, ast.Import):
-                assert not any(
-                    n.name == "core" or n.name.startswith("core.") for n in node.names
-                ), path
-    assert not (ROOT / "core").exists()
+                assert not any(n.name == "core" or n.name.startswith("core.") for n in node.names), path
+
+
+def test_every_script_of_the_repository_has_a_header() -> None:
+    fields = ("Script:", "Objective:", "Author:", "Created:", "Last updated:", "Inputs:", "Outputs:", "Usage:")
+    scripts = [
+        *(ROOT / "tutorials").glob("*.py"),
+        *(ROOT / "pipeline").rglob("*.py"),
+        *(ROOT / "pipeline").rglob("*.sh"),
+        ROOT / "pysweb" / "cli.py",
+        ROOT / "pysweb" / "__main__.py",
+        ROOT / "pysweb" / "soil" / "custom.py",
+    ]
+    for path in scripts:
+        head = path.read_text(encoding="utf-8")[:1500]
+        assert [field for field in fields if field not in head] == [], path.relative_to(ROOT)
+
+
+def test_example_plan_and_execution_settings_hold_the_fields_that_the_code_reads() -> None:
+    plan = json.loads((ROOT / "pipeline/stations/site-plan.example.json").read_text(encoding="utf-8"))
+    # Fields that pysweb.site_workflow and pysweb.site_evaluation read without a default.
+    required = {
+        "config", "destination", "retained_soil", "run_id", "scientific_baseline", "implementation_commit",
+        "development_end", "observation_file", "observation_sha256", "observation_manifest",
+        "observation_manifest_sha256", "observation_operator",
+    }
+    assert required <= set(plan)
+    assert set(plan["observation_operator"]) >= {"source", "location", "utc_offset_hours"}
+    assert plan["observation_operator"]["source"] in {"FLUXNET", "ISMN"}
+    # Every field of the example is described in the guide of the station workflow.
+    guide = (ROOT / "pipeline/stations/README.md").read_text(encoding="utf-8")
+    assert [name for name in plan if f"`{name}`" not in guide] == []
+
+    execution = json.loads((ROOT / "pipeline/stations/hpc/gadi/execution.example.json").read_text(encoding="utf-8"))
+    assert {
+        "project", "storage", "python", "modules", "resource_helper", "cohort", "site_plans", "operations", "logs",
+        "ledger", "source_archive", "source_sha256", "implementation_commit", "resources",
+    } <= set(execution)
+    for stage in ("acquire", "compute"):
+        assert set(execution["resources"][stage]) == {"queue", "ncpus", "mem_gib", "jobfs_gib", "walltime"}
+
+
+def test_readme_cites_every_reference_and_lists_every_citation() -> None:
+    text = (ROOT / "README.md").read_text(encoding="utf-8")
+    body, references = text.split("\n## References\n", 1)
+    references = references.split("\n## ", 1)[0]
+    entries = [line[2:] for line in references.splitlines() if line.startswith("- ")]
+    assert len(entries) >= 10
+    for entry in entries:
+        first_author = re.match(r"([^,]+),", entry).group(1)
+        year = re.search(r"(?:,|\.) (\d{4})\.", entry).group(1)
+        assert re.search(rf"{re.escape(first_author)}[^()]*\(?{year}|{re.escape(first_author)}[^)]*{year}", body), entry[:60]
+        # Harvard style: a journal article gives its volume in italics.
+        if re.search(r"\*\d+\*\(", entry) is None and "*, *" in entry:
+            assert re.search(r"\*, \*\d+\*", entry), entry[:60]
+
+
+def test_package_metadata_agrees_with_the_citation_file() -> None:
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    citation = (ROOT / "CITATION.cff").read_text(encoding="utf-8")
+    assert re.search(rf"^version: {re.escape(project['version'])}$", citation, re.MULTILINE)
+    assert project["readme"]["file"] == "docs/pypi.md"
+    assert project["scripts"]["pysweb"] == "pysweb.cli:main"
+    # The page for PyPI holds no relative link or image, which PyPI cannot resolve.
+    page = (ROOT / "docs" / "pypi.md").read_text(encoding="utf-8")
+    assert [t for t in re.findall(r"\]\(([^)\s]+)\)", page) if not t.startswith("https://")] == []
+
+
+def test_workflow_files_parse_and_the_badge_names_an_existing_workflow() -> None:
+    yaml = pytest.importorskip("yaml")
+    for name, jobs in {"tests.yml": {"test"}, "publish.yaml": {"build", "publish-testpypi", "publish-pypi"}}.items():
+        workflow = yaml.safe_load((ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8"))
+        assert set(workflow["jobs"]) == jobs
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert "actions/workflows/tests.yml/badge.svg" in readme
+    # Uploads happen only in a run that was started by hand with a destination.
+    publish = (ROOT / ".github" / "workflows" / "publish.yaml").read_text(encoding="utf-8")
+    assert publish.count("github.event_name == 'workflow_dispatch' && inputs.publish ==") == 3

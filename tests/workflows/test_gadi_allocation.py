@@ -35,14 +35,14 @@ class AllocationTests(unittest.TestCase):
 
         with patch.object(MODULE.subprocess, 'run', side_effect=run) as process:
             MODULE.verify('helper.py', output, ncpus=1, memory_gib=4,
-                          jobfs_gib=1, storage=['scratch/dt1'], attempts=3, delay=0)
+                          jobfs_gib=1, storage=['scratch/project'], attempts=3, delay=0)
         return output, process.call_count
 
     @staticmethod
     def valid():
         return dict(allocation_verified=True, safe_for_compute=True,
                     local_resources=dict(ncpus=1, memory_bytes=4 * 1024**3,
-                                         jobfs_bytes=1024**3), storage='scratch/dt1')
+                                         jobfs_bytes=1024**3), storage='scratch/project')
 
     def test_timeout_then_verified_preserves_attempts(self):
         path, calls = self.invoke([dict(scheduler_error='TimeoutExpired'), self.valid()])
@@ -66,7 +66,7 @@ class AllocationTests(unittest.TestCase):
 
     def test_verified_but_missing_mount_rejected(self):
         report = self.valid()
-        report['storage'] = 'gdata/ym05'
+        report['storage'] = 'gdata/other'
         with self.assertRaisesRegex(RuntimeError, 'storage mounts'):
             self.invoke([report])
 

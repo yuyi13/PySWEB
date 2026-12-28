@@ -1,5 +1,27 @@
 # Changelog
 
+## Repository layout of the RECAP model category — 2026-12-28
+
+No equation, default value or result of existing inputs changes. `docs/migration.md` maps every earlier path to its new place.
+
+### Repository
+
+- The repository follows the layout of a RECAP model: `pysweb/` (the package), `tutorials/`, `pipeline/global/` and `pipeline/stations/`, `tests/` and `docs/`.
+- Removed the numbered scripts and shell runners of `workflows/`, the station wrappers, and the folder `spec/`. Each forwarded to a package entry point that the `pysweb` command reaches directly.
+- Added 5 tutorials in place of the 3 notebooks. Each is a page and a script that runs offline on a synthetic year, and the tests compare the numbers on the pages with a run.
+- The station workflow moved to `pipeline/stations/` with a new guide, an example plan and an example of the execution settings of the Gadi adapter. The workflow configurations moved from `examples/` to `pipeline/global/`, with a guide that states what was tested with real data.
+- Added the RECAP front page, `README.pdf`, a guide to the inputs that a user's own data can replace (`docs/own-data.md`), and a page for PyPI (`docs/pypi.md`).
+- Added the workflow `Publish`, which builds and checks the package and uploads it only when started by hand with a destination.
+
+### Package
+
+- `pysweb` gains the commands `site` and `site-catalogue`, a help text that lists every command, `--version`, and the module form `python -m pysweb`.
+- `pysweb.__version__` reports the version of the installed package.
+- `soil.source = "custom"` reads the hydraulic properties from a folder of GeoTIFFs and from a profile table (CSV) beside the NetCDF forms. Results of NetCDF inputs are unchanged.
+- `pysweb demo` writes to `outputs/demo` by default.
+- The extra `stations` installs `pyarrow`, which the station workflow needs to read its observation table.
+- The dictionary of data sources in `pysweb.ssebop.core` no longer names a path on one computing system.
+
 ## Later first day of a rebuilt run — 2026-12-21
 
 - A plan with `rebuild_from_package` may set `run.start` later than the first day of its package, up to `run.analysis_start`; `run.end` stays the last day of the package. The purpose is a precipitation product that begins after the package does (GSMaP begins on 1 January 1998), so that no record mixes two precipitation products. A start before the package, a start after `run.analysis_start` and another last day are refused when the package is verified.

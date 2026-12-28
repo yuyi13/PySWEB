@@ -1,5 +1,47 @@
 # Migration to the maintained package
 
+## Repository layout of the RECAP model category (28 December 2026)
+
+The repository follows the layout of a RECAP model: the package, tutorials, a pipeline, tests and guides. No equation, default value or result of existing inputs changed. Every removed script forwarded to a package entry point, which the `pysweb` command now reaches directly.
+
+| Before | Now |
+|---|---|
+| `workflows/1_ssebop_prepare_inputs.py` | `pysweb ssebop-prepare` |
+| `workflows/2_ssebop_run_model.py` | `pysweb ssebop-run` |
+| `workflows/3_sweb_preprocess_inputs.py` | `pysweb swb-preprocess` |
+| `workflows/4_sweb_calib_domain.py` | `pysweb swb-calibrate` |
+| `workflows/5_sweb_run_model.py` | `pysweb swb-run` |
+| `workflows/6_plot_results.py heatmap` and `time-series` | `pysweb heatmap` and `pysweb time-series` |
+| `workflows/ssebop_runner_landsat.sh --config FILE` | `pysweb workflow --config FILE --stages prepare,ssebop` |
+| `workflows/sweb_domain_runner.sh --config FILE` | `pysweb workflow --config FILE --stages preprocess,calibrate,run` |
+| `workflows/run_site.py --plan FILE` | `pysweb site --plan FILE` |
+| `workflows/evaluate_site.py --plan FILE` | `pysweb site --plan FILE --stages evaluate` |
+| `workflows/finalise_site.py --plan FILE` | `pysweb site --plan FILE --stages finalise` |
+| `python -m pysweb.site_catalogue merge` | `pysweb site-catalogue merge` (the module form still works) |
+| `workflows/local/run_site.sh` | `pipeline/stations/run_site.sh` |
+| `workflows/hpc/gadi/submit_sites.py`, `verify_allocation.py` | `pipeline/stations/hpc/gadi/` |
+| `workflows/README.md` | `pipeline/stations/README.md` |
+| `spec/3_sweb_mlcons_preprocess_inputs.py` | `pysweb swb-preprocess --soil-source mlcons` |
+| `spec/5_sweb_mlcons_run_model.py` | `pysweb swb-run` |
+| `spec/sweb_mlcons_runner.sh --config FILE` | `pysweb workflow --config FILE --stages preprocess,calibrate,run`, with `[soil] source = "mlcons"` or `"custom"` in the file |
+| `spec/README.md` | `docs/own-data.md`, `docs/soil-inputs.md` and `tutorials/02_use_your_own_soil.md` |
+| `examples/workflow.toml` | `pipeline/global/workflow.toml` (its example place is now the Narrabri University Farm) |
+| `examples/2013-warmup.toml` | `pipeline/global/calibration.toml` |
+| `examples/custom-soil.toml` | `pipeline/global/custom-soil.toml` |
+| `examples/outputs/` | Every run writes to an `outputs/` folder, which Git ignores |
+| `notebooks/01_run_pysweb.ipynb` | `pysweb demo` and `tutorials/01_run_the_model.py` |
+| `notebooks/02_plot_heatmap.ipynb`, `03_plot_time_series.ipynb` | `tutorials/04_plot_the_results.py` |
+| `docs/assets/pysweb-logo.png` | The RECAP banner in `docs/assets/recap/` |
+
+Points to carry forward:
+
+- **`pysweb demo`** writes to `outputs/demo` by default; it wrote to `examples/outputs/demo`. Give `--output-dir` to keep the earlier place.
+- **Own soil.** `soil.source = "custom"` also reads a folder of GeoTIFFs (`soil_<property>.tif`, one band per layer, with `soil.layer_bottoms_mm`) and a profile table (CSV). NetCDF inputs give the results that they gave before. The input manifest of a preparation with GeoTIFFs lists them.
+- **Version.** `pysweb.__version__` and `pysweb --version` report the version of the installed package, and `0+source` when the package runs from a source tree without an installation.
+- **Receipts.** The package files changed, so the source identity changed, and the stages of an existing working folder run again under this version, as after every change of the package. `pysweb/site_sources.py` is unchanged byte for byte, so the receipts of downloaded sources stay valid and nothing is downloaded again.
+- **Gadi adapter.** A job runs the checker and the station command of its source archive. Submit an archive with the adapter of the same commit: an archive from before this change holds its own adapter in `workflows/hpc/gadi/`, and the new adapter stops such a job with a message.
+- **Scripts of your own** that called a removed file by its path need the command of the table. Imports of the package are unchanged: no module was moved or renamed.
+
 ## Site calibration record on the reference thresholds (21 December 2026)
 
 Existing configurations and version-1 site records need no change and give the same values as before; a scenario with a site record now also writes `extraction_threshold` on the reference base. The package code changes, so every stage receipt made under an earlier source is stale.
@@ -49,7 +91,7 @@ The gap-fill acceptance now tests the least cloudy scene of each half-year that 
 
 ## Tolerance step of the soil-support rule (8 December 2026)
 
-`reference_coverage_policy` accepts the optional number `partial_hydraulic_area_tolerance` together with `exclude_cells_without_hydraulics`. Existing plans and artifacts are unaffected. A plan that adds the key has a new science identity and recomputes its stages; where the strict rule retains the minimum area, the derived reference is the same `available-native-cells-v2` artifact as before, and where it does not, the reference is a new `available-native-cells-v3` artifact. Readers of reference artifacts accept all three policy versions. See the [workflow notes](../workflows/README.md).
+`reference_coverage_policy` accepts the optional number `partial_hydraulic_area_tolerance` together with `exclude_cells_without_hydraulics`. Existing plans and artifacts are unaffected. A plan that adds the key has a new science identity and recomputes its stages; where the strict rule retains the minimum area, the derived reference is the same `available-native-cells-v2` artifact as before, and where it does not, the reference is a new `available-native-cells-v3` artifact. Readers of reference artifacts accept all three policy versions. See the [workflow notes](../pipeline/stations/README.md).
 
 ## Low-demand rule for long scene gaps (7 December 2026)
 
@@ -57,7 +99,7 @@ The gap-fill acceptance now tests the least cloudy scene of each half-year that 
 
 ## Soil-support rule for physical references (6 December 2026)
 
-`reference_coverage_policy` accepts the optional boolean `exclude_cells_without_hydraulics`. Existing plans and artifacts are unaffected: a policy without the key derives the same `available-native-cells-v1` artifact as before, and strict plans without a policy are unchanged. A plan that adds the key has a new science identity, derives a new `available-native-cells-v2` reference and recomputes its stages. See the [workflow notes](../workflows/README.md).
+`reference_coverage_policy` accepts the optional boolean `exclude_cells_without_hydraulics`. Existing plans and artifacts are unaffected: a policy without the key derives the same `available-native-cells-v1` artifact as before, and strict plans without a policy are unchanged. A plan that adds the key has a new science identity, derives a new `available-native-cells-v2` reference and recomputes its stages. See the [workflow notes](../pipeline/stations/README.md).
 
 ## OpenLandMap no-data encoding (6 December 2026)
 

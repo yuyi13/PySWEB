@@ -1,15 +1,18 @@
+# Python
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.ruff_cache/
 *.egg-info/
 build/
 dist/
 .venv/
 .env
-.DS_Store
 .ipynb_checkpoints/
+
+# Generated outputs: every run, tutorial and demonstration writes to an outputs/ folder
 outputs/
-!examples/outputs/
-examples/outputs/*
-!examples/outputs/README.md
 *.log
+
+# macOS
+.DS_Store
