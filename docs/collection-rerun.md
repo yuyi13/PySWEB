@@ -39,7 +39,7 @@ The files store whole numbers: soil moisture in steps of 0.0001 m³ m⁻³, NDVI
 - At most 1% of the values of each layer and each flux differ by more than one step.
 - The mean of each layer and each flux agrees within 0.05 steps.
 
-The mean is the sharp test. On 144 squares of each of 10 released runs, the rounding moved it by less than 0.005 steps, and a dry factor that was wrong by 0.0005 moved it by 0.12 steps or more ([the checks](validation.md)).
+The mean is the sharp test. On 144 squares of each of 10 released runs, the rounding moved it by less than 0.005 steps. In the 8 runs that have a dry factor, a factor that was wrong by 0.0005 moved it by 0.12 steps or more ([the checks](validation.md)).
 
 ## Another dry bound
 
@@ -55,7 +55,7 @@ pysweb collection-rerun \
 ```
 
 - **The name** is the one in the attribute `site` of the files. A record of another site is refused.
-- **The settings of the files come first.** They are tried on 100 squares in every part of the grid, and the new bound goes in where they give back the released values. A difference between the new and the released files then comes from the bound.
+- **The settings of the files come first.** They are tried on 100 squares in every part of the grid, and the new bound goes in where they give back the released values. A difference between the new and the released files then comes from the bound. Where the new bound has the dry factor of the files, as in many humid places, the values have to stay on the whole grid, and only the header changes.
 - **Texts of the header.** A released file names the product behind its dry bound in texts such as `source` and `acknowledgement`. The command refuses to write a header that still names the former product, and it lists the attributes. `texts.json` holds their new texts as a JSON object, `{"source": "…", "acknowledgement": "…"}`; `null` removes an attribute. The settings, the site, the period and the checksums follow from the run, so they cannot be stated there.
 
 Some files ask for more:
@@ -82,11 +82,11 @@ New files receive their names after 4 checks:
 
 A run that fails or is stopped leaves no new file under a final name, and the released files are never replaced. Files of an earlier run in the same folder stay until a new run has passed.
 
-The exit status is 0 for a run that passed, 1 when one of the first 3 checks fails, and 2 for a request that does not fit the files. `--skip-existing` leaves a finished run of the same request as it is, so a list of sites can be started again after an interruption.
+The exit status is 0 for a run that passed, 1 when a check fails or an error stops the run, and 2 for a request that does not fit the files. `--skip-existing` leaves a finished run of the same request as it is, so a list of sites can be started again after an interruption.
 
 ## Time and memory
 
-A site of 170 by 170 squares with 28 years takes about 3 minutes with 4 workers on a laptop (Apple M3 Pro) and up to 8 GB of memory, estimated from one quarter of such a grid. Without `numba`, the interpreted solver takes over, which is about 100 times slower.
+A site of 170 by 170 squares with 28 years needs about 8 minutes and 3.5 GB of memory with 1 worker, and about 4 minutes and 7.5 GB with 4 workers, estimated on a laptop (Apple M3 Pro) from one quarter of such a grid. For many sites, 1 worker for each and several sites side by side take the least memory. Without `numba`, the interpreted solver takes over, which is about 100 times slower.
 
 ## From Python
 

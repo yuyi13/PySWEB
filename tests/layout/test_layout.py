@@ -3,7 +3,7 @@ Script: test_layout.py
 Objective: Check the layout of the repository: its folders and guides, the links between them, the public text, and the files that must not change.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-04-19
-Last updated: 2026-12-28
+Last updated: 2026-12-29
 Inputs: The files of the repository; no network.
 Outputs: Pytest assertions.
 Usage: python -m pytest tests/layout -v

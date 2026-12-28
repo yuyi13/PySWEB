@@ -121,7 +121,8 @@ def header_of(record, *, mode="default", variant=None, base=None, fit=None):
         sweb_max_root_depth_mm=1000., sweb_tau_days=5., sweb_diffusivity_factor=1500., sweb_drainage_slope=.5,
         sweb_drainage_upper_limit=25., sweb_dry_reference_factor=record["dry_reference_factor"], sweb_wet_reference_factor=1.,
         sweb_extraction_threshold_profile=EXTRACTION_PROFILE,
-        sweb_effective_rainfall_method="none: equal to the daily precipitation", sweb_reference_artifact_id="a" * 64,
+        sweb_effective_rainfall_method="Precomputed from preprocessing: none: equal to the daily precipitation",
+        sweb_reference_artifact_id="a" * 64,
         sha256_of_source_SWEB_RZSM="d" * 64, acknowledgement="Landsat courtesy of USGS. The dry bound uses GSSM1km.",
         date_created="2026-12-22", history="2026-12-22T23:46:24Z: written by another program")
     if variant:
@@ -157,6 +158,10 @@ def write(path, header, variables, days=None):
             time[:] = (days - pd.Timestamp("1970-01-01")).days
             cold = data.createVariable("cold_season", "u1", ("time",), fill_value=255)
             cold[:] = np.arange(len(days)) % 7 == 0
+        if days is not None and "rzsm" not in variables:
+            # Fluxes and forcing hold for a day, so their files state its bounds.
+            data.createDimension("nv", 2)
+            data.createVariable("time_bnds", "i4", ("time", "nv"))[:] = time[:][:, None] + np.arange(2)
         for name, (dims, whole) in variables.items():
             blocks = [32 if d == "time" else 1 if d == "layer" else BLOCK for d in dims]
             # One soil property marks its gap with a fill value, the others would with NaN.
@@ -179,7 +184,8 @@ def write_run(folder, header, output, forcing, soil):
     days = pd.date_range(START, periods=DAYS + MORE)
     dims = dict(rzsm=("time", "layer", "y", "x"), rzsm_end=layered)
     write(files["soil_moisture"], header, {name: (dims.get(name, daily), output[name]) for name in STATES}, days[FIRST:DAYS])
-    write(files["water_fluxes"], header, {name: (daily, output[name]) for name in FLUXES}, days[FIRST:DAYS])
+    fluxes = dict(header, title=header["title"].replace("soil water", "water fluxes"), history="2026-12-23T01:02:03Z: written after the states")
+    write(files["water_fluxes"], fluxes, {name: (daily, output[name]) for name in FLUXES}, days[FIRST:DAYS])
     plain = {key: header[key] for key in ("Conventions", "site", "grid_crs")}
     write(files["forcing"], plain, {name: (daily, values) for name, values in forcing.items()}, days)
     write(files["soil_layers"], plain, {f"soil_{name}": (layered, values) for name, values in soil.items()})
@@ -346,6 +352,17 @@ def test_a_check_writes_the_report_alone(runs, tmp_path):
     assert report_of(tmp_path / "some", "check")["trial"]["squares"] == 3 * 4
 
 
+def test_the_squares_of_a_trial_lie_across_the_whole_part(runs, tmp_path):
+    # Of the 14 squares with a solution in the first part, (0, 1) is the first, (0, 2) the second and (3, 2) the last.
+    for (row, column), status in {(0, 1): 1, (0, 2): 0, (3, 2): 1}.items():
+        def wrong(data):
+            data["rzsm"][:, 0, row, column] = data["rzsm"][:, 0, row, column] + 20
+
+        folder = tmp_path / f"{row}_{column}"
+        files = changed(runs["default"]["files"], folder / "files", "soil_moisture", wrong)
+        assert call(files, folder / "new", "--check-only", "--check-squares", 2) == status, (row, column)
+
+
 # Another dry bound gives the run of `pysweb swb-run` under that bound.
 
 def test_a_record_of_the_aridity_rule_gives_the_run_of_the_grid_runner(runs, tmp_path):
@@ -474,6 +491,12 @@ def test_a_new_site_calibration_goes_in_with_its_dry_bound(runs, tmp_path):
     assert header["sweb_site_calibration_period"] == "2017-01-01 to 2021-12-31"
     assert header["sweb_site_calibration_targets"] == "station; network"
     assert header["history"].endswith("dry factor 0.85 (before: 0.65), new site calibration")
+    # A record that states no period and no targets leaves none of the former fit behind.
+    bare = site_fit(tmp_path / "bare.json", json.loads(reference.read_text())["artifact_id"], fitted_on=None, observations=None)
+    with collection.RunFiles(**files) as opened:
+        changes = collection_rerun.new_settings(opened, reference, bare)[1]
+        assert "sweb_site_calibration_period" in opened.header and "sweb_site_calibration_targets" in opened.header
+        assert not {"sweb_site_calibration_period", "sweb_site_calibration_targets"} & set(collection_rerun.new_header(opened.header, changes))
 
 
 # Files that the settings do not give back are found, and nothing is written.
@@ -682,9 +705,12 @@ def output_starts_early(folder, files):
     (attribute("forcing", "site", "TEST_Other"), "belong to different sites"),
     (attribute("soil_layers", "grid_crs", "EPSG:32612"), "lie on different grids"),
     (coordinate("forcing", "y", lambda values: values + 30.), "lie on different grids"),
+    (coordinate("water_fluxes", "x", lambda values: values + 30.), "lie on different grids"),
     (coordinate("soil_layers", "layer_bottom", lambda values: values * 2.), "have different layers"),
     (attribute("water_fluxes", "sweb_dry_reference_factor", .7), "come from different runs: sweb_dry_reference_factor differs"),
     (attribute("water_fluxes", "mode", "calibrated"), "come from different runs: mode differs"),
+    (attribute("water_fluxes", "variant", "WP"), "come from different runs: variant differs"),
+    (attribute("water_fluxes", "run_start", "2019-12-19"), "come from different runs: run_start differs"),
     (coordinate("water_fluxes", "time", lambda values: values + 1), "hold different days"),
     (coordinate("forcing", "time", lambda values: values + 1), "the balance needs its forcing from the first day"),
     (coordinate("forcing", "time", lambda values: values + (np.arange(len(values)) > 60)), "does not hold every day of its period once"),
@@ -748,12 +774,15 @@ def test_requests_that_do_not_fit_the_files_are_refused(runs, tmp_path, capsys, 
     assert not (tmp_path / "new").exists()
 
 
-def test_the_present_files_are_never_replaced(runs, tmp_path, capsys):
+def test_the_present_files_are_never_replaced(runs, tmp_path, capsys, monkeypatch):
     files = changed(runs["default"]["files"], tmp_path / "files", "forcing", lambda data: None)
     before = {kind: path.read_bytes() for kind, path in files.items()}
-    assert call(files, tmp_path / "files") == 2
-    assert "would replace the present ones" in " ".join(capsys.readouterr().err.split())
-    assert {kind: path.read_bytes() for kind, path in files.items()} == before and len(list((tmp_path / "files").iterdir())) == 4
+    (tmp_path / "link").symlink_to(tmp_path / "files")
+    monkeypatch.chdir(tmp_path / "files")
+    for given, folder in ((files, tmp_path / "files"), ({kind: path.name for kind, path in files.items()}, "."), (files, tmp_path / "link")):
+        assert call(given, folder) == 2
+        assert "would replace the present ones" in " ".join(capsys.readouterr().err.split())
+        assert {kind: path.read_bytes() for kind, path in files.items()} == before and len(list((tmp_path / "files").iterdir())) == 4
 
 
 # Finished work is kept, and unfinished work leaves nothing behind.
@@ -782,6 +811,14 @@ def test_a_finished_run_is_left_as_it_is(runs, tmp_path, capsys, monkeypatch):
     assert_output(folder, files, runs["default"]["output"])
 
 
+def test_a_check_that_failed_is_made_again(runs, tmp_path, capsys):
+    options = ("--check-only", "--check-squares", 1, "--skip-existing")
+    files = changed(runs["default"]["files"], tmp_path / "files", "soil_layers", swap_layers)
+    for kind, given, status, again in (("wrong", files, 1, False), ("right", runs["default"]["files"], 0, True)):
+        assert call(given, tmp_path / kind, *options) == status and "Finished before" not in capsys.readouterr().out
+        assert call(given, tmp_path / kind, *options) == status and ("Finished before" in capsys.readouterr().out) == again
+
+
 def test_an_interrupted_run_leaves_no_file(runs, tmp_path, monkeypatch):
     files, folder, write_part, parts = runs["default"]["files"], tmp_path / "new", collection.NewFile.write, []
 
@@ -798,16 +835,17 @@ def test_an_interrupted_run_leaves_no_file(runs, tmp_path, monkeypatch):
     assert list(folder.iterdir()) == []
 
 
-def test_a_file_that_does_not_hold_what_was_written_is_not_published(runs, tmp_path, monkeypatch):
+@pytest.mark.parametrize("name", ["rzsm", "rzsm_end", "overflow"])
+def test_a_file_that_does_not_hold_what_was_written_is_not_published(runs, tmp_path, monkeypatch, name):
     files, folder, verify = runs["default"]["files"], tmp_path / "new", collection.NewFile.verify
 
     def damaged(self):
-        if "overflow" in self.fresh:
-            self.data["overflow"][79, 6, 3] += 1
+        if name in self.fresh:
+            self.data[name][-1, ..., 6, 3] += 1
         verify(self)
 
     monkeypatch.setattr(collection.NewFile, "verify", damaged)
-    with pytest.raises(OSError, match="does not hold what was written into overflow"):
+    with pytest.raises(OSError, match=f"does not hold what was written into {name}$"):
         call(files, folder)
     assert list(folder.iterdir()) == []
 

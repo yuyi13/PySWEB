@@ -36,7 +36,7 @@ CHECK_SQUARES = 100
 # gives numbers within 1 step of the stored ones. After heavy rain on a wet soil the rounding can change the number
 # of steps that the solver takes for a day, and the states then differ by more for a while: such values may make up
 # 1% of a variable. The mean is the sharper test: in 10 released runs the rounding moved it by less than 0.005 steps,
-# and a dry factor that was wrong by 0.0005 by 0.12 steps or more.
+# and in the 8 with a dry factor, a factor that was wrong by 0.0005 moved it by 0.12 steps or more.
 WITHIN_STEPS = 1
 SHARE_BEYOND = 0.01
 MEAN_STEPS = 0.05
@@ -466,6 +466,8 @@ def _go_through(files, solve, settings, tried, new_files, report):
             error = max(error, balance_error(files, forcing["precipitation"][files.written], found))
             for new in new_files.values():
                 new.write(rows, columns, found)
+        # The next part needs this memory while it reads its forcing.
+        forcing = found = None
         print(f"Part {number} of {len(parts)}: {time.monotonic() - began:.0f} s", flush=True)
     if not new_files:
         return trial.verdict()
@@ -502,8 +504,8 @@ def build_parser():
         prog="pysweb collection-rerun",
         description="Compute the soil water balance of a released SWEB run again from its 4 files, with the settings in "
                     "their headers or with another dry bound, and write new files of the same kind.",
-        epilog="Exit status: 0 for a run that passed; 1 when a check of the values fails, and no new file is then "
-               "written; 2 for a request that does not fit the files.")
+        epilog="Exit status: 0 for a run that passed; 1 when a check fails or an error stops the run, and no new file "
+               "is then written; 2 for a request that does not fit the files.")
     for kind, text in zip(KINDS, ("soil moisture of the run; its header holds the settings", "water fluxes of the run",
                                   "forcing of the run: daily rain, requested ET and NDVI", "soil layers of the site")):
         parser.add_argument(f"--{kind.replace('_', '-')}", required=True, metavar="FILE", help=text)
