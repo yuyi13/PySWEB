@@ -80,6 +80,11 @@ def rain_rule(config):
 ERA5_LAND = 'era5-land'
 
 
+def names_own_rain(config):
+    """Whether a run names its own precipitation file, as the station workflow does."""
+    return bool((config.get('forcing') or {}).get('retrieval', {}).get('meteorology_files', {}).get('precipitation'))
+
+
 def rain_product(config):
     """Rain product of a run.
 
@@ -87,29 +92,83 @@ def rain_product(config):
     named or not. Every other run takes GSMaP unless the configuration names the rain of ERA5-Land.
     """
     from pysweb.met.gsmap import PRODUCT
-    forcing = config.get('forcing') or {}
-    named = forcing.get('precipitation', {}).get('product')
-    if forcing.get('retrieval', {}).get('meteorology_files', {}).get('precipitation'):
+    named = (config.get('forcing') or {}).get('precipitation', {}).get('product')
+    if names_own_rain(config):
         return named
     return named or PRODUCT
 
 
-# Choices of model.dry_bound, in the words of a configuration.
-DRY_BOUNDS = ('half-wilting-point', 'gssm1km', 'wilting-point')
+# Choices of model.dry_bound, in the words of a configuration. A run that names none takes the first.
+DRY_BOUNDS = ('aridity', 'half-wilting-point', 'gssm1km', 'wilting-point')
+
+
+def configured_study(config):
+    """Whether a run belongs to a configured study, as the station workflow and the protocols write them.
+
+    Such a run has forcing settings beyond those of the rain, a repeated spin-up or a site calibration record.
+    Its compute stages may run without a connection, and it states its dry bound by a reference record.
+    """
+    forcing = config.get('forcing') or {}
+    return bool(enabled_spinup(config.get('spinup')) or set(forcing) - {'precipitation'}
+                or config.get('model', {}).get('site_calibration_file'))
+
+
+def chosen_dry_bound(config):
+    """The dry bound of a run, in the words of model.dry_bound.
+
+    A run that names none takes the aridity rule. Two kinds of run state their bound in another way and have no
+    such word: a run with a reference record or a threshold of its own, and a run of a configured study, whose
+    record the study makes. Without a record, such a run takes the dry factor of the package
+    (pysweb.swb.formulation.DEFAULT_DRY_FACTOR).
+    """
+    model = config.get('model', {})
+    if model.get('dry_bound'):
+        return model['dry_bound']
+    if model.get('reference_file') or 'extraction_threshold' in model or configured_study(config):
+        return None
+    return DRY_BOUNDS[0]
 
 
 def derives_dry_bound(config):
-    """Whether the run derives its dry bound from GSSM1km: the configuration asks for it by model.dry_bound."""
-    return config.get('model', {}).get('dry_bound') == 'gssm1km'
+    """Whether the preprocess stage writes the record of the dry bound: for the aridity rule and for GSSM1km."""
+    return chosen_dry_bound(config) in ('aridity', 'gssm1km')
+
+
+def recorded_dry_bound(record, config):
+    """The record of the dry bound that the preprocess stage wrote, if it belongs to this configuration."""
+    from pysweb.io.provenance import sha256
+    chosen, made = chosen_dry_bound(config), Path(record).parent/'derivation.json'
+    if not Path(record).exists() or not made.exists():
+        raise FileNotFoundError(f'{record}: the preprocess stage writes the dry bound of the run. Run that stage '
+                                f'first, or name a bound that needs no record: model.dry_bound = "half-wilting-point" '
+                                f'or "wilting-point"')
+    derivation = json.loads(made.read_text())
+    stated = config.get('model', {}).get('aridity_index')
+    same = derivation.get('bound') == chosen and derivation.get('reference_sha256') == sha256(record)
+    if same and chosen == 'aridity':
+        # A stated index and an index read from the map are 2 requests, as are 2 stated indices.
+        same = derivation.get('request', {}).get('stated_index') == (None if stated is None else float(stated))
+    if not same:
+        raise ValueError(f'{record} was written for another dry bound than this configuration names; '
+                         f'run the preprocess stage again')
+    return Path(record)
 
 
 def dry_bound_in_words(config, base):
     """The dry bound of the upper soil of a run, for the plan."""
     model = config.get('model', {})
-    if derives_dry_bound(config):
-        place = 'in the square that holds the point' if 'point' in config['run'] else 'over the area of the run'
-        return f"GSSM1km of 2000 to 2020 {place}; record in {Path(base)/'dry_bound'/'reference.json'}"
-    if model.get('dry_bound') == 'wilting-point' or model.get('extraction_threshold', 'reference') != 'reference':
+    chosen = chosen_dry_bound(config)
+    record = Path(base)/'dry_bound'/'reference.json'
+    place = 'in the square that holds the point' if 'point' in config['run'] else 'over the area of the run'
+    if chosen == 'aridity':
+        if model.get('aridity_index') is not None:
+            from pysweb.swb.formulation import aridity_dry_factor
+            return (f"aridity rule, from the stated aridity index of {float(model['aridity_index']):g} "
+                    f"(dry factor {aridity_dry_factor(model['aridity_index']):g}); record in {record}")
+        return f"aridity rule, from the Global Aridity Index {place}; record in {record}"
+    if chosen == 'gssm1km':
+        return f"GSSM1km of 2000 to 2020 {place}; record in {record}"
+    if chosen == 'wilting-point' or model.get('extraction_threshold', 'reference') != 'reference':
         return 'wilting point'
     if model.get('reference_file'):
         return f"reference record {model['reference_file']}"
@@ -218,7 +277,7 @@ def native_plan(config, stages):
     base = Path(run['root'])/run['name']
     # What a run without a precipitation file of its own takes for rain and for the dry bound.
     run_settings = {}
-    if not (config.get('forcing') or {}).get('retrieval', {}).get('meteorology_files', {}).get('precipitation'):
+    if not names_own_rain(config):
         from pysweb.met.gsmap import FIRST_DAY, LATITUDE_LIMIT, PRODUCT
         product = rain_product(config)
         if product not in (PRODUCT, ERA5_LAND):
@@ -465,12 +524,17 @@ def run_native(config, stages, dry_run=False):
                     freeze_prepared_support(coarse, config['model']['reference_file'])
             write_support(fine, start, end, boundary)
         if dry_bound is not None:
-            from pysweb.gssm_bound import derive
-            # A run at a point takes the square of GSSM1km that holds the point, a run over an area the squares
-            # that its grid touches.
+            # A run at a point takes the square of the source that holds the point, a run over an area the
+            # squares that its grid touches.
             place = dict(point=run['point']) if 'point' in run else dict(grid=template)
-            derive(dry_bound.parent, gee_project=run.get('gee_project', ''), name=run['name'], **place,
-                   maximum_organic_matter_percent=soil.get('maximum_organic_matter_percent', 8.0))
+            if chosen_dry_bound(config) == 'gssm1km':
+                from pysweb.gssm_bound import derive
+                derive(dry_bound.parent, gee_project=run.get('gee_project', ''), name=run['name'], **place,
+                       maximum_organic_matter_percent=soil.get('maximum_organic_matter_percent', 8.0))
+            else:
+                from pysweb.aridity_bound import derive
+                derive(dry_bound.parent, gee_project=run.get('gee_project', ''), name=run['name'], **place,
+                       aridity_index=config.get('model', {}).get('aridity_index'))
 
     def forcing(directory,last,projected=False):
         tag = f'{start.replace("-","")}_{last.replace("-","")}'
@@ -497,12 +561,11 @@ def run_native(config, stages, dry_run=False):
         raise ValueError('A site calibration record cannot be combined with an enabled calibration')
     # model.dry_bound is a word of the workflow; the soil water balance takes a threshold and a record.
     chosen_bound = model.pop('dry_bound', None)
+    model.pop('aridity_index', None)
     if chosen_bound == 'wilting-point':
         model['extraction_threshold'] = 'wilting-point'
     if dry_bound is not None and {'calibrate', 'benchmark', 'run'} & set(stages):
-        if not dry_bound.exists():
-            raise FileNotFoundError(f'{dry_bound}: the preprocess stage derives the dry bound from GSSM1km')
-        model['reference_file'] = str(dry_bound)
+        model['reference_file'] = str(recorded_dry_bound(dry_bound, config))
     if boundary:
         model['ndvi_reference_end'] = boundary
     if ('calibrate' in stages or 'benchmark' in stages) and enabled:

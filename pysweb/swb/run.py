@@ -121,7 +121,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Depth to layer bottoms in mm (overrides defaults/inferred metadata).",
     )
 
-    parser.add_argument("--reference-file", help="Frozen GSSM reference JSON; required to reuse its calibrated coefficients.")
+    parser.add_argument("--reference-file", help="Reference record (JSON) with the dry factor of the run: a frozen GSSM reference, or the record of the aridity rule that `pysweb dry-bound` writes; required to reuse the coefficients calibrated under it.")
     parser.add_argument("--extraction-threshold", choices=EXTRACTION_THRESHOLD_OPTIONS, default="reference",
                         help="Base of the extraction threshold: the dry factor of the reference artifact in the upper layers, or the hydraulic wilting point of every layer.")
     parser.add_argument("--porosity-factor", type=float, default=1., help="Site factor on the porosity of every layer.")

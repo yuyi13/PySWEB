@@ -81,10 +81,10 @@ Product: SSEBop_ET.nc
 Product: SWEB_RZSM.nc
 Product: point_series.csv
 Rain: GSMaP, all of it enters the soil
-Dry bound: half the wilting point in the upper soil
+Dry bound: aridity rule, from the Global Aridity Index in the square that holds the point
 ```
 
-The last 2 lines are the settings of the run. The rain is that of GSMaP, and at a point all of it enters the soil, where a run over an area reduces the monthly rain. The upper soil dries to half its wilting point, as in every run. The marked lines of the template change the rain rule, the rain product and the dry bound; `dry_bound = "gssm1km"` takes the bound from the surface soil moisture of GSSM1km in the square of that product that holds the point.
+The last 2 lines are the settings of the run. The rain is that of GSMaP, and at a point all of it enters the soil, where a run over an area reduces the monthly rain. The dry bound of the upper soil follows the aridity of the place: the run reads the Global Aridity Index in the square of that product that holds the point. Up to an aridity index of 0.4 the upper soil dries to half its wilting point, from an index of 0.5 to its wilting point, with a straight line between. The marked lines of the template change the rain rule, the rain product and the dry bound: `aridity_index = 0.32` states your own index, and `dry_bound = "gssm1km"` takes the bound from the surface soil moisture of GSSM1km in the square of that product that holds the point.
 
 A run at a point saves the soil water balance, the product files and the disk space of all other squares. It does not shorten the ET stage: that stage reads the Landsat scenes over a margin of 14.4 km around the point, as for a square, because the cold reference of each scene comes from the neighbourhood. [`pipeline/global/README.md`](../pipeline/global/README.md#a-run-at-a-point) states what has been tested with real data.
 

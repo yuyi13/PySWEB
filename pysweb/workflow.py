@@ -154,9 +154,10 @@ def load_config(path):
     if (config.get("forcing", {}).get("reconstruction") or {}).get("partition", "development") not in ("development", "none"):
         # Refused here, before any scene is retrieved or any package is unpacked.
         raise ValueError("forcing.reconstruction.partition must be development or none")
-    # The dry bound of the upper soil. Without a word, a run takes the default of the package, half the wilting
-    # point (pysweb.swb.formulation.DEFAULT_DRY_FACTOR). model.dry_bound names another one in plain words.
-    from pysweb.workflow_native import DRY_BOUNDS
+    # The dry bound of the upper soil. Without a word, a run takes the aridity rule: half the wilting point in dry
+    # places and the wilting point in wetter ones (pysweb.swb.formulation.aridity_dry_factor). model.dry_bound
+    # names another one in plain words.
+    from pysweb.workflow_native import DRY_BOUNDS, chosen_dry_bound
     chosen_bound = config.get("model", {}).get("dry_bound")
     if chosen_bound is not None:
         if chosen_bound not in DRY_BOUNDS:
@@ -171,6 +172,24 @@ def load_config(path):
             raise ValueError('The dry bound from GSSM1km is derived with the OpenLandMap soil. With another soil '
                              'source, leave model.dry_bound out or set it to "wilting-point", or name a reference '
                              'record as model.reference_file')
+        if chosen_bound == "gssm1km" and config.get("calibration", {}).get("enabled"):
+            # The record names the squares of GSSM1km behind its factor, and a fit takes the cells of its own
+            # support; the 2 sets were not brought together for a run of this workflow.
+            raise ValueError('The dry bound from GSSM1km is not available with an enabled calibration. Leave '
+                             'model.dry_bound out for the aridity rule, or name a reference record as '
+                             'model.reference_file')
+    stated_index = config.get("model", {}).get("aridity_index")
+    if stated_index is not None:
+        if chosen_dry_bound(config) != "aridity":
+            raise ValueError('model.aridity_index belongs to the aridity rule, the default dry bound: leave '
+                             'model.dry_bound, model.reference_file and model.extraction_threshold out, or set '
+                             'model.dry_bound = "aridity"')
+        from pysweb.swb.formulation import aridity_dry_factor
+        try:
+            aridity_dry_factor(stated_index)
+        except ValueError as error:
+            raise ValueError("model.aridity_index is a number of 0 or more: the mean annual precipitation over "
+                             "the reference evapotranspiration") from error
     rain_settings = config.get("forcing", {}).get("precipitation", {})
     if set(rain_settings) - {"product", "effective_rainfall"}:
         raise ValueError(f"Unknown forcing.precipitation settings: {sorted(set(rain_settings) - {'product', 'effective_rainfall'})}")
@@ -192,6 +211,7 @@ def load_config(path):
         "extraction_threshold",
         "site_calibration_file",
         "dry_bound",
+        "aridity_index",
     }
     allowed_calibration = {
         "enabled",

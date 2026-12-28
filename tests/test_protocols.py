@@ -1041,9 +1041,13 @@ def test_screened_scene_workflow_offline(tmp_path):
     assert limited_manifest['fingerprint'] != plain_manifest['fingerprint']
 
 
-@pytest.mark.parametrize("spinup_enabled", [True, False])
-def test_configured_spinup_products_and_endpoint_operator(tmp_path, spinup_enabled):
-    """Run real orchestration, convergence, fitting, reproduction and extraction."""
+@pytest.mark.parametrize("spinup_enabled, rule_record", [(True, False), (False, False), (False, True)])
+def test_configured_spinup_products_and_endpoint_operator(tmp_path, monkeypatch, spinup_enabled, rule_record):
+    """Run real orchestration, convergence, fitting, reproduction and extraction.
+
+    The third case names a reference record of the aridity rule: the fit takes the cells of its own support,
+    and the products carry the factor and the identity of the record.
+    """
     from tests.io.test_native_grids import raster
     from rasterio import Affine
     from pyproj import Transformer
@@ -1091,7 +1095,19 @@ def test_configured_spinup_products_and_endpoint_operator(tmp_path, spinup_enabl
         model=dict(solver_backend=SOLVER_BACKEND),forcing=dict(peer_runs=[]),
         spinup=dict(enabled=spinup_enabled,source_year=2014,repeats=2,tolerance=.005,
                     minimum_fraction=.99,solver_backend=SOLVER_BACKEND))
+    if rule_record:
+        from pysweb.swb.references import aridity_reference
+        rule = aridity_reference(.45, site='spinup', source=dict(name='Aridity index stated by the user'))
+        atomic_json(tmp_path/'rule.json', rule)
+        config['model']['reference_file'] = str(tmp_path/'rule.json')
+    # The fit hands its record and its cells to the check of the frozen cells.
+    import pysweb.swb.references as reference_module
+    checked, check = [], reference_module.check_frozen_support
+    monkeypatch.setattr(reference_module, 'check_frozen_support', lambda reference, template, observed: (
+        checked.append((reference['artifact_id'], template.shape, np.asarray(observed).tolist())),
+        check(reference, template, observed))[1])
     run_native(config,['benchmark'])
+    assert checked == ([(rule['artifact_id'], (2, 2), [[True, True], [True, True]])] if rule_record else [])
     assert not (base/'calibration.csv').exists()
     benchmark=json.loads((base/'calibration-benchmark.json').read_text())
     assert benchmark['cells']==4 and benchmark['simulated_days']==(1095 if spinup_enabled else 365)
@@ -1121,6 +1137,8 @@ def test_configured_spinup_products_and_endpoint_operator(tmp_path, spinup_enabl
         last=ds.rzsm_calibrated.isel(time=-1,y=0,x=0).values
         final=np.array([ds[f'final_sm_layer_{i}_calibrated'].isel(y=0,x=0).item() for i in (1,2)])
         assert table.storage_dailymean_mm.iloc[-1]==pytest.approx(((last+final)/2)@np.array([20.,150.]))
+        expected = (rule['dry_reference_factor'], rule['artifact_id']) if rule_record else (.5, 'half-wilting-point-v1')
+        assert (ds.attrs['dry_reference_factor'], ds.attrs['reference_artifact_id']) == expected
     # Valid acceptance cannot be reused after changing development support.
     path=coarse/'development_support.nc'
     with xr.open_dataset(path) as ds:

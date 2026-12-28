@@ -44,8 +44,8 @@ MAXIMUM_ORGANIC_MATTER_PERCENT = 8.0
 DOWNLOADS = 4
 ATTEMPTS = 4
 RETRY_PAUSE_SECONDS = 20
-WAY_OUT = ('Leave model.dry_bound out for the default bound, or set it to "wilting-point"; '
-           'a record of your own is named as model.reference_file.')
+WAY_OUT = ('Leave model.dry_bound out for the default bound, the aridity rule, or set it to "half-wilting-point" or '
+           '"wilting-point"; a record of your own is named as model.reference_file.')
 
 
 def _reference_series(directory, extent, gee_project, climatology=FULL_CLIMATOLOGY):
@@ -199,7 +199,7 @@ def derive(directory, *, gee_project, name, point=None, grid=None, climatology=F
     atomic_json(output, record)
     load_reference(output)
     atomic_json(directory / "derivation.json", dict(
-        **place, squares_touched=int(mask.values.sum()), squares_retained=len(record["spatial_support"]["cells"]),
+        bound="gssm1km", **place, squares_touched=int(mask.values.sum()), squares_retained=len(record["spatial_support"]["cells"]),
         dry_reference_factor=record["dry_reference_factor"],
         area_mean_gssm_p01=record["area_mean_gssm_p01"],
         area_mean_wilting_point=record["hydraulic_support"]["means"]["wilting_point"],

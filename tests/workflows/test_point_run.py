@@ -26,7 +26,7 @@ from pysweb import cli
 from pysweb.io.provenance import sha256
 from pysweb.point_series import extract, locate, read_points, write_point_series, write_points
 from pysweb.workflow import load_config, run_config
-from pysweb.workflow_native import derives_dry_bound, holdout_protocol, rain_product, rain_rule
+from pysweb.workflow_native import chosen_dry_bound, derives_dry_bound, holdout_protocol, rain_product, rain_rule
 from tests.io.test_native_grids import raster
 
 DAYS = pd.date_range("2024-01-01", periods=5)
@@ -501,6 +501,13 @@ def test_a_table_that_cannot_be_written_whole_leaves_the_earlier_one(tmp_path, m
 # The workflow: a run at a point.
 
 WILTING_POINT = '[model]\ndry_bound = "wilting-point"\n'
+
+
+def aridity_words(base, place="in the square that holds the point"):
+    """The dry bound of a run that names none, as the plan words it."""
+    return f"aridity rule, from the Global Aridity Index {place}; record in {base / 'dry_bound/reference.json'}"
+
+
 GSMAP = "gsmap-v8-gauge-adjusted"
 ALL_RAIN = '[forcing.precipitation]\neffective_rainfall = "none"\n'
 GSSM_SQUARE = .008983152841195215
@@ -669,7 +676,7 @@ def test_all_rain_enters_the_soil_in_a_run_at_a_point_unless_the_configuration_n
     config = configuration(tmp_path / "point", base, f"point = [{longitude!r}, {latitude!r}]")
     assert "forcing" not in config and rain_rule(config) == "none" and rain_product(config) == GSMAP
     plan = run_config(config, ["preprocess", "run"])
-    assert plan["run_settings"] == dict(rain_product=GSMAP, effective_rainfall="none", dry_bound="half the wilting point in the upper soil")
+    assert plan["run_settings"] == dict(rain_product=GSMAP, effective_rainfall="none", dry_bound=aridity_words(base))
     rain, effective, method = rain_of(base)
     assert rain.min() > 5 and method == "Precomputed from preprocessing: none: equal to the daily precipitation"
     np.testing.assert_array_equal(effective, rain)
@@ -861,36 +868,44 @@ def test_a_run_that_names_its_own_precipitation_file_keeps_the_product_of_that_f
     assert "run_settings" not in native_plan(far, ["preprocess"])
 
 
-# The dry bound: half the wilting point by default, and what a configuration can name.
+# The dry bound: the aridity rule by default, and what a configuration can name.
 
 def bound_of(base):
     with xr.open_dataset(base / "products/SWEB_RZSM.nc") as result:
         return (result.attrs["dry_reference_factor"], result.attrs["reference_artifact_id"], result.attrs.get("extraction_threshold"))
 
 
-def test_the_upper_soil_dries_to_half_its_wilting_point_unless_the_configuration_names_another_bound(tmp_path):
-    """With soil of any source: the default bound needs no download."""
+def test_the_dry_bound_follows_the_aridity_of_the_place_unless_the_configuration_names_another_bound(tmp_path, aridity_stand_in):
+    """With soil of any source: the aridity rule holds no soil."""
     base, (longitude, latitude) = workflow_inputs(tmp_path / "default")
     place = f"point = [{longitude!r}, {latitude!r}]"
     config = configuration(tmp_path / "default", base, place)
-    assert not derives_dry_bound(config)
-    assert run_config(config, ["preprocess", "run"])["run_settings"]["dry_bound"] == "half the wilting point in the upper soil"
-    assert bound_of(base) == (.5, "half-wilting-point-v1", None) and not (base / "dry_bound").exists()
+    assert derives_dry_bound(config) and chosen_dry_bound(config) == "aridity"
+    assert run_config(config, ["preprocess", "run"])["run_settings"]["dry_bound"] == aridity_words(base)
+    # The index of the stand-in, 0.3, lies in the dry range: the upper soil dries to half its wilting point.
+    record = json.loads((base / "dry_bound/reference.json").read_text())
+    assert record["aridity"]["index"] == .3 and bound_of(base) == (.5, record["artifact_id"], None)
+    assert aridity_stand_in == [[longitude, latitude, longitude, latitude]]
 
+    # Half the wilting point whatever the climate: no record and no request.
     named_base, _ = workflow_inputs(tmp_path / "named")
     named = configuration(tmp_path / "named", named_base, place, '[model]\ndry_bound = "half-wilting-point"\n')
-    run_config(named, ["preprocess", "run"])
-    assert bound_of(named_base) == (.5, "half-wilting-point-v1", None)
+    assert not derives_dry_bound(named)
+    assert run_config(named, ["preprocess", "run"])["run_settings"]["dry_bound"] == "half the wilting point in the upper soil"
+    assert bound_of(named_base) == (.5, "half-wilting-point-v1", None) and not (named_base / "dry_bound").exists()
+    assert len(aridity_stand_in) == 1
 
     plain_base, _ = workflow_inputs(tmp_path / "plain")
     plain = configuration(tmp_path / "plain", plain_base, place, WILTING_POINT)
     assert run_config(plain, ["preprocess", "run"])["run_settings"]["dry_bound"] == "wilting point"
-    assert bound_of(plain_base) == (1., "half-wilting-point-v1", "wilting-point")
-    # An area takes the same default.
+    assert bound_of(plain_base) == (1., "half-wilting-point-v1", "wilting-point") and not (plain_base / "dry_bound").exists()
+    assert len(aridity_stand_in) == 1
+    # An area takes the same default, over the squares that it touches.
     area_base, _ = workflow_inputs(tmp_path / "area")
     area = configuration(tmp_path / "area", area_base, f"center = [{longitude!r}, {latitude!r}]\nchip_size_m = 300")
-    assert run_config(area, ["preprocess", "run"])["run_settings"]["dry_bound"] == "half the wilting point in the upper soil"
-    assert bound_of(area_base)[:2] == (.5, "half-wilting-point-v1")
+    assert run_config(area, ["preprocess", "run"])["run_settings"]["dry_bound"] == aridity_words(area_base, "over the area of the run")
+    wide = json.loads((area_base / "dry_bound/reference.json").read_text())
+    assert bound_of(area_base)[:2] == (.5, wide["artifact_id"]) and len(aridity_stand_in) == 2
 
 
 @pytest.mark.parametrize(
@@ -1220,7 +1235,8 @@ def test_a_run_derives_its_dry_bound_from_gssm1km_where_the_configuration_asks_f
     base, (longitude, latitude) = workflow_inputs(tmp_path / "point")
     place = f"point = [{longitude!r}, {latitude!r}]\ngee_project = \"test-project\""
     config = configuration(tmp_path / "point", base, place, FROM_GSSM, OPENLANDMAP)
-    assert derives_dry_bound(config) and not derives_dry_bound(configuration(tmp_path / "point", base, place, "", OPENLANDMAP))
+    assert derives_dry_bound(config) and chosen_dry_bound(config) == "gssm1km"
+    assert chosen_dry_bound(configuration(tmp_path / "point", base, place, "", OPENLANDMAP)) == "aridity"
     plan = run_config(config, ["preprocess", "run"], dry_run=True)
     assert plan["run_settings"] == dict(rain_product=GSMAP, effective_rainfall="none",
         dry_bound="GSSM1km of 2000 to 2020 in the square that holds the point; record in " + str(base / "dry_bound/reference.json"))
@@ -1279,7 +1295,7 @@ def test_the_workflow_hands_the_place_and_the_soil_limit_to_the_derivation(tmp_p
 def test_the_run_stage_waits_for_the_dry_bound_of_the_preprocess_stage(tmp_path, stand_ins):
     base, (longitude, latitude) = workflow_inputs(tmp_path)
     config = configuration(tmp_path, base, f"point = [{longitude!r}, {latitude!r}]\ngee_project = \"test-project\"", FROM_GSSM, OPENLANDMAP)
-    with pytest.raises(FileNotFoundError, match="the preprocess stage derives the dry bound from GSSM1km"):
+    with pytest.raises(FileNotFoundError, match="the preprocess stage writes the dry bound of the run"):
         run_config(config, ["run"])
 
 
@@ -1300,10 +1316,11 @@ def test_the_templates_plan_the_defaults_of_a_point_and_of_an_area():
     stages = ["prepare", "ssebop", "preprocess", "run"]
     plan = run_config(point, stages, dry_run=True)
     assert [Path(name).name for name in plan["products"]] == ["SSEBop_ET.nc", "SWEB_RZSM.nc", "point_series.csv"]
-    # Both take the rain of GSMaP and half the wilting point; the point lets all rain enter the soil.
-    assert plan["run_settings"] == dict(rain_product=GSMAP, effective_rainfall="none", dry_bound="half the wilting point in the upper soil")
-    assert run_config(area, stages, dry_run=True)["run_settings"] == dict(
-        rain_product=GSMAP, effective_rainfall="smith1992", dry_bound="half the wilting point in the upper soil")
+    # Both take the rain of GSMaP and the aridity rule; the point lets all rain enter the soil.
+    assert plan["run_settings"] == dict(rain_product=GSMAP, effective_rainfall="none", dry_bound=aridity_words(Path(plan["run_directory"])))
+    area_plan = run_config(area, stages, dry_run=True)
+    assert area_plan["run_settings"] == dict(rain_product=GSMAP, effective_rainfall="smith1992",
+        dry_bound=aridity_words(Path(area_plan["run_directory"]), "over the area of the run"))
     assert {str(path.relative_to(root)): path.stat().st_mtime_ns for path in sorted(root.rglob("*")) if path.is_file()} == before
 
 
@@ -1325,6 +1342,12 @@ def test_the_options_that_the_templates_keep_as_comments_load_once_their_marks_a
         assert derives_dry_bound(config) and settings["dry_bound"].startswith("GSSM1km of 2000 to 2020")
         config, settings = chosen(template, 'dry_bound = "wilting-point"')
         assert settings["dry_bound"] == "wilting point" and not derives_dry_bound(config)
+        config, settings = chosen(template, 'dry_bound = "half-wilting-point"')
+        assert settings["dry_bound"] == "half the wilting point in the upper soil" and not derives_dry_bound(config)
+        # A stated index of 0.32 lies in the dry range of the rule.
+        config, settings = chosen(template, "aridity_index = 0.32")
+        assert derives_dry_bound(config) and settings["dry_bound"].startswith(
+            "aridity rule, from the stated aridity index of 0.32 (dry factor 0.5); record in ")
         config, settings = chosen(template, "[forcing.precipitation]", 'product = "era5-land"')
         assert settings["rain_product"] == "era5-land" and "holdout_start" not in config["run"]
     config, settings = chosen("point.toml", 'reference_file = "reference.json"')

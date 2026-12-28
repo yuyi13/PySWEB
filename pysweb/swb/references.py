@@ -1,12 +1,12 @@
 """
 Script: references.py
-Objective: Freeze native-cell GSSM quantiles against area means of native hydraulic fields on identical support.
+Objective: Freeze native-cell GSSM quantiles against area means of native hydraulic fields on identical support, and write the reference record of the aridity rule, which holds the dry factor of a place from its aridity index.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-18
-Last updated: 2026-12-08
-Inputs: Geographic GSSM, frozen complete-cell mask and native layer-1 soil hydraulic rasters.
-Outputs: Versioned reference artifact with per-cell statistics and exact spherical area integration.
-Usage: from pysweb.swb.references import derive_reference
+Last updated: 2026-12-28
+Inputs: Geographic GSSM, frozen complete-cell mask and native layer-1 soil hydraulic rasters; for the aridity rule, the aridity index of a place and its source.
+Outputs: Versioned reference artifact with per-cell statistics and exact spherical area integration; for the aridity rule, a reference record with the dry factor that follows from the index.
+Usage: from pysweb.swb.references import derive_reference, aridity_reference
 Dependencies: numpy, pandas, xarray, rioxarray; pysweb
 """
 import numpy as np
@@ -14,7 +14,8 @@ import pandas as pd
 import xarray as xr
 from pysweb.io.grids import spatial
 from pysweb.swb.formulation import (
-    FORMULATION_VERSION, REFERENCE_VERSION, AVAILABLE_REFERENCE_VERSION, canonical_id)
+    ARIDITY_DRY_END, ARIDITY_REFERENCE_VERSION, ARIDITY_WET_START, AVAILABLE_REFERENCE_VERSION, DEFAULT_DRY_FACTOR,
+    FORMULATION_VERSION, REFERENCE_VERSION, aridity_dry_factor, canonical_id)
 
 
 # Days of GSSM1km behind a reference. The station workflow takes 2011 to 2020, the years of the records of the
@@ -252,6 +253,42 @@ def derive_reference(gssm, mask, hydraulics, *, site, sources, hydraulic_provena
     return record
 
 
+def aridity_reference(aridity_index, *, site, source):
+    """Reference record of the aridity rule: the dry factor of a place, from its aridity index.
+
+    The factor follows from the climate alone (pysweb.swb.formulation.aridity_dry_factor). The record therefore
+    holds no soil and names no cells of GSSM1km: it serves a run with any soil source and fixes no cells of a
+    calibration. `source` says where the index comes from.
+    """
+    if not source:
+        raise ValueError("A record of the aridity rule names the source of its aridity index")
+    factor = aridity_dry_factor(aridity_index)
+    record = dict(schema_version=ARIDITY_REFERENCE_VERSION, formulation_version=FORMULATION_VERSION, site=str(site),
+                  dry_reference_factor=factor, wet_reference_factor=1.,
+                  aridity=dict(index=float(aridity_index), dry_end=ARIDITY_DRY_END, wet_start=ARIDITY_WET_START,
+                               dry_factor=DEFAULT_DRY_FACTOR),
+                  sources=[dict(source)])
+    record["artifact_id"] = canonical_id(record)
+    return record
+
+
+def fixes_cells(reference):
+    """Whether a reference record fixes the cells of a calibration.
+
+    A record derived from GSSM1km does, on the squares that gave its factor. A record of the aridity rule holds
+    one factor for a place and fixes none.
+    """
+    return bool(reference.get("spatial_support"))
+
+
+def check_frozen_support(reference, template, observed):
+    """Refuse a calibration whose cells differ from those that a record of GSSM1km fixes."""
+    if not fixes_cells(reference):
+        return
+    if not np.array_equal(np.asarray(observed, dtype=bool), frozen_mask(template, reference).values):
+        raise ValueError("Calibration support differs from the frozen GSSM reference artifact")
+
+
 def frozen_mask(template, reference):
     """Locate exactly the recorded complete GSSM cells, rejecting missing coverage."""
     template = spatial(template)
@@ -271,9 +308,12 @@ def freeze_prepared_support(directory, reference_file):
     from pysweb.swb.formulation import load_reference
     from pysweb.io.provenance import atomic_netcdf, input_manifest, save_output_manifest
     path = Path(directory)/"development_support.nc"
+    reference = load_reference(reference_file)
+    if not fixes_cells(reference):
+        # A record of the aridity rule names no cells: the prepared support stands as it is.
+        return path
     with xr.open_dataset(path, decode_coords="all") as ds:
         existing = ds.development_support.load()
-    reference = load_reference(reference_file)
     selected = frozen_mask(existing, reference)
     if np.any(selected.values & ~existing.values.astype(bool)):
         raise ValueError("A frozen GSSM reference cell has incomplete development forcing or invalid soil")

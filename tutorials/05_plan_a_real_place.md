@@ -48,14 +48,16 @@ Grid of the results: selected Landsat native 30 m UTM; shared by SEB and SWB
 Product: SSEBop_ET.nc
 Product: SWEB_RZSM.nc
 Rain: GSMaP, reduced by the monthly rule of Smith (1992)
-Dry bound: half the wilting point in the upper soil
+Dry bound: aridity rule, from the Global Aridity Index over the area of the run
 ```
+
+The last 2 lines are settings of the run. The rain is that of GSMaP, reduced by a monthly rule in a run over an area. The dry bound of the upper soil follows the aridity of the place: half the wilting point in a dry place, the wilting point in a wetter one ([guide](../pipeline/global/README.md#rain-and-dry-bound)).
 
 | Stage | What it does |
 |---|---|
 | `prepare` | Downloads Landsat, ERA5-Land weather, GSMaP rain, elevation and land cover |
 | `ssebop` | Estimates daily ET and its transpiration share (the ET module) |
-| `preprocess` | Downloads the soil and puts rain, ET and soil on the model grid |
+| `preprocess` | Downloads the soil, reads the aridity index for the dry bound, and puts rain, ET and soil on the model grid |
 | `calibrate` | Fits 2 parameters to reference surface soil moisture; skipped unless `calibration.enabled = true` |
 | `run` | Runs the soil water balance and writes the 2 products |
 

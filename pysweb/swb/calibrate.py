@@ -4,7 +4,7 @@ Script: calibrate.py
 Objective: Calibrate domain SWB parameters against reference surface soil moisture.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-04-19
-Last updated: 2026-12-09
+Last updated: 2026-12-28
 Inputs: Forcing and soil NetCDFs, reference SSM, calibration dates, bounds and random seed.
 Outputs: A CSV of converged parameters and fit diagnostics, with a provenance manifest.
 Usage: pysweb swb-calibrate --help
@@ -438,7 +438,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--allow-unconverged", action="store_true", help="Explicitly retain a non-converged candidate with its status recorded.")
     parser.add_argument("--max-iter", type=int, default=30, help="Maximum iterations for optimization.")
     parser.add_argument("--surface-depth", type=float, default=50.0, help="Depth of surface observation (mm).")
-    parser.add_argument("--reference-file", help="Frozen versioned GSSM reference JSON; shared by default and calibrated runs.")
+    parser.add_argument("--reference-file", help="Reference record (JSON) with the dry factor: a frozen versioned GSSM reference, or the record of the aridity rule that `pysweb dry-bound` writes; shared by default and calibrated runs.")
     parser.add_argument("--max-root-depth", type=float, default=1000., help="Fixed maximum root depth in mm.")
     parser.add_argument("--root-beta", type=float, default=DEFAULT_ROOT_BETA, help="Initial root_beta value for optimizer seeding.")
     parser.add_argument("--drainage-slope", type=float, default=0.5, help="Drainage slope parameter.")
@@ -798,11 +798,11 @@ def calibrate_domain(*, benchmark_output=None, polish_file=None, **kwargs):
     elif args.spinup_repeats != 1:
         raise ValueError("spinup_repeats requires spinup_source_years")
     if args.reference_file:
-        from pysweb.swb.references import frozen_mask
+        from pysweb.swb.references import check_frozen_support
         from pysweb.swb.formulation import load_reference
-        frozen = frozen_mask(effective_precip.isel(time=0, drop=True), load_reference(args.reference_file))
-        if not np.array_equal(observation_context["obs_mask"].any(axis=0), frozen.values):
-            raise ValueError("Calibration support differs from the frozen GSSM reference artifact")
+        # A record derived from GSSM1km fixes the cells of the fit; a record of the aridity rule fixes none.
+        check_frozen_support(load_reference(args.reference_file), effective_precip.isel(time=0, drop=True),
+                             observation_context["obs_mask"].any(axis=0))
     objective_arguments = (
             effective_precip_vals,
             et_vals,
