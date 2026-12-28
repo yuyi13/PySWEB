@@ -2,7 +2,7 @@
 
 ## Repository layout of the RECAP model category (28 December 2026)
 
-The repository follows the layout of a RECAP model: the package, tutorials, a pipeline, tests and guides. No equation, default value or result of existing inputs changed. Every removed script forwarded to a package entry point, which the `pysweb` command now reaches directly.
+The repository follows the layout of a RECAP model: the package, tutorials, a pipeline, tests and guides. No equation, no default that a run uses and no result of existing inputs changed. Every removed script forwarded to a package entry point, which the `pysweb` command now reaches directly.
 
 | Before | Now |
 |---|---|
@@ -39,7 +39,10 @@ Points to carry forward:
 - **Own soil.** `soil.source = "custom"` also reads a folder of GeoTIFFs (`soil_<property>.tif`, one band per layer, with `soil.layer_bottoms_mm`) and a profile table (CSV). NetCDF inputs give the values that they gave before. Two things differ at the edges: a folder that holds 2 files of one property, for example `soil_porosity.nc` and `soil_porosity.tif`, is refused, where the NetCDF was read before; and the input manifest of a preparation lists the soil files of the folder that were read, where it listed every NetCDF of the folder.
 - **Version.** `pysweb.__version__` and `pysweb --version` report the version of the code that runs: a clone or a frozen copy reads the number from its own `pyproject.toml`, and an installed package reads the record of its installation.
 - **Receipts.** The package files changed, so the source identity changed, and the stages of an existing working folder run again under this version, as after every change of the package. `pysweb/site_sources.py` is unchanged byte for byte, so the receipts of downloaded sources stay valid and nothing is downloaded again.
+- **Launchers.** `pipeline/stations/run_site.sh` and a generated Gadi job run the package of their own source wherever they are started (`python -P`), where a copy of the package in the current folder could take its place.
 - **Gadi adapter.** A job runs the checker and the station command of its source archive. Submit an archive with the adapter of the same commit: an archive from before this change holds its own adapter in `workflows/hpc/gadi/`, and the new adapter stops such a job with a message.
+- **Installation.** The removed scripts put the repository on the search path themselves and ran from a clone without an installation. The `pysweb` command exists once the package is installed (`python -m pip install -e .` in the clone); without an installation, `python -m pysweb <command>` runs from the root of the clone.
+- **A legacy hint.** `SsebopAuConfig.worldcover_path`, which no code reads, named a folder on one computing system by default. It now holds a description of the file.
 - **Scripts of your own** that called a removed file by its path need the command of the table. Imports of the package are unchanged: no module was moved or renamed.
 
 ## Site calibration record on the reference thresholds (21 December 2026)

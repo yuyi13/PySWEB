@@ -4,7 +4,7 @@ The pipeline makes the product of SWEB for a place: daily evapotranspiration (ET
 
 | Workflow | What it makes | Data | Where it runs | Status |
 |---|---|---|---|---|
-| [`global/`](global/README.md) | The product for a square around any place, with an optional calibration to reference surface soil moisture | Landsat, ERA5-Land, NASADEM, WorldCover, OpenLandMap and, for the calibration, GSSM1km, all from Google Earth Engine | A laptop for a month; a machine with more memory for long records | Runnable with external data |
+| [`global/`](global/README.md) | The product for a square around any place, with an optional calibration to reference surface soil moisture | Landsat, ERA5-Land, NASADEM, WorldCover, OpenLandMap and, for the calibration, GSSM1km, all from Google Earth Engine | A computer with 32 GB of memory for a month; a larger machine for long records | Runnable with external data |
 | [`stations/`](stations/README.md) | The product at a station of FLUXNET or ISMN, compared with the station record and delivered as a folder with checksums | The same archives, GSMaP rain as an option, and a table of the station observations | A workstation, or the NCI's Gadi through its adapter | Runnable with external data |
 
 *Runnable with external data* means that the code is maintained and the workflow downloads its inputs itself, with an account that the user provides.

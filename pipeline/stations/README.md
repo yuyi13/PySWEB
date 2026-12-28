@@ -47,7 +47,7 @@ pysweb site --plan /path/to/site.json --stages evaluate
 pysweb site --plan /path/to/site.json --stages finalise
 ```
 
-`run_site.sh` sets one thread per process and runs `pysweb site` with the package of this checkout. Set `SWEB_PYTHON` to the interpreter to use. `--stages compute` (the default) runs every stage after the acquisition, and `--stages all` runs all 8.
+`run_site.sh` sets one thread per process and runs `pysweb site` with the package of this checkout, wherever it is started. Set `SWEB_PYTHON` to the interpreter to use. `--stages compute` (the default) runs every stage after the acquisition, and `--stages all` runs all 8.
 
 | Stage | What it does | Network |
 |---|---|---|
@@ -184,4 +184,5 @@ Yanco can explicitly include its documented Cheverelis storage comparison throug
 
 - The SWEB studies ran this workflow on Gadi at several hundred stations of FLUXNET and ISMN in November and December 2026, with the launchers of that time in `workflows/`.
 - The tests of the repository run all 8 stages on synthetic data without a network connection (`tests/workflows/`, `tests/test_protocols.py`).
-- The launchers in this folder call the same package command as before. Since their move here on 28 December 2026, they have been tested on synthetic data and in the dry-run form of the adapter; no station has been run on Gadi from this layout yet.
+- The launchers in this folder call the same package command as before. Since their move here on 28 December 2026, the tests run the local launcher and a generated Gadi job in a sandbox with a stand-in source archive, and the adapter in its dry-run form; no station has been run on Gadi from this layout yet.
+- The repository holds no complete station configuration to try. [`site-plan.example.json`](site-plan.example.json) is a template: its fields in angle brackets have to be filled, and the configuration and the observation table that it names have to exist before a dry run reads the plan. The scripts that wrote the plans and configurations of the SWEB studies are not part of this repository yet.

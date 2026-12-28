@@ -2,7 +2,7 @@
 
 ## Repository layout of the RECAP model category — 2026-12-28
 
-No equation, default value or result of existing inputs changes. `docs/migration.md` maps every earlier path to its new place.
+No equation, no default that a run uses and no result of existing inputs changes. `docs/migration.md` maps every earlier path to its new place.
 
 ### Repository
 
@@ -18,6 +18,9 @@ No equation, default value or result of existing inputs changes. `docs/migration
 - `pysweb` gains the commands `site` and `site-catalogue`, a help text that lists every command, `--version`, and the module form `python -m pysweb`.
 - `pysweb.__version__` reports the version of the code that runs: a source tree reads its own `pyproject.toml`, an installed package the record of its installation.
 - `soil.source = "custom"` reads the hydraulic properties from a folder of GeoTIFFs and from a profile table (CSV) beside the NetCDF forms. Values of NetCDF inputs are unchanged. A GeoTIFF on the model grid is taken as it is, and one on another grid is resampled. A folder with 2 files of one property is refused, and the input manifest lists the soil files that were read and no other file of the folder.
+- A GeoTIFF of own soil is read for the area of the run only, so a raster of a region can be given as it is; a raster that does not reach the model grid is refused.
+- `import pysweb` alone reaches `pysweb.demo`, `pysweb.workflow` and `pysweb.site_workflow`, whose functions the guides name.
+- The station launcher and the generated Gadi job run the package of their own source wherever they are started, and a job stops on a source archive that lacks the checker or the station command.
 - `pysweb demo` writes to `outputs/demo` by default.
 - The extra `stations` installs `pyarrow`, which the station workflow needs to read its observation table.
 - The dictionary of data sources in `pysweb.ssebop.core` no longer names a path on one computing system.

@@ -28,9 +28,9 @@ The ET stage works on the square and on a margin of 14.4 km around it (`run.proc
 
 | Test | Time | Memory | Disk |
 |---|---|---|---|
-| One month, a square of 1.5 km, 8 Landsat scenes, on a laptop (Apple M3 Pro, 36 GB) | 6 minutes | 10 GB | 3.7 GB |
+| One month, a square of 1.5 km, 8 Landsat scenes, on a laptop (Apple M3 Pro, 36 GB) | 6 minutes | 22 GB at the peak, of which 10 GB were resident | 3.7 GB |
 
-Of the 3.7 GB, the downloads take 32 MB and the daily ET fields of the whole processing area 3 GB. Memory and disk are expected to grow with the number of days. A month fits a laptop with 32 GB of memory; a record of years needs a machine with more memory, such as a node of a cluster. The [station workflow](../stations/README.md) splits the work into restartable stages for such records.
+Of the 3.7 GB, the downloads take 32 MB and the daily ET fields of the whole processing area 3 GB. Memory and disk are expected to grow with the number of days. A month therefore needs a computer with 32 GB of memory, and a machine with 16 GB is expected to run short. A record of years needs a machine with more memory, such as a node of a cluster. The [station workflow](../stations/README.md) splits the work into restartable stages for such records.
 
 ## Run a place
 

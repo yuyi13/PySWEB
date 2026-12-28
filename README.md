@@ -16,7 +16,7 @@
 
 The Sydney Soil Water-Energy Balance model (SWEB) estimates daily evapotranspiration (ET) and the soil moisture of the root zone together, on the 30 m grid of Landsat. It takes the ET that thermal satellite images indicate as the demand on a soil column of 1 m, supplies this demand as far as the water in the soil allows, and reports the part that stays unmet. PySWEB is the Python package of the model, and this repository is its home.
 
-The package holds the 2 modules of the model, the readers of its inputs, and a command line. The repository adds 5 tutorials that run on synthetic data, and a pipeline that makes the product for any place from public archives. The model description is in preparation, and the repository states no accuracy of the model until that work is published.
+The package holds the 2 modules of the model, the readers of its inputs, and a command line. The repository adds 5 tutorials that run on synthetic data, and a pipeline that makes the product for any place from public archives. [Yu and Bishop (2026)](https://doi.org/10.30722/khdeq012) presented SWEB, and [Yu et al. (2026)](https://doi.org/10.48550/arXiv.2608.19930) use it for soil water nowcasting across paddocks. A full description of the model is in preparation; the scores that the records of changes of this repository quote are checks made during development.
 
 ## Scientific background
 
@@ -25,7 +25,7 @@ Crop water status depends on ET and on the root-zone soil moisture that sustains
 The model works in 2 modules:
 
 1. **Surface energy balance.** For every usable Landsat scene, SSEBop (Senay et al., 2013) places the land surface temperature between a cold and a hot reference and reads the ET fraction from its position. The cold reference follows the forcing and normalising operation of Senay et al. (2023), which SWEB applies by land cover class. The ET fraction is filled for the days between scenes and multiplied by a reference ET from weather data (ASCE-EWRI, 2005). The product is the requested ET, and the greenness of the surface (NDVI) divides it into soil evaporation and plant transpiration.
-2. **Soil water balance.** A column of 5 layers ends at 5, 15, 30, 60 and 100 cm. Each day, rain enters the top layer. By default, the monthly rule of Smith (1992) first reduces the rain of wet months, because the model has no surface runoff. Gravity and moisture gradients move water between the layers, with a conductivity and a diffusivity that follow the retention curve of Campbell (1974). Soil evaporation is taken from the top layer, and transpiration from all layers by the root distribution of Jackson et al. (1996). The water that a layer holds limits what it supplies. The bottom layer drains, and water beyond the pore space leaves as overflow. One implicit step per day solves all layers together and closes the water balance to rounding error.
+2. **Soil water balance.** A column of 5 layers ends at 5, 15, 30, 60 and 100 cm. Each day, rain enters the top layer. By default, the monthly rule of Smith (1992) first reduces the rain by a share that grows with the total of the month, because the model has no surface runoff. Gravity and moisture gradients move water between the layers, with a conductivity and a diffusivity that follow the retention curve of Campbell (1974). Soil evaporation is taken from the top layer, and transpiration from all layers by the root distribution of Jackson et al. (1996). The water that a layer holds limits what it supplies. The bottom layer drains, and water beyond the pore space leaves as overflow. One implicit step per day solves all layers together and closes the water balance to rounding error.
 
 <p align="center">
   <img src="docs/assets/figures/sweb-architecture.jpg" width="100%" alt="Architecture of SWEB: Landsat and weather data give the ET of the surface energy balance, which a soil water balance of 5 layers supplies as far as its water allows">
@@ -43,7 +43,7 @@ A run for a real place draws on these public datasets, all through Google Earth 
 | Rain, as an option | GSMaP, adjusted to gauges (Kubota et al., 2020) | 0.1°, hourly |
 | Elevation | NASADEM (NASA JPL, 2020) | 30 m |
 | Land cover | ESA WorldCover of 2021 (Zanaga et al., 2022) | 10 m |
-| Soil texture and organic carbon | OpenLandMap (Hengl, 2018; Hengl and Wheeler, 2018) | 250 m |
+| Soil texture and organic carbon | OpenLandMap (Hengl, 2018a, 2018b; Hengl and Wheeler, 2018) | 250 m |
 | Reference surface soil moisture, for a calibration | GSSM1km (Han et al., 2023) | 1 km, daily |
 
 [`docs/methods.md`](docs/methods.md) describes the ET module and its limits, and [`docs/swb-formulation.md`](docs/swb-formulation.md) gives the equations of the soil water balance.
@@ -149,7 +149,7 @@ The pipeline makes the product for a real place: `SSEBop_ET.nc` with the daily E
 
 | Workflow | What it makes | Data | Where it runs |
 |---|---|---|---|
-| [`pipeline/global/`](pipeline/global/README.md) | The product for a square around any place | The datasets of the table above, from Google Earth Engine | A laptop for a month; a machine with more memory for long records |
+| [`pipeline/global/`](pipeline/global/README.md) | The product for a square around any place | The datasets of the table above, from Google Earth Engine | A computer with 32 GB of memory for a month; a larger machine for long records |
 | [`pipeline/stations/`](pipeline/stations/README.md) | The product at a station of FLUXNET or ISMN, compared with the station record and delivered with checksums | The same datasets and a table of the station observations | A workstation, or the NCI's Gadi through its adapter |
 
 A new place takes one configuration file and a Google Earth Engine account:
@@ -179,15 +179,34 @@ Clouds remove many Landsat scenes, so a run needs a rule for the days between us
 | Synthetic examples | Written by `pysweb demo` and the tutorials | MIT, with the code | Made on your machine |
 | Inputs of a run for a real place | Google Earth Engine, as listed in [`docs/data.md`](docs/data.md) | Those of their providers | Downloaded by the pipeline |
 
-The repository holds no observations and no model results. It has no release and no archive yet; a version with a DOI will accompany the model description.
+The repository holds no observation data and no output files of the model. It has no release and no archive yet; a version with a DOI will accompany the model description.
 
 ## Citation
 
-Until the model description is published, please cite the software with the commit that you used:
+Until the model description is published, please cite these 2 works, and give the version or commit of this repository that you used.
 
-> Yu, Y., 2026. PySWEB: the Sydney Soil Water-Energy Balance model in Python. https://github.com/yuyi13/PySWEB
+### Conference paper
 
-The metadata of the software are in [`CITATION.cff`](CITATION.cff). Please also cite the methods and the datasets that your run uses, as listed below.
+> Yu, Y., Tilse, M. J., Filippi, P. and Bishop, T. F. A., 2026. SoilWaterNow: Soil water nowcasting for mapping plant available water (PAW) across paddocks for improved on-farm decision-making. *GRDC Grains Research Update 2026*, Goondiwindi, 3–4 March 2026, 149–157. https://doi.org/10.48550/arXiv.2608.19930
+
+```bibtex
+@inproceedings{Yu2026_GRDC,
+  author    = {Yi Yu and Mikaela J. Tilse and Patrick Filippi and Thomas F. A. Bishop},
+  title     = {SoilWaterNow: Soil water nowcasting for mapping plant available water (PAW)
+               across paddocks for improved on-farm decision-making},
+  booktitle = {GRDC Grains Research Update 2026},
+  address   = {Goondiwindi, Australia},
+  pages     = {149--157},
+  year      = {2026},
+  doi       = {10.48550/arXiv.2608.19930}
+}
+```
+
+### Conference presentation
+
+> Yu, Y. and Bishop, T. F. A., 2026. SWEB 1.0: A satellite-driven soil water-energy balance model for estimating high-resolution crop evapotranspiration and root-zone soil moisture. *Sydney Hydrology Day*, Sydney, 10 February 2026. https://doi.org/10.30722/khdeq012
+
+Please also cite the methods and the datasets that your run uses, as listed below. The metadata of the software are in [`CITATION.cff`](CITATION.cff).
 
 ## References
 
@@ -195,7 +214,8 @@ The metadata of the software are in [`CITATION.cff`](CITATION.cff). Please also 
 - Campbell, G. S., 1974. A simple method for determining unsaturated conductivity from moisture retention data. *Soil Science*, *117*(6), 311–314. https://doi.org/10.1097/00010694-197406000-00001
 - Gorelick, N., Hancher, M., Dixon, M., Ilyushchenko, S., Thau, D. and Moore, R., 2017. Google Earth Engine: Planetary-scale geospatial analysis for everyone. *Remote Sensing of Environment*, *202*, 18–27. https://doi.org/10.1016/j.rse.2017.06.031
 - Han, Q., Zeng, Y., Zhang, L., Wang, C., Prikaziuk, E., Niu, Z. and Su, B., 2023. Global long term daily 1 km surface soil moisture dataset with physics informed machine learning. *Scientific Data*, *10*(1), 101. https://doi.org/10.1038/s41597-023-02011-7
-- Hengl, T., 2018. Clay content in % (kg / kg) at 6 standard depths (0, 10, 30, 60, 100 and 200 cm) at 250 m resolution. *Zenodo*. https://doi.org/10.5281/zenodo.1476854
+- Hengl, T., 2018a. Clay content in % (kg / kg) at 6 standard depths (0, 10, 30, 60, 100 and 200 cm) at 250 m resolution. *Zenodo*. https://doi.org/10.5281/zenodo.1476854
+- Hengl, T., 2018b. Sand content in % (kg / kg) at 6 standard depths (0, 10, 30, 60, 100 and 200 cm) at 250 m resolution. *Zenodo*. https://doi.org/10.5281/zenodo.1476851
 - Hengl, T. and Wheeler, I., 2018. Soil organic carbon content in x 5 g / kg at 6 standard depths (0, 10, 30, 60, 100 and 200 cm) at 250 m resolution. *Zenodo*. https://doi.org/10.5281/zenodo.1475457
 - Jackson, R. B., Canadell, J., Ehleringer, J. R., Mooney, H. A., Sala, O. E. and Schulze, E. D., 1996. A global analysis of root distributions for terrestrial biomes. *Oecologia*, *108*(3), 389–411. https://doi.org/10.1007/BF00333714
 - Kubota, T., Aonashi, K., Ushio, T., Shige, S., Takayabu, Y. N., Kachi, M., et al., 2020. Global Satellite Mapping of Precipitation (GSMaP) products in the GPM era. In: Levizzani, V., Kidd, C., Kirschbaum, D. B., Kummerow, C. D., Nakamura, K. and Turk, F. J. (eds), *Satellite Precipitation Measurement: Volume 1*. Springer, Cham, 355–373. https://doi.org/10.1007/978-3-030-24568-9_20
