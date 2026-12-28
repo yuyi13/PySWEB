@@ -27,7 +27,7 @@ The readers of your files are part of the package, beside the readers of the pub
 - **Units are stated or fixed.** A NetCDF has to state the unit of each variable. A GeoTIFF and a table follow the units that the guide of the input gives. The run stops on a unit that it does not expect.
 - **A grid needs a coordinate system.** A file on another grid is put on the model grid, and a value outside its coverage stays empty.
 - **Days are complete.** Daily files hold one value per day. Rain covers whole calendar months.
-- **Every file is recorded.** The manifest of a run lists each file that was read with its checksum, so a result can be traced to its inputs.
+- **Every file is recorded.** The manifest of a preparation lists each file that was read with its checksum, so a result can be traced to its inputs.
 - **Your data stay yours.** The repository holds no data of users, and Git ignores every `outputs/` folder.
 
 ## Not yet available

@@ -1370,10 +1370,14 @@ def preprocess_inputs(**kwargs):
         companion = Path(args.rain_file).with_name(f"precipitation_daily_{month_start:%Y-%m-%d}_{month_end:%Y-%m-%d}.nc")
         if companion.exists():
             paths.append(companion)
-    # Custom soil may be NetCDF or GeoTIFF; every file read enters the manifest.
-    for directory, patterns in [(args.soil_input_dir,("*.nc","*.tif","*.tiff")),(args.soil_mlcons_dir,("*",))]:
+    # The files of a folder of own soil that were read enter the manifest, under
+    # the names that the reader resolved, and no other file of the folder.
+    if args.soil_source == "custom" and args.soil_input_dir:
+        from pysweb.soil.custom import source_files
+        paths.extend(source_files(soil_input_dir=args.soil_input_dir))
+    for directory, pattern in [(None if args.soil_source == "custom" else args.soil_input_dir,"*.nc"),(args.soil_mlcons_dir,"*")]:
         if directory:
-            paths.extend(p for pattern in patterns for p in Path(directory).glob(pattern) if p.is_file())
+            paths.extend(p for p in Path(directory).glob(pattern) if p.is_file())
     if args.rain_root and not args.rain_file:
         pattern = args.rain_filename_pattern or "ANUClimate_v2-0_rain_daily_{year}{month:02d}.nc"
         generator = _generate_month_paths if "{month" in pattern else _generate_year_paths

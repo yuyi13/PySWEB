@@ -190,6 +190,25 @@ def test_public_text_names_no_local_store_or_account() -> None:
     assert found == []
 
 
+def test_examples_and_tests_name_no_real_earth_engine_project() -> None:
+    """An Earth Engine project belongs to an account; public text names placeholders such as `test-project`."""
+    assigned = re.compile(r"""gee_project["']?\s*[=:]\s*["']([^"']*)["']|--gee-project[= ]+["']?([^\s"'`]+)""")
+    suffixes = {".py", ".md", ".toml", ".json", ".sh", ".yml", ".yaml"}
+    found = []
+    for path in ROOT.rglob("*"):
+        relative = path.relative_to(ROOT)
+        if not path.is_file() or path.suffix not in suffixes or relative.parts[0] in {".git", "build", "dist"}:
+            continue
+        if "outputs" in relative.parts:
+            continue
+        for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
+            for match in assigned.finditer(line):
+                value = (match.group(1) if match.group(1) is not None else match.group(2)).strip()
+                if value and "project" not in value.lower() and value != "unused":
+                    found.append(f"{relative}:{number}")
+    assert found == []
+
+
 def test_package_has_no_retired_core_imports() -> None:
     for path in (ROOT / "pysweb").rglob("*.py"):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):

@@ -18,16 +18,31 @@ __all__ = ["dem", "io", "met", "ssebop", "soil", "swb", "visualisation"]
 _SUBMODULES = {name: f"pysweb.{name}" for name in __all__}
 
 
-def _installed_version():
-    # The version is stated once, in pyproject.toml, and read from the installed
-    # package. No module of the package holds it, so that a new version number
-    # alone leaves the source identity unchanged that the receipts of a run record.
+def _version():
+    # The version is stated once, in pyproject.toml. A source tree, be it a clone
+    # or a frozen copy, reads the number from that file beside the package, so that
+    # it belongs to the code that runs, whatever else is installed. An installed
+    # package has no such file and reads the record of its installation. No module
+    # of the package holds the number, so that a new version alone leaves unchanged
+    # the source identity that the receipts of a run record.
+    from pathlib import Path
+
+    project_file = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    if project_file.is_file():
+        import tomllib
+
+        try:
+            project = tomllib.loads(project_file.read_text(encoding="utf-8")).get("project", {})
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+            project = {}
+        if project.get("name") == "pysweb" and project.get("version"):
+            return str(project["version"])
     from importlib.metadata import PackageNotFoundError, version
 
     try:
         return version("pysweb")
     except PackageNotFoundError:
-        return "0+source"
+        return "0+unknown"
 
 
 def __getattr__(name):
@@ -36,7 +51,7 @@ def __getattr__(name):
         globals()[name] = module
         return module
     if name == "__version__":
-        value = _installed_version()
+        value = _version()
         globals()[name] = value
         return value
     raise AttributeError(f"module 'pysweb' has no attribute {name!r}")

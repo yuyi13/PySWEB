@@ -28,7 +28,7 @@ The layers are yours to choose. State the depth of the bottom of each layer in m
 | GeoTIFF | A folder with `soil_<property>.tif`, one file per property | One band per layer, top layer first; the bottoms are given with the run | Your soil is a grid from a GIS |
 | Profile table (CSV) | One table | One row per layer, with the column `layer_bottom_mm` | You know one profile, for example from a soil pit, and it applies to the whole area |
 
-A NetCDF states the unit of every variable (`units`) and its coordinate system, and the run stops when either is missing. A GeoTIFF carries its coordinate system, and its values follow the units of the table above; a unit that the file states itself has to agree, and whole numbers with a scale and an offset are read as their physical values. A grid that differs from the model grid is resampled to it. A profile table needs no coordinates.
+A NetCDF states the unit of every variable (`units`) and its coordinate system, and the run stops when either is missing. A GeoTIFF carries its coordinate system, and its values follow the units of the table above; a unit that the file states itself has to agree, and whole numbers with a scale and an offset are read as their physical values. A grid that lies on the model grid is taken as it is, and any other grid is resampled to it. A profile table needs no coordinates; it is comma-separated text with points as decimal marks.
 
 The profile table of the loam of this tutorial:
 

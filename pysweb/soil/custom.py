@@ -16,6 +16,7 @@ from pathlib import Path
 import numpy as np
 import xarray as xr
 import rioxarray
+from rasterio.crs import CRS
 from rasterio.enums import Resampling
 from pysweb.soil.api import SoilOutputs
 from pysweb.swb.core import SOIL_FILE_STEMS, infer_layer_bottoms, ensure_matching_grid
@@ -32,6 +33,7 @@ UNITS = {
 # File types of a user's own soil. A NetCDF states its units and layer depths
 # itself. A GeoTIFF and a profile table follow the units above by contract.
 GEOTIFF_SUFFIXES = (".tif", ".tiff")
+PROPERTY_SUFFIXES = (".nc", *GEOTIFF_SUFFIXES)
 PROFILE_SUFFIX = ".csv"
 PROFILE_DEPTH_COLUMN = "layer_bottom_mm"
 PROFILE_SUPPORT = "one profile table applied to every column of the grid"
@@ -108,18 +110,26 @@ def _read_profile_table(path, grid, user_bottoms):
     """The five properties of one soil profile, applied to every column of the grid."""
     import pandas as pd
 
-    table = pd.read_csv(path)
+    # Spreadsheet programs may start a CSV with a byte-order mark; it is no part of a name.
+    try:
+        table = pd.read_csv(path, encoding="utf-8-sig")
+    except UnicodeDecodeError as error:
+        raise ValueError(
+            f"Soil profile table {path} is not UTF-8 text. Save it as CSV in UTF-8."
+        ) from error
     table.columns = [str(column).strip() for column in table.columns]
     required = [PROFILE_DEPTH_COLUMN, *UNITS]
     missing = [column for column in required if column not in table.columns]
     if missing:
         raise ValueError(
-            f"Soil profile table {path} lacks the columns: {', '.join(missing)}."
+            f"Soil profile table {path} lacks the columns: {', '.join(missing)}. "
+            "The table is read with commas between the columns and points as decimal marks."
         )
     values = table[required].apply(pd.to_numeric, errors="coerce")
-    if values.empty or values.isna().any().any():
+    # A profile has no place for a missing value: every layer needs every property.
+    if values.empty or not np.isfinite(values.to_numpy(dtype=float)).all():
         raise ValueError(
-            f"Soil profile table {path} needs one row per layer and a number in every cell."
+            f"Soil profile table {path} needs one row per layer and a finite number in every cell."
         )
     bottoms = values[PROFILE_DEPTH_COLUMN].to_numpy(dtype=float)
     if user_bottoms is not None and not np.array_equal(
@@ -151,41 +161,103 @@ def _read_profile_table(path, grid, user_bottoms):
 
 
 def _property_path(directory, filename):
-    """The file of one property in a folder: soil_<property>.nc, .tif or .tiff."""
+    """The file of one property in a folder: soil_<property>.nc, .tif or .tiff.
+
+    The folder is listed, so that an ending in capitals is found on every file
+    system and the path that is returned is the name of the file on disk.
+    """
     stem = Path(filename).stem
-    candidates = [directory / filename] + [
-        directory / f"{stem}{suffix}" for suffix in GEOTIFF_SUFFIXES
-    ]
-    found = [path for path in candidates if path.is_file()]
+    found = sorted(
+        path
+        for path in (directory.iterdir() if directory.is_dir() else ())
+        if path.is_file() and path.stem == stem and path.suffix.lower() in PROPERTY_SUFFIXES
+    )
     if len(found) > 1:
         raise ValueError(
             f"Custom soil folder holds more than one file for {stem}: "
             f"{', '.join(path.name for path in found)}."
         )
     # A missing file is reported by the reader under its NetCDF name, as before.
-    return found[0] if found else candidates[0]
+    return found[0] if found else directory / filename
+
+
+def source_files(soil_file=None, soil_input_dir=None):
+    """The files that the reader reads, for the manifest of a preparation.
+
+    The reader and this list resolve the files with one function, so that the
+    manifest names every file that was read and no other file of the folder.
+    """
+    if soil_file:
+        return [Path(soil_file)]
+    if not soil_input_dir:
+        return []
+    directory = Path(soil_input_dir)
+    paths = [_property_path(directory, filename) for filename in SOIL_FILE_STEMS.values()]
+    return [path for path in paths if path.is_file()]
+
+
+def _on_model_grid(da, grid):
+    """A GeoTIFF that lies on the model grid, on the coordinates of the grid; None otherwise.
+
+    A GeoTIFF states its grid as a transform. The coordinates that follow from it
+    differ from those of the model grid in their last digits, so the comparison
+    allows a millionth of the spacing. A raster on the grid is taken as it is: no
+    value is interpolated, and a missing value stays within its own square.
+    """
+    # Coordinate systems are compared by their meaning; a GIS may write the same one in other words.
+    if da.rio.crs is None or CRS.from_user_input(grid.crs) != da.rio.crs:
+        return None
+    y_dim, x_dim = da.rio.y_dim, da.rio.x_dim
+    spacing_x, spacing_y = (abs(float(value)) for value in da.rio.resolution())
+    order = {}
+    for dim, target, spacing in (
+        (y_dim, np.asarray(grid.latitudes, dtype=float), spacing_y),
+        (x_dim, np.asarray(grid.longitudes, dtype=float), spacing_x),
+    ):
+        source = np.asarray(da[dim].values, dtype=float)
+        if source.size != target.size:
+            return None
+        ascending = np.argsort(source)
+        if not np.allclose(source[ascending], np.sort(target), rtol=0.0, atol=1e-6 * spacing):
+            return None
+        # Rows and columns in the order of the model grid, whichever way the raster runs.
+        order[dim] = ascending[np.argsort(np.argsort(target))]
+    result = da.isel(order)
+    rename = {a: b for a, b in ((y_dim, grid.lat_dim), (x_dim, grid.lon_dim)) if a != b}
+    result = result.rename(rename) if rename else result
+    result = result.assign_coords(
+        {grid.lat_dim: grid.latitudes, grid.lon_dim: grid.longitudes}
+    )
+    result = result.rio.set_spatial_dims(x_dim=grid.lon_dim, y_dim=grid.lat_dim)
+    # The rows may have changed their order, so the transform of the grid replaces that of the file.
+    return result.rio.write_transform(grid.template.rio.transform())
 
 
 def _read_properties(source_file, source_dir, grid, user_bottoms):
-    """Read the five hydraulic properties; True is returned when they already lie on the grid."""
+    """Read the five hydraulic properties.
+
+    Returned with them: whether they were written on the grid (a profile table),
+    and the names of the properties that came from a GeoTIFF.
+    """
     if source_file and Path(source_file).suffix.lower() == PROFILE_SUFFIX:
-        return _read_profile_table(Path(source_file), grid, user_bottoms), True
+        return _read_profile_table(Path(source_file), grid, user_bottoms), True, set()
     if source_file and Path(source_file).suffix.lower() in GEOTIFF_SUFFIXES:
         raise ValueError(
             "A GeoTIFF holds one hydraulic property. Give a folder with one file per "
             "property (soil_input_dir), named soil_<property>.tif."
         )
-    arrays = {}
+    arrays, from_geotiff = {}, set()
     for name, filename in SOIL_FILE_STEMS.items():
         path = Path(source_file) if source_file else _property_path(Path(source_dir), filename)
         if path.suffix.lower() in GEOTIFF_SUFFIXES:
             da = _read_geotiff(path, name)
+            from_geotiff.add(name)
         else:
             da = _read_netcdf(path, name)
         if "layer" not in da.dims:
             raise ValueError(f"Custom {name} requires an explicit layer dimension.")
         arrays[name] = da
-    return arrays, False
+    return arrays, False, from_geotiff
 
 
 def load_soil_properties(*, args, grid, reproject_to_template, **kwargs):
@@ -196,7 +268,7 @@ def load_soil_properties(*, args, grid, reproject_to_template, **kwargs):
             "Custom soil requires exactly one of soil_file or soil_input_dir."
         )
     user_bottoms = getattr(args, "soil_layer_bottoms_mm", None)
-    arrays, on_grid = _read_properties(source_file, source_dir, grid, user_bottoms)
+    arrays, on_grid, from_geotiff = _read_properties(source_file, source_dir, grid, user_bottoms)
     bottoms = layer_bottoms(infer_layer_bottoms(arrays, user_bottoms))
     if not user_bottoms and not any(
         any(
@@ -227,7 +299,10 @@ def load_soil_properties(*, args, grid, reproject_to_template, **kwargs):
                 raise ValueError(
                     f"Custom {name} requires CRS metadata (write with rio.write_crs)."
                 )
-            if (
+            placed = _on_model_grid(da, grid) if name in from_geotiff else None
+            if placed is not None:
+                target = placed
+            elif (
                 str(source_crs) == str(grid.crs)
                 and grid.lat_dim in da.dims
                 and grid.lon_dim in da.dims

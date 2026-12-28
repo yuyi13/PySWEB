@@ -16,8 +16,8 @@ No equation, default value or result of existing inputs changes. `docs/migration
 ### Package
 
 - `pysweb` gains the commands `site` and `site-catalogue`, a help text that lists every command, `--version`, and the module form `python -m pysweb`.
-- `pysweb.__version__` reports the version of the installed package.
-- `soil.source = "custom"` reads the hydraulic properties from a folder of GeoTIFFs and from a profile table (CSV) beside the NetCDF forms. Results of NetCDF inputs are unchanged.
+- `pysweb.__version__` reports the version of the code that runs: a source tree reads its own `pyproject.toml`, an installed package the record of its installation.
+- `soil.source = "custom"` reads the hydraulic properties from a folder of GeoTIFFs and from a profile table (CSV) beside the NetCDF forms. Values of NetCDF inputs are unchanged. A GeoTIFF on the model grid is taken as it is, and one on another grid is resampled. A folder with 2 files of one property is refused, and the input manifest lists the soil files that were read and no other file of the folder.
 - `pysweb demo` writes to `outputs/demo` by default.
 - The extra `stations` installs `pyarrow`, which the station workflow needs to read its observation table.
 - The dictionary of data sources in `pysweb.ssebop.core` no longer names a path on one computing system.

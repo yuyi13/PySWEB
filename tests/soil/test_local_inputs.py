@@ -230,10 +230,19 @@ def test_custom_soil_profile_table_equals_the_netcdf(tmp_path):
     assert_same_soil(load_custom(args, grid), reference)
 
 
-@pytest.mark.parametrize(
-    "defect",
-    ["no_depths", "layer_count", "single_file", "two_files", "stated_units", "range", "no_crs"],
-)
+GEOTIFF_REFUSALS = {
+    "no_depths": "layer_bottoms_mm",
+    "layer_count": "layer count disagrees",
+    "single_file": "A GeoTIFF holds one hydraulic property",
+    "two_files": "more than one file for soil_porosity",
+    "two_geotiffs": "more than one file for soil_porosity",
+    "stated_units": "requires units",
+    "range": "Invalid hydraulic values",
+    "no_crs": "requires CRS metadata",
+}
+
+
+@pytest.mark.parametrize("defect", sorted(GEOTIFF_REFUSALS))
 def test_custom_soil_geotiffs_reject_an_invalid_contract(tmp_path, defect):
     args, grid = context(tmp_path)
     folder = tmp_path / "tiff"
@@ -251,7 +260,9 @@ def test_custom_soil_geotiffs_reject_an_invalid_contract(tmp_path, defect):
         args.soil_file, args.soil_input_dir = str(folder / "soil_porosity.tif"), None
     elif defect == "two_files":
         (folder / "soil_porosity.nc").write_bytes(b"")
-    with pytest.raises(ValueError):
+    elif defect == "two_geotiffs":
+        (folder / "soil_porosity.tiff").write_bytes((folder / "soil_porosity.tif").read_bytes())
+    with pytest.raises(ValueError, match=GEOTIFF_REFUSALS[defect]):
         load_custom(args, grid)
 
 
@@ -277,7 +288,21 @@ def test_custom_soil_folder_reports_a_missing_property(tmp_path):
         load_custom(args, grid)
 
 
-@pytest.mark.parametrize("defect", ["column", "empty_cell", "text", "no_rows", "depths", "order", "range"])
+PROFILE_REFUSALS = {
+    "column": "lacks the columns: conductivity_sat",
+    "semicolons": "commas between the columns",
+    "empty_cell": "finite number in every cell",
+    "text": "finite number in every cell",
+    "infinite": "finite number in every cell",
+    "infinite_depth": "finite number in every cell",
+    "no_rows": "one row per layer",
+    "depths": "differs from the layer_bottom_mm column",
+    "order": "increas",
+    "range": "Invalid hydraulic values",
+}
+
+
+@pytest.mark.parametrize("defect", sorted(PROFILE_REFUSALS))
 def test_custom_soil_profile_table_rejects_an_invalid_contract(tmp_path, defect):
     args, grid = context(tmp_path)
     rows = [",".join(str(v) for v in [bottom, *DEMO_VALUES.values()]) for bottom in DEMO_BOTTOMS]
@@ -288,6 +313,15 @@ def test_custom_soil_profile_table_rejects_an_invalid_contract(tmp_path, defect)
         rows[1] = "400.0,0.45,0.12,,4.0,8.0"
     elif defect == "text":
         rows[0] = "100.0,0.45,high,0.18,4.0,8.0"
+    elif defect == "infinite":
+        # A value that a number parser accepts and that no soil can have.
+        rows[1] = "400.0,0.45,0.12,0.18,4.0,inf"
+    elif defect == "infinite_depth":
+        rows[1] = "inf,0.45,0.12,0.18,4.0,8.0"
+    elif defect == "semicolons":
+        # A spreadsheet of a region with decimal commas writes this form.
+        header = header.replace(",", ";")
+        rows = [row.replace(",", ";").replace(".", ",") for row in rows]
     elif defect == "no_rows":
         rows = []
     elif defect == "depths":
@@ -298,7 +332,29 @@ def test_custom_soil_profile_table_rejects_an_invalid_contract(tmp_path, defect)
         rows[0] = "100.0,45,12,18,4.0,8.0"
     args.soil_file = str(write_profile(tmp_path / "profile.csv", rows, header))
 
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=PROFILE_REFUSALS[defect]):
+        load_custom(args, grid)
+
+
+def test_custom_soil_profile_table_from_a_spreadsheet_is_read(tmp_path):
+    """A byte-order mark, spaces around the names and further columns do not change the profile."""
+    args, grid = context(tmp_path)
+    reference = load_custom(args, grid)
+    # The mark stands before the first name that the reader needs.
+    header = PROFILE_HEADER.replace(",", " , ") + " , note"
+    rows = [
+        ",".join([*(str(v) for v in [bottom, *DEMO_VALUES.values()]), "measured"])
+        for bottom in DEMO_BOTTOMS
+    ]
+    path = tmp_path / "profile.csv"
+    path.write_text("\n".join([header, *rows]) + "\n", encoding="utf-8-sig")
+    assert path.read_bytes().startswith(b"\xef\xbb\xbflayer_bottom_mm")
+    args.soil_file = str(path)
+
+    assert_same_soil(load_custom(args, grid), reference)
+    # Text in another encoding is refused with the way out.
+    path.write_text("\n".join([header, *rows]) + "\n", encoding="utf-16")
+    with pytest.raises(ValueError, match="Save it as CSV in UTF-8"):
         load_custom(args, grid)
 
 
@@ -317,7 +373,7 @@ def test_custom_soil_profile_table_keeps_each_layer(tmp_path):
             np.testing.assert_allclose(result.arrays[name].values[layer], value, rtol=0, atol=1e-6)
 
 
-@pytest.mark.parametrize("form", ["geotiff", "profile"])
+@pytest.mark.parametrize("form", ["geotiff", "geotiff_capitals", "profile"])
 def test_preprocessing_with_own_soil_files_equals_the_netcdf_and_records_them(tmp_path, form):
     from pysweb.swb.preprocess import preprocess_inputs
 
@@ -330,12 +386,16 @@ def test_preprocessing_with_own_soil_files_equals_the_netcdf_and_records_them(tm
     )
     preprocess_inputs(**common, soil_file=str(tmp_path / "source/custom_soil.nc"),
                       output_dir=str(tmp_path / "from_netcdf"))
-    if form == "geotiff":
+    if form.startswith("geotiff"):
         args = _build_args({"extent": extent, "sm_res": 0.01})
-        write_geotiffs(tmp_path / "own", _build_target_grid(args))
+        suffix = ".TIF" if form == "geotiff_capitals" else ".tif"
+        write_geotiffs(tmp_path / "own", _build_target_grid(args), suffix=suffix)
         own = dict(soil_input_dir=str(tmp_path / "own"), soil_layer_bottoms_mm=DEMO_BOTTOMS)
-        files = sorted((tmp_path / "own").glob("*.tif"))
-        assert len(files) == 5
+        files = sorted(path for path in (tmp_path / "own").iterdir())
+        assert [path.name for path in files] == sorted(f"soil_{name}{suffix}" for name in DEMO_VALUES)
+        # Files of the folder that the reader does not read.
+        (tmp_path / "own" / "elevation.tif").write_bytes(b"another raster")
+        (tmp_path / "own" / "notes.nc").write_bytes(b"")
     else:
         files = [write_profile(tmp_path / "own_profile.csv")]
         own = dict(soil_file=str(files[0]))
@@ -350,5 +410,141 @@ def test_preprocessing_with_own_soil_files_equals_the_netcdf_and_records_them(tm
     manifest = json.loads(
         (tmp_path / "from_own" / "preprocess_20240101_20240114.manifest.json").read_text()
     )
-    recorded = {Path(entry["path"]).name for entry in manifest["inputs"]}
-    assert {path.name for path in files} <= recorded
+    recorded = {Path(entry["path"]) for entry in manifest["inputs"]}
+    assert {path.name for path in files} <= {path.name for path in recorded}
+    # Of a folder of own soil, the manifest names the files that were read and no other.
+    assert {path.name for path in recorded if path.parent == tmp_path / "own"} == (
+        {path.name for path in files} if form.startswith("geotiff") else set()
+    )
+
+
+
+# A soil that differs by layer, by row and by column, so that an exchange of
+# bands, a raster read upside down or an interpolation shows in the values.
+PATTERN_EXTENT = [148.0, -35.06, 148.06, -35.0]
+
+
+def pattern(name, layer, lat, lon):
+    row = (np.asarray(lat, dtype=float) + 35.0) / -0.06
+    column = (np.asarray(lon, dtype=float) - 148.0) / 0.06
+    return DEMO_VALUES[name] * (1.0 + 0.10 * layer + 0.04 * row + 0.02 * column)
+
+
+def pattern_context(tmp_path):
+    args = _build_args({"extent": PATTERN_EXTENT, "sm_res": 0.01, "soil_source": "custom"})
+    args.soil_input_dir, args.soil_layer_bottoms_mm = str(tmp_path / "tiff"), DEMO_BOTTOMS
+    grid = _build_target_grid(args)
+    assert (grid.latitudes.size, grid.longitudes.size) == (6, 6)
+    expected = {
+        name: np.stack(
+            [pattern(name, layer, grid.latitudes[:, None], grid.longitudes[None, :]) for layer in (0, 1)]
+        ).astype("float32")
+        for name in DEMO_VALUES
+    }
+    return args, grid, expected
+
+
+def write_pattern_geotiffs(folder, grid, *, south_up=False, shift=0.0, missing=None):
+    """GeoTIFFs of the pattern on the model grid, or moved east by a share of one square."""
+    from rasterio.transform import Affine
+
+    folder.mkdir(parents=True, exist_ok=True)
+    lat, lon = np.sort(grid.latitudes.astype(float)), np.sort(grid.longitudes.astype(float))
+    dy, dx = lat[1] - lat[0], lon[1] - lon[0]
+    west = lon[0] - dx / 2 + shift * dx
+    if south_up:
+        rows, transform = lat, Affine(dx, 0.0, west, 0.0, dy, lat[0] - dy / 2)
+    else:
+        rows, transform = lat[::-1], Affine(dx, 0.0, west, 0.0, -dy, lat[-1] + dy / 2)
+    columns = lon + shift * dx
+    for name in DEMO_VALUES:
+        data = np.stack(
+            [pattern(name, layer, rows[:, None], columns[None, :]) for layer in (0, 1)]
+        ).astype("float32")
+        options = {}
+        if missing is not None:
+            options["nodata"] = -9999.0
+            if name == "porosity":
+                data[missing] = -9999.0
+        with rasterio.open(
+            folder / f"soil_{name}.tif", "w", driver="GTiff", height=rows.size, width=columns.size,
+            count=2, dtype="float32", crs="EPSG:4326", transform=transform, **options,
+        ) as dst:
+            dst.write(data)
+
+
+@pytest.mark.parametrize("south_up", [False, True])
+def test_custom_soil_geotiffs_on_the_model_grid_are_taken_as_they_are(tmp_path, south_up):
+    """Bands are layers from the top, and rows and columns keep their places, whichever way the raster runs."""
+    args, grid, expected = pattern_context(tmp_path)
+    write_pattern_geotiffs(tmp_path / "tiff", grid, south_up=south_up)
+
+    result = load_custom(args, grid)
+
+    for name in DEMO_VALUES:
+        actual = result.arrays[name]
+        assert actual.dims == ("layer", "lat", "lon")
+        np.testing.assert_array_equal(actual["lat"].values, grid.latitudes)
+        np.testing.assert_array_equal(actual["lon"].values, grid.longitudes)
+        # No interpolation: the values are the stored numbers themselves.
+        np.testing.assert_array_equal(actual.values, expected[name])
+        # The array describes itself on the model grid, also where the file ran from south to north.
+        assert actual.rio.crs == grid.template.rio.crs
+        assert tuple(actual.rio.transform())[:6] == pytest.approx(tuple(grid.template.rio.transform())[:6])
+
+
+def test_custom_soil_geotiff_missing_value_stays_within_its_square(tmp_path):
+    args, grid, expected = pattern_context(tmp_path)
+    write_pattern_geotiffs(tmp_path / "tiff", grid, missing=(0, 2, 3))
+
+    result = load_custom(args, grid)
+
+    for name in DEMO_VALUES:
+        values = result.arrays[name].values
+        absent = ~np.isfinite(values)
+        # A square without one property has no soil, in that layer and nowhere else.
+        assert absent.sum() == 1 and absent[0, 2, 3]
+        np.testing.assert_array_equal(values[~absent], expected[name][~absent])
+
+
+def test_custom_soil_geotiffs_beside_the_model_grid_are_resampled(tmp_path):
+    args, grid, expected = pattern_context(tmp_path)
+    write_pattern_geotiffs(tmp_path / "tiff", grid, shift=0.25)
+
+    result = load_custom(args, grid)
+
+    for name in DEMO_VALUES:
+        values = result.arrays[name].values
+        # Taken as they are, the values would be those of places a quarter of a square to the east.
+        moved = np.stack(
+            [pattern(name, layer, grid.latitudes[:, None], grid.longitudes[None, :] + 0.0025) for layer in (0, 1)]
+        )
+        inner = (slice(None), slice(None), slice(1, -1))
+        assert np.abs(values[inner] - moved[inner]).min() > 2e-5 * DEMO_VALUES[name]
+        # Bilinear resampling returns a field that is linear in space at the places of the grid.
+        np.testing.assert_allclose(values[inner], expected[name][inner], rtol=2e-6)
+
+
+def test_custom_soil_source_files_are_the_files_that_are_read(tmp_path):
+    from pysweb.soil.custom import source_files
+
+    args, grid = context(tmp_path)
+    folder = tmp_path / "tiff"
+    write_geotiffs(folder, grid, suffix=".TIFF")
+    (folder / "elevation.tif").write_bytes(b"another raster")
+    (folder / "soil_porosity_old.tif").write_bytes(b"an earlier version")
+
+    assert sorted(path.name for path in source_files(soil_input_dir=str(folder))) == sorted(
+        f"soil_{name}.TIFF" for name in DEMO_VALUES
+    )
+    assert source_files(soil_file=str(tmp_path / "profile.csv")) == [tmp_path / "profile.csv"]
+    assert source_files() == []
+    # A property without a file is left out of the list; the reader reports it.
+    incomplete = tmp_path / "incomplete"
+    write_geotiffs(incomplete, grid)
+    (incomplete / "soil_b_coefficient.tif").unlink()
+    assert len(source_files(soil_input_dir=str(incomplete))) == 4
+    assert source_files(soil_input_dir=str(tmp_path / "no_such_folder")) == []
+    # The reader takes the same files.
+    args.soil_file, args.soil_input_dir, args.soil_layer_bottoms_mm = None, str(folder), DEMO_BOTTOMS
+    assert_same_soil(load_custom(args, grid), load_custom(context(tmp_path / "again")[0], grid))

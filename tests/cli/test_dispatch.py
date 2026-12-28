@@ -11,10 +11,13 @@ Dependencies: pytest; pysweb
 """
 
 from importlib import import_module
+from importlib.metadata import PackageNotFoundError, version
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
+import tomllib
 
 import pytest
 
@@ -39,9 +42,41 @@ def test_help_lists_every_command(capsys):
 
 
 def test_version_is_printed(capsys):
+    stated = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
     assert cli.main(["--version"]) is None
-    assert capsys.readouterr().out.strip() == f"pysweb {pysweb.__version__}"
-    assert pysweb.__version__
+    # The tests run the source tree, whose number stands in its pyproject.toml.
+    assert capsys.readouterr().out.strip() == f"pysweb {stated}"
+    assert pysweb.__version__ == stated
+
+
+def test_version_belongs_to_the_code_that_runs(tmp_path):
+    """Another copy of the package reports its own number, whatever is installed beside it."""
+    tree = tmp_path / "tree"
+    shutil.copytree(ROOT / "pysweb", tree / "pysweb", ignore=shutil.ignore_patterns("__pycache__"))
+
+    def reported():
+        completed = subprocess.run(
+            [sys.executable, "-m", "pysweb", "--version"],
+            cwd=tmp_path,
+            env={**os.environ, "PYTHONPATH": str(tree), "PYTHONDONTWRITEBYTECODE": "1"},
+            check=True,
+            capture_output=True,
+            encoding="utf-8",
+        )
+        return completed.stdout.strip()
+
+    (tree / "pyproject.toml").write_text('[project]\nname = "pysweb"\nversion = "9.8.7"\n', encoding="utf-8")
+    assert reported() == "pysweb 9.8.7"
+    # Without the project file, as in an installation, the record of the installation is read.
+    try:
+        installed = version("pysweb")
+    except PackageNotFoundError:
+        installed = "0+unknown"
+    (tree / "pyproject.toml").unlink()
+    assert reported() == f"pysweb {installed}"
+    # The project file of another package beside the copy is left alone.
+    (tree / "pyproject.toml").write_text('[project]\nname = "another"\nversion = "1.2.3"\n', encoding="utf-8")
+    assert reported() == f"pysweb {installed}"
 
 
 def test_an_unknown_command_is_refused():
@@ -84,6 +119,25 @@ def test_the_program_name_is_restored_after_a_command(monkeypatch):
 
     assert seen == ["pysweb demo"]
     assert sys.argv[0] == "pysweb"
+
+
+def test_the_program_name_is_restored_after_a_failed_command(monkeypatch):
+    def failing(argv=None):
+        raise RuntimeError("the command failed")
+
+    monkeypatch.setattr(sys, "argv", ["pysweb", "demo"])
+    monkeypatch.setattr("pysweb.demo.main", failing)
+
+    with pytest.raises(RuntimeError, match="the command failed"):
+        cli.main(["demo"])
+    assert sys.argv[0] == "pysweb"
+
+
+def test_no_argument_prints_the_help(capsys):
+    assert cli.main([]) is None
+    text = capsys.readouterr().out
+    assert "usage: pysweb" in text
+    assert all(f"  {name}" in text for name in cli.COMMANDS)
 
 
 def test_module_form_runs_outside_the_checkout(tmp_path):
