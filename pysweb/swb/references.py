@@ -9,6 +9,9 @@ Outputs: Versioned reference artifact with per-cell statistics and exact spheric
 Usage: from pysweb.swb.references import derive_reference, aridity_reference
 Dependencies: numpy, pandas, xarray, rioxarray; pysweb
 """
+import json
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import xarray as xr
@@ -270,6 +273,21 @@ def aridity_reference(aridity_index, *, site, source):
                   sources=[dict(source)])
     record["artifact_id"] = canonical_id(record)
     return record
+
+
+def aridity_record(path):
+    """The record that a file holds, if it is a record of the aridity rule; None for any other file.
+
+    A record of the rule that was changed after it was written is refused, with the reason.
+    """
+    from pysweb.swb.formulation import load_reference
+    try:
+        named = json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(named, dict) or named.get("schema_version") != ARIDITY_REFERENCE_VERSION:
+        return None
+    return load_reference(path)
 
 
 def fixes_cells(reference):

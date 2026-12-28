@@ -95,7 +95,7 @@ A delivered package holds every scene-level field of its retrieval in `products/
 
 Run it with `--stages all`. The stages then do the following.
 
-1. `acquire` verifies the package against its manifest, compares the configuration (only the partition may differ), the scene catalogue and the physical reference, and unpacks the source container of the package into the working folder. Nothing is downloaded.
+1. `acquire` verifies the package against its manifest, compares the configuration (only the partition may differ), the scene catalogue and the physical reference, and unpacks the source container of the package into the working folder. Nothing is downloaded. The reference has to be the one of the package, with one exception: a record of the aridity rule for the same site (`pysweb dry-bound --name <site key> --aridity-index <index>`) may take its place, because the dry bound acts after the retrieval. `acquisition_inputs.json` then names both records under `replaced_reference`.
 2. `retrieve` recomputes the daily fields from the stored scene fields with `pysweb.forcing.reconstruct`, first under the rule of the package (the result must equal the stored daily fields) and then under the rule of the plan, and writes the retrieval product on the chip grid. Scene, weather and static fields are copied as stored.
 3. `preprocess` to `finalise` run unchanged. The chip window must equal the one of the package.
 

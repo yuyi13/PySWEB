@@ -188,6 +188,13 @@ def science_identity(plan):
         result['rebuild_from_package'] = plan['rebuild_from_package']['output_manifest_sha256']
     if site_calibration:
         result['site_calibration'] = site_calibration_record(plan)['artifact_id']
+    if not plan.get('derive_physical_reference'):
+        # A record of the aridity rule enters through its content, as the site calibration does. Any other
+        # fixed reference is bound by the checksums of the external inputs, as before.
+        from pysweb.swb.references import aridity_record
+        rule = aridity_record(plan['config_values']['model'].get('reference_file') or '')
+        if rule is not None:
+            result['aridity_rule_reference'] = rule['artifact_id']
     return result
 
 
