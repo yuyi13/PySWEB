@@ -1,8 +1,18 @@
 # Changelog
 
+## Rain of GSMaP and a default dry bound — 2026-12-28
+
+Two defaults change by decision of Yi Yu (28 December 2026). A configuration that names its own reference record and its own precipitation file, as every station plan does, gives the results it gave; `docs/migration.md` says how other runs keep their former results.
+
+- **Dry bound.** A run without a reference record dries the upper soil to half its wilting point: 0.5, 0.5, 0.75, 1 and 1 times the wilting point in the 5 layers (`DEFAULT_DRY_FACTOR` of `pysweb.swb.formulation`, identity `half-wilting-point-v1`). FAO-56 (Allen et al., 1998, Eq. 73) and AquaCrop take half the wilting point as the water content of the air-dry surface layer. Until now such a run took the wilting point. The change reaches `pysweb swb-run`, `pysweb swb-calibrate`, `pysweb demo`, the tutorials and the global workflow.
+- **`model.dry_bound`** names the bound in a workflow configuration: `"half-wilting-point"` (the default), `"gssm1km"` or `"wilting-point"`. With `"gssm1km"`, the stage `preprocess` derives the factor from the whole record of GSSM1km, 5 March 2000 to the end of 2020, and from the OpenLandMap soil (`pysweb.gssm_bound`): at the one square of GSSM1km that holds the point of a run at a point, or over the squares that the area of a run touches. A run at a point no longer derives a bound unless asked, and the module `pysweb.point_reference` of the same day is replaced.
+- **Rain.** The global workflow takes its rain from GSMaP (version 8, adjusted to gauges). The stage `prepare` downloads it for whole months to `inputs/met/gsmap/`, beside the ERA5-Land weather of the ET stage. `[forcing.precipitation]` with `product = "era5-land"` gives the rain of ERA5-Land, which is needed beyond 60° of latitude and before 1998. The station workflow reads the precipitation file that its configuration names, as before.
+- `pysweb.swb.references.derive_reference` takes the years of GSSM1km as `climatology`. The station workflow keeps 2011 to 2020, the years of the records of the station collections.
+- The plan of a run of the global workflow names its rain product, its rain rule and its dry bound under `run_settings`.
+
 ## Repository layout of the RECAP model category — 2026-12-28
 
-No equation changes, and a configuration that ran before gives the results it gave. The run at a point is new and has 2 defaults of its own, named below. `docs/migration.md` maps every earlier path to its new place.
+No equation changes, and at this point a configuration that ran before gives the results it gave. The run at a point is new; in it, all rain enters the soil by default. The entry above changes 2 defaults later the same day. `docs/migration.md` maps every earlier path to its new place.
 
 ### Repository
 
@@ -23,7 +33,7 @@ No equation changes, and a configuration that ran before gives the results it ga
 - The station launcher and the generated Gadi job run the package of their own source wherever they are started, and a job stops on a source archive that lacks the checker or the station command. The local launcher names an interpreter older than Python 3.12 in place of passing it an option that it does not know.
 - A run at a point: `run.point = [longitude, latitude]` in the configuration of the workflow covers the one 30 m square of the Landsat grid that holds the point and writes `products/point_series.csv`, the daily series of that square. It stands for a centre with a size of 30 m, which the workflow accepted before, so no stage computes otherwise.
 - `pysweb point` writes the daily series of an output file at a point, or at several named points, as tables with a manifest that records the square that was taken. The values are those of the file. The file needs one dated value per day on a regular grid; fields on another time axis, such as those of each Landsat scene, go to the manifest with their dates.
-- A run at a point takes 2 settings of the station collections of the SWEB studies by default: all rain enters the soil, and the dry bound of the upper soil comes from GSSM1km. The stage `preprocess` derives the reference record for the square of 5.1 km around the point with the steps of the station workflow (`pysweb.point_reference`; written to `dry_bound/reference.json`), and the stage `run` reads it. `[forcing.precipitation]` with `effective_rainfall = "smith1992"`, `model.extraction_threshold = "wilting-point"` and `model.reference_file` choose otherwise, and soil of another source than OpenLandMap needs the bound named. A run over an area keeps the defaults of the package.
+- In a run at a point, all rain enters the soil by default; `[forcing.precipitation]` with `effective_rainfall = "smith1992"` restores the monthly reduction of a run over an area.
 - The table `[forcing.precipitation]` alone no longer needs `run.holdout_start`. Without a development boundary it sets the rain product and the rain rule of a run and leaves everything else as it was; a configuration that ran before runs as before.
 - `pysweb demo` writes to `outputs/demo` by default.
 - The extra `stations` installs `pyarrow`, which the station workflow needs to read its observation table.
