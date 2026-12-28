@@ -3,10 +3,10 @@ Script: site_catalogue.py
 Objective: Merge the frozen Landsat scene catalogues of one site into one catalogue without changing scene records, so that separately downloaded missions enter the site workflow without a new download.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-12-11
-Last updated: 2026-12-11
+Last updated: 2026-12-28
 Inputs: Source catalogues of one site, the download receipts beside their scene files, and the site plan (command line).
 Outputs: One merged catalogue with the query of the site plan, the stated grid template and the checksums of its sources.
-Usage: python -m pysweb.site_catalogue merge --plan site.json --source A.json --source B.json --output merged.json --template scene.tif
+Usage: pysweb site-catalogue merge --plan site.json --source A.json --source B.json --output merged.json --template scene.tif
 Dependencies: pysweb; no Earth Engine and no network.
 Notes: This code lives outside pysweb/site_sources.py on purpose. The acquisition receipts of the site workflow (cached_step) include the checksum of that file, so any edit there makes every site download its reference, meteorology and soil inputs again.
 """

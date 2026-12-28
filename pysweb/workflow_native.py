@@ -3,10 +3,10 @@ Script: workflow_native.py
 Objective: Orchestrate native downloads, GSSM calibration and shared Landsat-grid products.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-17
-Last updated: 2026-12-19
+Last updated: 2026-12-28
 Inputs: Validated workflow configuration and selected execution stages.
 Outputs: Two final NetCDFs, coarse calibration inputs, parameters and grid checks.
-Usage: pysweb workflow --config examples/workflow.toml
+Usage: pysweb workflow --config pipeline/global/workflow.toml
 Dependencies: pandas, pyproj, rasterio, xarray, pysweb
 """
 from pathlib import Path

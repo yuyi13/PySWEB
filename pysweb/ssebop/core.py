@@ -2,9 +2,9 @@
 """
 Script: core.py
 Objective: Provide package-native SSEBop physics helpers for dT, ET fraction, Tcold estimation, climatology, and daily ET calculations.
-Author: Yi Yu (with assistance from Codex)
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-04-17
-Last updated: 2026-10-22
+Last updated: 2026-12-28
 Inputs: xarray temperature and geospatial arrays plus pandas ET series.
 Outputs: SSEBop helper DataArray and Series results.
 Usage: import pysweb.ssebop.core
@@ -52,9 +52,9 @@ AU_SSEBOP_SOURCE_CANDIDATES: dict[str, dict[str, str]] = {
         "local": "BoM SILO daily met + DEM to build DOY dT climatology",
         "notes": "Compute dT via SSEBop FAO56-based formula; store as DOY climatology for speed.",
     },
-    # Land cover masks for FANO: use ESA WorldCover local GeoTIFF.
+    # Land cover masks for FANO: an ESA WorldCover GeoTIFF that the user supplies.
     "landcover": {
-        "local": "/g/data/yx97/EO_collections/ESA/WorldCover/ESA_WorldCover_100m_v200.tif",
+        "local": "ESA WorldCover v200 GeoTIFF supplied by the user",
         "notes": "Map to ag/grass/wetland and anomalous (barren/shrub/urban) masks.",
     },
     # Water mask: optional; extract from WorldCover if needed.

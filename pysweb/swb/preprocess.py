@@ -4,7 +4,7 @@ Script: preprocess.py
 Objective: Align forcing, selected soil data and optional reference SSM on the SWB model grid.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-04-19
-Last updated: 2026-12-19
+Last updated: 2026-12-28
 Inputs: Dates, extent, forcing files, soil-source settings, optional reference SSM and output paths.
 Outputs: Aligned forcing, soil-property and optional reference SSM NetCDFs with provenance manifests.
 Usage: pysweb swb-preprocess --help
@@ -1211,11 +1211,11 @@ def build_parser() -> argparse.ArgumentParser:
         default = 5.0,
         help = "Default SOC value in g/kg for masked OpenLandMap SOC pixels where texture predictors are valid.",
     )
-    parser.add_argument("--soil-file", help="Custom hydraulic properties in one NetCDF.")
+    parser.add_argument("--soil-file", help="Custom hydraulic properties in one NetCDF, or one soil profile as a CSV table.")
     parser.add_argument("--openlandmap-maximum-om-percent", type=float,
         help="Optional upper organic-matter mass-percent applicability bound for pedotransfer.")
     parser.add_argument("--native-cache-dir", help="Persistent native OpenLandMap cache directory.")
-    parser.add_argument("--soil-input-dir", help="Custom hydraulic NetCDF directory (soil_<property>.nc).")
+    parser.add_argument("--soil-input-dir", help="Custom hydraulic NetCDF or GeoTIFF directory (soil_<property>.nc or .tif).")
     parser.add_argument("--soil-mlcons-dir", help="MLConstraints texture/SOC rasters or RDS directory.")
     parser.add_argument("--soil-layer-bottoms-mm", nargs="+", type=float, help="Actual lower layer boundaries in mm.")
     parser.add_argument("--reference-file", help="Local reference SSM NetCDF; avoids GEE reference download.")
@@ -1370,9 +1370,10 @@ def preprocess_inputs(**kwargs):
         companion = Path(args.rain_file).with_name(f"precipitation_daily_{month_start:%Y-%m-%d}_{month_end:%Y-%m-%d}.nc")
         if companion.exists():
             paths.append(companion)
-    for directory, pattern in [(args.soil_input_dir,"*.nc"),(args.soil_mlcons_dir,"*")]:
+    # Custom soil may be NetCDF or GeoTIFF; every file read enters the manifest.
+    for directory, patterns in [(args.soil_input_dir,("*.nc","*.tif","*.tiff")),(args.soil_mlcons_dir,("*",))]:
         if directory:
-            paths.extend(p for p in Path(directory).glob(pattern) if p.is_file())
+            paths.extend(p for pattern in patterns for p in Path(directory).glob(pattern) if p.is_file())
     if args.rain_root and not args.rain_file:
         pattern = args.rain_filename_pattern or "ANUClimate_v2-0_rain_daily_{year}{month:02d}.nc"
         generator = _generate_month_paths if "{month" in pattern else _generate_year_paths

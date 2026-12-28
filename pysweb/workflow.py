@@ -3,10 +3,10 @@ Script: workflow.py
 Objective: Run explicitly configured stages with shared paths and model settings.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-09-12
-Last updated: 2026-12-19
+Last updated: 2026-12-28
 Inputs: Study TOML configuration, requested stages and optional dry-run flag.
 Outputs: Resolved configuration and products from the selected model stages.
-Usage: pysweb workflow --config examples/workflow.toml --dry-run
+Usage: pysweb workflow --config pipeline/global/workflow.toml --dry-run
 Dependencies: pandas; pysweb
 """
 
