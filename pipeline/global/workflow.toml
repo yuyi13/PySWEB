@@ -31,7 +31,11 @@ max_iter = 100
 spinup_days = 7
 
 [model]
-# reference_file = "site_gssm_reference.json"  # Frozen artifact shared by both scenarios.
+# The dry bound of the upper soil. By default it dries to half its wilting point down to 15 cm
+# and to three quarters between 15 and 30 cm (FAO-56). Remove one "# " to choose otherwise.
+# dry_bound = "gssm1km"        # The factor comes from GSSM1km of 2000 to 2020 over the area of the run.
+# dry_bound = "wilting-point"  # The soil dries to its wilting point.
+# reference_file = "site_gssm_reference.json"  # A reference record of your own.
 max_root_depth = 1000.0
 diff_factor = 1500.0
 root_beta = 0.96
@@ -50,7 +54,8 @@ red_band = "SR_B4"
 nir_band = "SR_B5"
 ndvi_band = "ndvi"
 
-# Rain: by default the monthly rule after Smith (1992) reduces the rain that enters the soil.
-# The next 2 lines let all rain enter, as in the station collections of the SWEB studies.
+# Rain: GSMaP (version 8, adjusted to gauges) by default, which covers 60 S to 60 N from 1998.
+# By default the monthly rule after Smith (1992) reduces the rain that enters the soil.
 # [forcing.precipitation]
-# effective_rainfall = "none"
+# effective_rainfall = "none"   # All rain enters the soil, as in the station collections of the SWEB studies.
+# product = "era5-land"         # The rain of ERA5-Land, for other places and earlier years.

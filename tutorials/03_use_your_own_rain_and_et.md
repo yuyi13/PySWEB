@@ -57,8 +57,8 @@ On the command line the option is `--effective-rainfall none`. The script runs t
 
 | Option | Rain (mm) | Entering the soil (mm) | Realised ET (mm) | Unmet demand (mm) | Drainage (mm) |
 |---|---|---|---|---|---|
-| `smith1992` | 591.4 | 523.8 | 496.4 | 153.4 | 139.9 |
-| `none` | 591.4 | 591.4 | 508.0 | 141.9 | 189.0 |
+| `smith1992` | 591.4 | 523.8 | 506.4 | 143.4 | 139.6 |
+| `none` | 591.4 | 591.4 | 518.9 | 131.0 | 188.9 |
 
 The monthly rule keeps 68 mm of the year's rain out of the column (a). Most of this water would have drained: with all rain entering, the drainage rises by 49 mm and the realised ET by 12 mm, and the column holds more water in the wet months (b). The numbers belong to this synthetic year. The 2 runs took 9 s on an Apple M3 Pro (28 December 2026).
 

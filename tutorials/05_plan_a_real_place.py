@@ -69,6 +69,12 @@ def main() -> None:
     print(f"Grid of the results: {plan['output_grid']}")
     for product in plan["products"]:
         print(f"Product: {Path(product).name}")
+    # The settings that the plan names: the rain product, the rain rule and the dry bound of the upper soil.
+    chosen = plan["run_settings"]
+    rain = "GSMaP" if chosen["rain_product"].startswith("gsmap") else "ERA5-Land"
+    print(f"Rain: {rain}, all of it enters the soil" if chosen["effective_rainfall"] == "none"
+          else f"Rain: {rain}, reduced by the monthly rule of Smith (1992)")
+    print(f"Dry bound: {chosen['dry_bound'].split('; record in')[0]}")
     assert Path(plan["run_directory"]) == run_directory and run_directory.exists() == existed, "a dry run writes nothing"
 
 

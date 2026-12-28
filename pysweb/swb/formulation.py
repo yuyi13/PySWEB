@@ -3,7 +3,7 @@ Script: formulation.py
 Objective: Define the versioned two-parameter SWB contract and reject incompatible calibrations.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-18
-Last updated: 2026-12-21
+Last updated: 2026-12-28
 Inputs: Fixed reference artifacts, model settings, calibration CSV files and site calibration records.
 Outputs: Validated fixed settings, artifact identities, fitted coefficients and site adjustments.
 Usage: import pysweb.swb.formulation
@@ -37,9 +37,18 @@ TAU_DAYS = 5.0
 INTERFACE_DIFFUSIVITY = "upstream"
 INTERFACE_DIFFUSIVITY_OPTIONS = ("upstream", "upper-layer")
 # Column options beside the two-parameter contract. Absent or at their defaults, a run is formulation v5 unchanged.
-# Extraction threshold of a run: "reference" scales the wilting point of the upper layers with the dry factor of
-# the reference artifact; "wilting-point" uses the hydraulic wilting point of every layer and needs no reference.
+# Extraction threshold of a run: "reference" scales the wilting point of the upper layers with a dry factor, that
+# of the reference artifact or, without one, DEFAULT_DRY_FACTOR; "wilting-point" uses the hydraulic wilting point
+# of every layer.
 EXTRACTION_THRESHOLD_OPTIONS = ("reference", "wilting-point")
+# Dry factor of a run without a reference artifact: the upper soil dries to half its wilting point. FAO-56 (Allen
+# et al., 1998, Eq. 73) and AquaCrop take half the wilting point as the water content of the air-dry evaporating
+# surface layer of 0.10 to 0.15 m. extraction_thresholds applies the factor in full down to 150 mm, by half from
+# 150 to 300 mm and not below, which gives 0.5, 0.5, 0.75, 1 and 1 times the wilting point in the layers that end
+# at 50, 150, 300, 600 and 1000 mm (Yi Yu, 28 December 2026). Until that day a run without an artifact took the
+# wilting point (factor 1, identity "physical-unadjusted").
+DEFAULT_DRY_FACTOR = 0.5
+DEFAULT_REFERENCE_ID = "half-wilting-point-v1"
 # Diffusivity scale: "fixed" is the scalar diff_factor; "retention-curve" takes the length of each column from
 # its own retention curve (retention_length).
 DIFFUSIVITY_SCALE_OPTIONS = ("fixed", "retention-curve")
@@ -79,7 +88,8 @@ def canonical_id(record):
 def load_reference(path):
     """Load an immutable reference; source support and derivation are part of its hash."""
     if path is None:
-        return dict(artifact_id="physical-unadjusted", dry_reference_factor=1., wet_reference_factor=1.)
+        # No artifact: the default dry factor, under an identity of its own.
+        return dict(artifact_id=DEFAULT_REFERENCE_ID, dry_reference_factor=DEFAULT_DRY_FACTOR, wet_reference_factor=1.)
     record = json.loads(Path(path).read_text())
     if (record.get("schema_version") not in {REFERENCE_VERSION, AVAILABLE_REFERENCE_VERSION}
             or record.get("artifact_id") != canonical_id(record)):

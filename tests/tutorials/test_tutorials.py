@@ -221,8 +221,8 @@ def test_page_of_tutorial_6_states_the_series_at_both_probes(tmp_path) -> None:
                  "Square: row 0, column 0, centre 149.805 E -30.265 N, 384 m from the probe",
                  "Area of the run: 1 x 1 square of 30 m around the point",
                  "Product: point_series.csv",
-                 "Rain: all of it enters the soil",
-                 "Dry bound: GSSM1km of 2011 to 2020 over the square of 5.1 km around the point"):
+                 "Rain: GSMaP, all of it enters the soil",
+                 "Dry bound: half the wilting point in the upper soil"):
         assert line in page and line in output, line
     # A probe on the loam equals the loam of tutorial 2: the same soil under the same rain and ET.
     loam = {row[0]: row[1:] for row in table_rows("02_use_your_own_soil.md") if len(row) == 5}["Loam"]

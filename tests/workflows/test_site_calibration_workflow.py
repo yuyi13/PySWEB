@@ -50,7 +50,7 @@ def prepared(tmp_path, product="gsmap-v8-gauge-adjusted"):
               'forcing': {'precipitation': {'product': 'gsmap-v8-gauge-adjusted', 'effective_rainfall': 'none'}}}
     base = tmp_path / 'native'
     (base / 'ssebop').mkdir(parents=True)
-    (base / 'inputs/met/era5land/stack').mkdir(parents=True)
+    (base / 'inputs/met/gsmap').mkdir(parents=True)
     grid = raster(np.ones((120, 120)), Affine(30, 0, 498200, 0, -30, 6101800))
     final_grid = grid.isel(y=slice(55, 65), x=slice(55, 65))
     config['run']['extent'] = list(transform_bounds(grid.rio.crs, 'EPSG:4326', *final_grid.rio.bounds(), densify_pts=21))
@@ -66,7 +66,7 @@ def prepared(tmp_path, product="gsmap-v8-gauge-adjusted"):
     # Heavy rain on one day, so that the Smith factor and the storage bounds would act.
     rain = rain.where(rain.time != np.datetime64('2020-01-03'), 400.)
     rain.attrs.update(units='mm day-1', product=product)
-    rain.to_netcdf(base / 'inputs/met/era5land/stack/precipitation_daily_2020-01-01_2020-01-31.nc')
+    rain.to_netcdf(base / 'inputs/met/gsmap/precipitation_daily_2020-01-01_2020-01-31.nc')
     fields = {'porosity': (.45, 'm3 m-3'), 'wilting_point': (.12, 'm3 m-3'), 'available_water_capacity': (.2, 'm3 m-3'),
               'b_coefficient': (4.5, '1'), 'conductivity_sat': (8., 'mm day-1')}
     soil = xr.Dataset()
@@ -268,7 +268,7 @@ def test_rebuild_of_a_rebuilt_package_finds_the_footprint_of_its_retrieval(tmp_p
 def test_product_check_reads_the_file_that_preprocessing_reads(tmp_path):
     """A stack file gives way to the one of its folder for the run window, so the check follows the same rule."""
     config, base = prepared(tmp_path)
-    folder = base / 'inputs/met/era5land/stack'
+    folder = base / 'inputs/met/gsmap'
     window = folder / 'precipitation_daily_2020-01-01_2020-01-31.nc'
     with xr.open_dataset(window) as ds:
         rain = ds.load()

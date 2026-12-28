@@ -154,16 +154,23 @@ def load_config(path):
     if (config.get("forcing", {}).get("reconstruction") or {}).get("partition", "development") not in ("development", "none"):
         # Refused here, before any scene is retrieved or any package is unpacked.
         raise ValueError("forcing.reconstruction.partition must be development or none")
-    if "point" in run:
-        # A run at a point takes the settings of the station collections unless the configuration names
-        # others: all rain enters the soil (pysweb.workflow_native.rain_rule), and the dry bound comes from
-        # GSSM1km (pysweb.point_reference).
-        from pysweb.workflow_native import derives_dry_bound
-        if derives_dry_bound(config) and soil.get("source", "openlandmap") != "openlandmap":
+    # The dry bound of the upper soil. Without a word, a run takes the default of the package, half the wilting
+    # point (pysweb.swb.formulation.DEFAULT_DRY_FACTOR). model.dry_bound names another one in plain words.
+    from pysweb.workflow_native import DRY_BOUNDS
+    chosen_bound = config.get("model", {}).get("dry_bound")
+    if chosen_bound is not None:
+        if chosen_bound not in DRY_BOUNDS:
+            raise ValueError(f"model.dry_bound must be one of {DRY_BOUNDS}")
+        if config["model"].get("reference_file") or "extraction_threshold" in config["model"]:
+            raise ValueError("Name the dry bound once: model.dry_bound, or model.reference_file with "
+                             "model.extraction_threshold")
+        if chosen_bound == "wilting-point" and config.get("calibration", {}).get("enabled"):
+            raise ValueError("An enabled calibration cannot be combined with the wilting point as the dry bound")
+        if chosen_bound == "gssm1km" and soil.get("source", "openlandmap") != "openlandmap":
             # The factor is a ratio to the wilting point of OpenLandMap, so it belongs to that soil.
-            raise ValueError('A run at a point derives its dry bound from GSSM1km with the OpenLandMap soil. '
-                             'With another soil source, set model.extraction_threshold = "wilting-point" '
-                             'or name a reference record as model.reference_file')
+            raise ValueError('The dry bound from GSSM1km is derived with the OpenLandMap soil. With another soil '
+                             'source, leave model.dry_bound out or set it to "wilting-point", or name a reference '
+                             'record as model.reference_file')
     rain_settings = config.get("forcing", {}).get("precipitation", {})
     if set(rain_settings) - {"product", "effective_rainfall"}:
         raise ValueError(f"Unknown forcing.precipitation settings: {sorted(set(rain_settings) - {'product', 'effective_rainfall'})}")
@@ -184,6 +191,7 @@ def load_config(path):
         "solver_backend",
         "extraction_threshold",
         "site_calibration_file",
+        "dry_bound",
     }
     allowed_calibration = {
         "enabled",

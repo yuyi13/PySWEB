@@ -76,14 +76,44 @@ def rain_rule(config):
     return stated or ('none' if 'point' in config['run'] else None)
 
 
-def derives_dry_bound(config):
-    """Whether a run at a point derives its dry bound from GSSM1km, as the station collections do.
+# Names of the rain products in configurations and records.
+ERA5_LAND = 'era5-land'
 
-    It does unless the configuration names a reference record or the wilting point as the threshold.
+
+def rain_product(config):
+    """Rain product of a run.
+
+    A run that names its own precipitation file, as the station workflow does, has the product of that file,
+    named or not. Every other run takes GSMaP unless the configuration names the rain of ERA5-Land.
     """
+    from pysweb.met.gsmap import PRODUCT
+    forcing = config.get('forcing') or {}
+    named = forcing.get('precipitation', {}).get('product')
+    if forcing.get('retrieval', {}).get('meteorology_files', {}).get('precipitation'):
+        return named
+    return named or PRODUCT
+
+
+# Choices of model.dry_bound, in the words of a configuration.
+DRY_BOUNDS = ('half-wilting-point', 'gssm1km', 'wilting-point')
+
+
+def derives_dry_bound(config):
+    """Whether the run derives its dry bound from GSSM1km: the configuration asks for it by model.dry_bound."""
+    return config.get('model', {}).get('dry_bound') == 'gssm1km'
+
+
+def dry_bound_in_words(config, base):
+    """The dry bound of the upper soil of a run, for the plan."""
     model = config.get('model', {})
-    return bool('point' in config['run'] and not model.get('reference_file')
-                and model.get('extraction_threshold', 'reference') == 'reference')
+    if derives_dry_bound(config):
+        place = 'in the square that holds the point' if 'point' in config['run'] else 'over the area of the run'
+        return f"GSSM1km of 2000 to 2020 {place}; record in {Path(base)/'dry_bound'/'reference.json'}"
+    if model.get('dry_bound') == 'wilting-point' or model.get('extraction_threshold', 'reference') != 'reference':
+        return 'wilting point'
+    if model.get('reference_file'):
+        return f"reference record {model['reference_file']}"
+    return 'half the wilting point in the upper soil'
 
 
 def native_plan(config, stages):
@@ -186,16 +216,24 @@ def native_plan(config, stages):
             if spinup.get('convergence_action') == 'record' else
             'Repeated forcing; convergence must pass the explicitly selected diagnostic')
     base = Path(run['root'])/run['name']
-    point_settings = {}
-    if 'point' in run:
-        model = config.get('model', {})
-        point_settings = {'point_settings': dict(
-            effective_rainfall=rain_rule(config),
-            dry_bound=('GSSM1km of 2011 to 2020 over the square of 5.1 km around the point; record in '
-                       + str(base/'dry_bound'/'reference.json') if derives_dry_bound(config)
-                       else ('reference record ' + str(model['reference_file']) if model.get('reference_file')
-                             and model.get('extraction_threshold', 'reference') == 'reference' else 'wilting point')))}
-    return {**point_settings, 'stages':list(stages),'run_directory':str(base), 'windows':[[run['start'],run['end']]],
+    # What a run without a precipitation file of its own takes for rain and for the dry bound.
+    run_settings = {}
+    if not (config.get('forcing') or {}).get('retrieval', {}).get('meteorology_files', {}).get('precipitation'):
+        from pysweb.met.gsmap import FIRST_DAY, LATITUDE_LIMIT, PRODUCT
+        product = rain_product(config)
+        if product not in (PRODUCT, ERA5_LAND):
+            raise ValueError(f"forcing.precipitation.product is {PRODUCT!r} or {ERA5_LAND!r} "
+                             "where the run names no precipitation file of its own")
+        if product == PRODUCT:
+            # A plan made from Python may come without the extent, which the configuration file always carries.
+            west, south, east, north = run.get('extent') or (0., 0., 0., 0.)
+            if south < -LATITUDE_LIMIT or north > LATITUDE_LIMIT or month_bounds(start, end)[0] < pd.Timestamp(FIRST_DAY):
+                raise ValueError(f"GSMaP has rain between {LATITUDE_LIMIT:g} S and {LATITUDE_LIMIT:g} N from {FIRST_DAY}. "
+                                 f"For this place or period, name the rain of ERA5-Land: "
+                                 f"[forcing.precipitation] product = \"{ERA5_LAND}\"")
+        run_settings = {'run_settings': dict(rain_product=product, effective_rainfall=rain_rule(config) or 'smith1992',
+                                             dry_bound=dry_bound_in_words(config, base))}
+    return {**run_settings, 'stages':list(stages),'run_directory':str(base), 'windows':[[run['start'],run['end']]],
             'calibration_scoring_window':[str(first.date()),str(last.date())] if enabled else None,
             'initialization_window':warmup,
             'initialization':initialization,
@@ -228,8 +266,12 @@ def run_native(config, stages, dry_run=False):
     fit_start,fit_end = plan['calibration_scoring_window'] if enabled else (plan['initialization']['analysis_start'],end)
     boundary = fit_end if enabled else (str((pd.Timestamp(run['holdout_start'])-pd.Timedelta(days=1)).date()) if run.get('holdout_start') else None)
     reference = Path(soil.get('reference_file', prepared/'reference_ssm_native.nc'))
-    # A run at a point derives its dry bound in the preprocess stage and reads it in the run stage.
+    # Where the configuration asks for it, the dry bound is derived in the preprocess stage and read in the run stage.
     dry_bound = base/'dry_bound'/'reference.json' if derives_dry_bound(config) else None
+    explicit_rain = config.get('forcing',{}).get('retrieval',{}).get('meteorology_files',{}).get('precipitation')
+    product = rain_product(config)
+    from pysweb.met.gsmap import PRODUCT as GSMAP
+    gsmap_folder = prepared/'met/gsmap'
     protocol = holdout_protocol(config, boundary)
     extent = list(run['extent'])
     if enabled and any(stage in stages for stage in ('prepare','ssebop','preprocess')):
@@ -271,6 +313,17 @@ def run_native(config, stages, dry_run=False):
                 landsat_dir=str(prepared/'landsat'),met_raw_dir=str(prepared/'met/era5land/raw'),
                 met_stack_dir=str(met),dem_dir=str(prepared/'dem'),sensors=run['sensors'],
                 landcover_file=config.get('ssebop',{}).get('landcover'))
+            if product == GSMAP:
+                # Rain of GSMaP on its own squares of 0.1 degrees around the run, for whole months as the rain
+                # rule needs them. The ERA5-Land files above stay the weather of the ET stage.
+                from pysweb.met.gsmap import daily_precipitation
+                first_month, last_month = month_bounds(start, end)
+                target = gsmap_folder/f'precipitation_daily_{first_month:%Y-%m-%d}_{last_month:%Y-%m-%d}.nc'
+                wanted = dict(extent=[float(v) for v in download_extent], start=str(first_month.date()), end=str(last_month.date()))
+                record = Path(str(target)+'.record.json')
+                stored = json.loads(record.read_text()) if target.exists() and record.exists() else {}
+                if any(stored.get(key) != value for key, value in wanted.items()):
+                    daily_precipitation(download_extent, first_month, last_month, gsmap_folder, run.get('gee_project',''))
     seb_internal = internal/f'et_daily_ssebop_{start}_{end}.nc'
     seb_final = products/'SSEBop_ET.nc'
     if 'ssebop' in stages:
@@ -357,19 +410,25 @@ def run_native(config, stages, dry_run=False):
                 soil_args['soil_'+key] = soil[key]
         if 'maximum_organic_matter_percent' in soil:
             soil_args['openlandmap_maximum_om_percent'] = soil['maximum_organic_matter_percent']
-        rain_file = config.get('forcing',{}).get('retrieval',{}).get('meteorology_files',{}).get(
-            'precipitation',str(met/f'precipitation_daily_{first:%Y-%m-%d}_{last:%Y-%m-%d}.nc'))
+        rain_folder = gsmap_folder if product == GSMAP else met
+        rain_file = explicit_rain or str(rain_folder/f'precipitation_daily_{first:%Y-%m-%d}_{last:%Y-%m-%d}.nc')
         rain_settings = config.get('forcing',{}).get('precipitation',{})
-        if rain_settings.get('product'):
-            # A named product must be the one the precipitation file states for itself.
+        if product == GSMAP and not explicit_rain and not Path(rain_file).exists() and (met/Path(rain_file).name).exists():
+            # A folder that was prepared before GSMaP became the rain of this workflow.
+            raise FileNotFoundError(f'{rain_file}: this folder holds the rain of ERA5-Land alone. Run the stage prepare '
+                                    f'again for the rain of GSMaP, or name the rain of ERA5-Land with '
+                                    f'[forcing.precipitation] product = "{ERA5_LAND}"')
+        if product and (explicit_rain or Path(rain_file).exists()):
+            # A named product, and GSMaP as the default, must be the one the precipitation file states for itself.
             import xarray as xr
             from pysweb.swb.preprocess import resolve_rain_file
             # Preprocessing can read the stack file of the same folder for the run window; check the file it reads.
             read_file = rain_file if config.get('forcing',{}).get('precipitation_qc') else resolve_rain_file(rain_file, first, last)
             with xr.open_dataset(read_file) as source:
                 stated = source.precipitation.attrs.get('product')
-            if stated != rain_settings['product']:
-                raise ValueError(f"Precipitation file states product {stated!r}, configuration names {rain_settings['product']!r}")
+            # The files of the ERA5-Land download state no product.
+            if stated != product and not (product == ERA5_LAND and stated is None and not explicit_rain):
+                raise ValueError(f"Precipitation file states product {stated!r}, configuration names {product!r}")
         if config.get('forcing',{}).get('precipitation_qc'):
             import xarray as xr
             from pysweb.forcing import precipitation_qc
@@ -406,9 +465,12 @@ def run_native(config, stages, dry_run=False):
                     freeze_prepared_support(coarse, config['model']['reference_file'])
             write_support(fine, start, end, boundary)
         if dry_bound is not None:
-            from pysweb.point_reference import derive
-            derive(run['point'], source_template, dry_bound.parent, gee_project=run.get('gee_project', ''),
-                   name=run['name'], maximum_organic_matter_percent=soil.get('maximum_organic_matter_percent', 8.0))
+            from pysweb.gssm_bound import derive
+            # A run at a point takes the square of GSSM1km that holds the point, a run over an area the squares
+            # that its grid touches.
+            place = dict(point=run['point']) if 'point' in run else dict(grid=template)
+            derive(dry_bound.parent, gee_project=run.get('gee_project', ''), name=run['name'], **place,
+                   maximum_organic_matter_percent=soil.get('maximum_organic_matter_percent', 8.0))
 
     def forcing(directory,last,projected=False):
         tag = f'{start.replace("-","")}_{last.replace("-","")}'
@@ -433,9 +495,13 @@ def run_native(config, stages, dry_run=False):
     if site_calibration and enabled and {'calibrate','benchmark','run'} & set(stages):
         # The site workflow enables the calibration grid for preprocessing alone; only a fit or a run would mix the two.
         raise ValueError('A site calibration record cannot be combined with an enabled calibration')
-    if dry_bound is not None and 'run' in stages:
+    # model.dry_bound is a word of the workflow; the soil water balance takes a threshold and a record.
+    chosen_bound = model.pop('dry_bound', None)
+    if chosen_bound == 'wilting-point':
+        model['extraction_threshold'] = 'wilting-point'
+    if dry_bound is not None and {'calibrate', 'benchmark', 'run'} & set(stages):
         if not dry_bound.exists():
-            raise FileNotFoundError(f'{dry_bound}: the preprocess stage derives the dry bound of a run at a point')
+            raise FileNotFoundError(f'{dry_bound}: the preprocess stage derives the dry bound from GSSM1km')
         model['reference_file'] = str(dry_bound)
     if boundary:
         model['ndvi_reference_end'] = boundary

@@ -17,6 +17,11 @@ from pysweb.swb.formulation import (
     FORMULATION_VERSION, REFERENCE_VERSION, AVAILABLE_REFERENCE_VERSION, canonical_id)
 
 
+# Days of GSSM1km behind a reference. The station workflow takes 2011 to 2020, the years of the records of the
+# station collections. The product itself runs from 5 March 2000 to the end of 2020.
+STATION_CLIMATOLOGY = ("2011-01-01", "2020-12-31")
+FULL_CLIMATOLOGY = ("2000-03-05", "2020-12-31")
+
 def _rectangles(template):
     template = spatial(template)
     if str(template.rio.crs) != "EPSG:4326":
@@ -43,8 +48,12 @@ def _cell_weights(bounds, row, col, native_bounds, area):
 
 
 def derive_reference(gssm, mask, hydraulics, *, site, sources, hydraulic_provenance,
-                     coverage_policy=None):
+                     coverage_policy=None, climatology=STATION_CLIMATOLOGY):
     """Temporal linear p01/p99 in each cell, then spatial area means.
+
+    ``climatology`` names the first and the last day of GSSM1km that enter: 2011 to
+    2020 in the station workflow, whose records are those of the station collections,
+    and the whole record of the product (FULL_CLIMATOLOGY) where a run asks for it.
 
     Hydraulic raster values must already have been derived on the native soil
     grid, before any aggregation. Intersections integrate partial native soil
@@ -65,9 +74,13 @@ def derive_reference(gssm, mask, hydraulics, *, site, sources, hydraulic_provena
     times = pd.DatetimeIndex(gssm.time.values)
     if times.has_duplicates or times.hasnans or not times.is_monotonic_increasing:
         raise ValueError("Invalid GSSM time coordinate")
-    expected = pd.date_range("2011-01-01", "2020-12-31")
+    first_day, last_day = (pd.Timestamp(day) for day in climatology)
+    if not pd.Timestamp(FULL_CLIMATOLOGY[0]) <= first_day < last_day <= pd.Timestamp(FULL_CLIMATOLOGY[1]):
+        raise ValueError(f"The reference climatology lies within the record of GSSM1km, "
+                         f"{FULL_CLIMATOLOGY[0]} to {FULL_CLIMATOLOGY[1]}")
+    expected = pd.date_range(first_day, last_day)
     if not times.isin(expected).all():
-        raise ValueError("Reference climatology is fixed at 2011–2020")
+        raise ValueError(f"GSSM values lie outside the reference climatology {first_day.date()} to {last_day.date()}")
     if gssm.attrs.get("units") not in ("m3 m-3", "m3/m3", "m^3 m^-3"):
         raise ValueError("GSSM must be scaled once to volumetric m3 m-3 before derivation")
     values = np.asarray(gssm.values[:, mask.values], dtype=float)
@@ -206,7 +219,7 @@ def derive_reference(gssm, mask, hydraulics, *, site, sources, hydraulic_provena
         site=site, dry_reference_factor=float(min(1., gd/means["wilting_point"])),
         wet_reference_factor=float(max(1., gw/means["porosity"])),
         area_mean_gssm_p01=float(gd), area_mean_gssm_p99=float(gw),
-        climatology=dict(start="2011-01-01", end="2020-12-31", expected_days=len(expected),
+        climatology=dict(start=str(first_day.date()), end=str(last_day.date()), expected_days=len(expected),
             quantiles=[.01, .99], quantile_method="linear", order="temporal quantiles per native cell, then area mean",
             missing_dates_by_cell=missing_by_cell, qc="finite volumetric values in [0,1]; no filling; >=99% days per cell",
             in_situ_used=False),
