@@ -171,7 +171,7 @@ pysweb workflow --config my_place.toml
 | 5. Run the soil water balance | `run` | `simulate` |
 | 6. Compare with observations and deliver | – | `evaluate`, `figures`, `finalise` |
 
-A station or a probe needs no map. With `point = [longitude, latitude]` in place of the centre, the run covers the one 30 m square that holds the point and writes its daily series as a table (`pipeline/global/point.toml`), and `pysweb point` writes such a table at any place inside the product files of a run over an area ([Tutorial 6](tutorials/06_time_series_at_a_point.md)).
+A station or a probe needs no map. With `point = [longitude, latitude]` in place of the centre, the run covers the one 30 m square that holds the point and writes its daily series as a table (`pipeline/global/point.toml`), and `pysweb point` writes such a table at any place inside the product files of a run over an area ([Tutorial 6](tutorials/06_time_series_at_a_point.md)). A run at a point takes 2 settings of the station collections of the SWEB studies: all rain enters the soil, and the dry bound of the upper soil comes from GSSM1km around the point ([guide](pipeline/global/README.md#settings-of-the-station-collections)).
 
 Clouds remove many Landsat scenes, so a run needs a rule for the days between usable scenes. With the default rule of the global workflow, a month at the Narrabri University Farm held ET on 2 days only. [`pipeline/global/README.md`](pipeline/global/README.md#days-between-scenes) explains the rules and states what has been tested with real data; [`pipeline/README.md`](pipeline/README.md) compares the 2 workflows.
 

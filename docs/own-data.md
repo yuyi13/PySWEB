@@ -17,7 +17,7 @@ The readers of your files are part of the package, beside the readers of the pub
 
 ## Where each form is explained
 
-- **Soil.** [Tutorial 2](../tutorials/02_use_your_own_soil.md) runs the 3 file forms, and [soil-inputs.md](soil-inputs.md) gives the rules of every soil source, among them the adapter `mlcons` for the texture maps of one local product.
+- **Soil.** [Tutorial 2](../tutorials/02_use_your_own_soil.md) runs the 3 file forms, and [soil-inputs.md](soil-inputs.md) gives the rules of every soil source, among them the adapter `mlcons` for the texture maps of one local product. In a run at a point of the workflow, soil of your own needs the dry bound named, because the run derives its bound for the OpenLandMap soil: `extraction_threshold = "wilting-point"` under `[model]`, or a reference record of your own as `reference_file` ([guide](../pipeline/global/README.md#settings-of-the-station-collections)).
 - **Rain and ET.** [Tutorial 3](../tutorials/03_use_your_own_rain_and_et.md) describes the 2 files and the options for the rain that enters the soil.
 - **Weather, land cover and Landsat files of the ET module.** [workflows.md](workflows.md) and [landsat-quality.md](landsat-quality.md) describe the files that `pysweb ssebop-run` reads, and [configured-protocols.md](configured-protocols.md) the tables of the station workflow.
 - **Reference soil moisture.** [soil-inputs.md](soil-inputs.md#reference-surface-moisture) states its units and calendar.

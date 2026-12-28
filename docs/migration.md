@@ -2,7 +2,7 @@
 
 ## Repository layout of the RECAP model category (28 December 2026)
 
-The repository follows the layout of a RECAP model: the package, tutorials, a pipeline, tests and guides. No equation, no default that a run uses and no result of existing inputs changed. Every removed script forwarded to a package entry point, which the `pysweb` command now reaches directly.
+The repository follows the layout of a RECAP model: the package, tutorials, a pipeline, tests and guides. No equation changed, and a configuration that ran before gives the results it gave. The run at a point is new and has 2 defaults of its own, the rain rule and the dry bound of the station collections. Every removed script forwarded to a package entry point, which the `pysweb` command now reaches directly.
 
 | Before | Now |
 |---|---|
@@ -70,7 +70,7 @@ The evaluation and figure stages of the site workflow still describe the scenari
 
 Points to know before adding the keys:
 
-- A native configuration with a `[forcing]` table needs a development boundary (`run.holdout_start`), so `[forcing.precipitation]` cannot be added to a configuration without one.
+- A native configuration with a `[forcing]` table needs a development boundary (`run.holdout_start`). The table `[forcing.precipitation]` alone is the exception since 28 December 2026: without a boundary it sets the rain product and the rain rule and leaves the run otherwise as it was, and with a boundary the run follows the configured protocols as before.
 - An explicit default (`extraction_threshold = "reference"`, `effective_rainfall = "smith1992"`) gives another science identity than an absent key, which costs a recomputation and nothing else.
 - The site options (`site_calibration_file`, `extraction_threshold = "wilting-point"`) are refused together with `calibration.enabled = true`, with an enabled `[spinup]` (its convergence gate runs with the reference thresholds) and, for a record, with `grid_mode = "legacy"`.
 - A record may state the rain input of its fit under `precipitation` (`product`, `effective_rainfall`); the site workflow then requires the same input in the plan, and the site of the record must be the site of the plan.
