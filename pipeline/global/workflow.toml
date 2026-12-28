@@ -38,6 +38,11 @@ root_beta = 0.96
 
 [ssebop]
 tcold_method = "worldcover_fano"
+# Days between scenes: by default, a cloudy scene between 2 clear ones leaves the days empty.
+# The next 3 lines fill cloudy scenes through time first; they need a run of several months.
+# gapfill_etf = true
+# gapfill_window_days = 32
+# gapfill_min_samples = 5
 # landcover = "inputs/dem/worldcover_v200_2021.tif" # Optional override; prepare downloads it.
 landsat_qa = "required"
 lst_band = "auto"

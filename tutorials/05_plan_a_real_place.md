@@ -66,4 +66,6 @@ earthengine authenticate
 pysweb workflow --config my_place.toml
 ```
 
-Set `gee_project` in the file first. Start with one month, as in the template, and lengthen the period once the first run has passed. `--stages ssebop,preprocess,run` runs chosen stages, for example after the downloads have finished, and downloads whose checksums still agree are used again. The guide of the pipeline, [`pipeline/global/README.md`](../pipeline/global/README.md), gives the requirements, the time and storage of a run, and the settings for longer periods, calibration and earlier Landsat missions.
+Set `gee_project` in the file first. `--stages ssebop,preprocess,run` runs chosen stages, for example after the downloads have finished, and downloads whose checksums still agree are used again.
+
+The month of the template is a first check of the chain from the downloads to the 2 product files; it took 6 minutes and 10 GB of memory on a laptop. A useful record needs several months and a rule for the days between Landsat scenes, because clouds remove many of them. The guide of the pipeline, [`pipeline/global/README.md`](../pipeline/global/README.md), explains this rule, the requirements, and the settings for longer periods, calibration and earlier Landsat missions.
