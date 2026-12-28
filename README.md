@@ -25,7 +25,7 @@ Crop water status depends on ET and on the root-zone soil moisture that sustains
 The model works in 2 modules:
 
 1. **Surface energy balance.** For every usable Landsat scene, SSEBop (Senay et al., 2013) places the land surface temperature between a cold and a hot reference and reads the ET fraction from its position. The cold reference follows the forcing and normalising operation of Senay et al. (2023), which SWEB applies by land cover class. The ET fraction is filled for the days between scenes and multiplied by a reference ET from weather data (ASCE-EWRI, 2005). The product is the requested ET, and the greenness of the surface (NDVI) divides it into soil evaporation and plant transpiration.
-2. **Soil water balance.** A column of 5 layers ends at 5, 15, 30, 60 and 100 cm. Each day, rain enters the top layer. By default, the monthly rule of Smith (1992) first reduces the rain by a share that grows with the total of the month, because the model has no surface runoff. Gravity and moisture gradients move water between the layers, with a conductivity and a diffusivity that follow the retention curve of Campbell (1974). Soil evaporation is taken from the top layer, and transpiration from all layers by the root distribution of Jackson et al. (1996). The water that a layer holds limits what it supplies: evaporation and roots can dry the soil to half its wilting point down to 15 cm, the air-dry limit of FAO-56 (Allen et al., 1998), to three quarters of it between 15 and 30 cm, and to the wilting point below. The bottom layer drains, and water beyond the pore space leaves as overflow. One implicit step per day solves all layers together and closes the water balance to rounding error.
+2. **Soil water balance.** A column of 5 layers ends at 5, 15, 30, 60 and 100 cm. Each day, rain enters the top layer. By default, the monthly rule of Smith (1992) first reduces the rain by a share that grows with the total of the month, because the model has no surface runoff. Gravity and moisture gradients move water between the layers, with a conductivity and a diffusivity that follow the retention curve of Campbell (1974). Soil evaporation is taken from the top layer, and transpiration from all layers by the root distribution of Jackson et al. (1996). The water that a layer holds limits what it supplies, and the limit of the upper soil follows the aridity of the place (Zomer et al., 2022). In a dry place, up to an aridity index of 0.4, evaporation and roots can dry the soil to half its wilting point down to 15 cm, the air-dry limit of FAO-56 (Allen et al., 1998), and to three quarters of it between 15 and 30 cm. From an aridity index of 0.5 the limit is the wilting point, with a straight line between the 2 indices. Below 30 cm the limit is the wilting point everywhere. The bottom layer drains, and water beyond the pore space leaves as overflow. One implicit step per day solves all layers together and closes the water balance to rounding error.
 
 <p align="center">
   <img src="docs/assets/figures/sweb-architecture.jpg" width="100%" alt="Architecture of SWEB: Landsat and weather data give the ET of the surface energy balance, which a soil water balance of 5 layers supplies as far as its water allows">
@@ -44,6 +44,7 @@ A run for a real place draws on these public datasets, all through Google Earth 
 | Elevation | NASADEM (NASA JPL, 2020) | 30 m |
 | Land cover | ESA WorldCover of 2021 (Zanaga et al., 2022) | 10 m |
 | Soil texture and organic carbon | OpenLandMap (Hengl, 2018a, 2018b; Hengl and Wheeler, 2018) | 250 m |
+| Aridity index, for the dry bound of the upper soil | Global Aridity Index, version 3 (Zomer et al., 2022) | 30 arc seconds, mean of 1970 to 2000 |
 | Reference surface soil moisture, for a calibration | GSSM1km (Han et al., 2023) | 1 km, daily |
 
 [`docs/methods.md`](docs/methods.md) describes the ET module and its limits, and [`docs/swb-formulation.md`](docs/swb-formulation.md) gives the equations of the soil water balance.
@@ -225,6 +226,7 @@ Please also cite the methods and the datasets that your run uses, as listed belo
 - Smith, M., 1992. *CROPWAT: A computer program for irrigation planning and management*. FAO Irrigation and Drainage Paper 46. Food and Agriculture Organization of the United Nations, Rome.
 - Wulder, M. A., Roy, D. P., Radeloff, V. C., Loveland, T. R., Anderson, M. C., Johnson, D. M., et al., 2022. Fifty years of Landsat science and impacts. *Remote Sensing of Environment*, *280*, 113195. https://doi.org/10.1016/j.rse.2022.113195
 - Zanaga, D., Van De Kerchove, R., Daems, D., De Keersmaecker, W., Brockmann, C., Kirches, G., et al., 2022. ESA WorldCover 10 m 2021 v200. *Zenodo*. https://doi.org/10.5281/zenodo.7254221
+- Zomer, R. J., Xu, J. and Trabucco, A., 2022. Version 3 of the Global Aridity Index and Potential Evapotranspiration Database. *Scientific Data*, *9*, 409. https://doi.org/10.1038/s41597-022-01493-1
 
 ## Licence
 

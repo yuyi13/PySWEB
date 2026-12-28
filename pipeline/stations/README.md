@@ -163,6 +163,8 @@ Refactoring does not change retrieval thresholds, hydraulics, meteorology, recon
 
 Missing physical references can be derived with `derive_physical_reference=true` using the baseline recipe: complete-development native GSSM support and native hydraulic predictors, temporal 2011–2020 p01/p99 per cell followed by area means. The preprocessing-only reference grid is generated without calibration or parameter fitting. Existing reference artifacts remain fixed. Derived artifacts are frozen before simulation and retained with source hashes.
 
+A station takes the aridity rule, the default dry bound of the global workflow, through a record of its own. `pysweb dry-bound --name <station> --aridity-index <index> --output-dir <folder>` writes `reference.json` for the aridity index of the station, or reads the index at `--point` from Earth Engine. Name that file as `model.reference_file` in the configuration of the station and leave `derive_physical_reference` out: the stage `references` then checks the record and takes it as it is. No station has been run with such a record yet.
+
 An explicit `reference_coverage_policy` in the site JSON can relax the all-cells requirement for a new, versioned reference derivation:
 
 ```json

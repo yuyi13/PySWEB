@@ -4,17 +4,19 @@
 
 | Setting | Before | Now | To keep the former results |
 |---|---|---|---|
-| Dry bound of a run without a reference record | The wilting point in every layer | Half the wilting point down to 15 cm, three quarters between 15 and 30 cm, the wilting point below | `--extraction-threshold wilting-point` on the command line; `dry_bound = "wilting-point"` under `[model]` in a workflow |
+| Dry bound of a run of the global workflow | The wilting point in every layer | The aridity rule: in the upper soil, half the wilting point up to an aridity index of 0.4, the wilting point from an index of 0.5, and a straight line between; the stage `preprocess` writes the record to `dry_bound/reference.json` | `dry_bound = "wilting-point"` under `[model]` |
+| Dry bound of a run on files without a reference record (`pysweb swb-run`, `swb-calibrate`, `demo`), and of a configured study without one | The wilting point in every layer | Half the wilting point down to 15 cm, three quarters between 15 and 30 cm, the wilting point below | `--extraction-threshold wilting-point` on the command line; `extraction_threshold = "wilting-point"` under `[model]` |
 | Rain of the global workflow | ERA5-Land | GSMaP, downloaded by the stage `prepare` to `inputs/met/gsmap/` | `[forcing.precipitation]` with `product = "era5-land"` |
 
 - A run that names a reference record (`model.reference_file`) keeps the factor of its record. The station workflow always names one, and it names its precipitation file, so station runs are unchanged.
+- A run folder of the global workflow that was prepared before holds no record of the dry bound. The stage `run` then stops and names the 2 ways on: run `preprocess` again, which reads the aridity index, or name a bound that needs no record.
 - A run folder of the global workflow that was prepared before holds the rain of ERA5-Land alone. The stage `preprocess` then stops and names the 2 ways on: run `prepare` again for GSMaP, or name the rain of ERA5-Land.
 - A calibration file that was fitted without a reference record carries the earlier identity `physical-unadjusted` and is refused by a run with the new default, with the message that a recalibration is required.
 - `[forcing.precipitation]` alone needs no `run.holdout_start`.
 
 ## Repository layout of the RECAP model category (28 December 2026)
 
-The repository follows the layout of a RECAP model: the package, tutorials, a pipeline, tests and guides. No equation changed. Two defaults changed the same day, by decision of Yi Yu: the dry bound of a run without a reference record, and the rain product of the global workflow ([below](#defaults-of-28-december-2026)). Every removed script forwarded to a package entry point, which the `pysweb` command now reaches directly.
+The repository follows the layout of a RECAP model: the package, tutorials, a pipeline, tests and guides. No equation changed. Two defaults changed the same day, by decision of Yi Yu: the dry bound, and the rain product of the global workflow ([below](#defaults-of-28-december-2026)). Every removed script forwarded to a package entry point, which the `pysweb` command now reaches directly.
 
 | Before | Now |
 |---|---|
