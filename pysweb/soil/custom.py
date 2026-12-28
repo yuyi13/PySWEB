@@ -18,6 +18,8 @@ import xarray as xr
 import rioxarray
 from rasterio.crs import CRS
 from rasterio.enums import Resampling
+from rasterio.warp import transform_bounds
+from rioxarray.exceptions import NoDataInBounds
 from pysweb.soil.api import SoilOutputs
 from pysweb.swb.core import SOIL_FILE_STEMS, infer_layer_bottoms, ensure_matching_grid
 from pysweb.contracts import layer_bottoms
@@ -86,11 +88,31 @@ def _read_netcdf(path, name):
     return da
 
 
-def _read_geotiff(path, name):
+def _area_of_the_grid(source, grid, path):
+    """The part of a raster that the model grid needs, with a margin for resampling.
+
+    A raster of a region or a country is far larger than the area of a run, and
+    memory would follow the file. Three squares of the raster are kept around
+    the grid, more than bilinear resampling reads.
+    """
+    if source.rio.crs is None:
+        # Reported as missing coordinate system by the caller.
+        return source
+    west, south, east, north = transform_bounds(
+        CRS.from_user_input(grid.crs), source.rio.crs, *grid.template.rio.bounds(), densify_pts=21
+    )
+    margin_x, margin_y = (3.0 * abs(float(value)) for value in source.rio.resolution())
+    try:
+        return source.rio.clip_box(west - margin_x, south - margin_y, east + margin_x, north + margin_y)
+    except NoDataInBounds as error:
+        raise ValueError(f"Custom soil raster {path} does not cover the model grid.") from error
+
+
+def _read_geotiff(path, name, grid):
     """One property from a GeoTIFF whose bands are the layers, top layer first."""
     # Whole numbers with a scale and an offset are read as their physical values.
     with rioxarray.open_rasterio(path, mask_and_scale=True) as source:
-        da = source.load()
+        da = _area_of_the_grid(source, grid, path).load()
     # A GeoTIFF rarely states a unit. One that it does state has to agree.
     stated = da.attrs.get("units")
     stated = stated if isinstance(stated, (tuple, list)) else [stated]
@@ -202,26 +224,33 @@ def _on_model_grid(da, grid):
     A GeoTIFF states its grid as a transform. The coordinates that follow from it
     differ from those of the model grid in their last digits, so the comparison
     allows a millionth of the spacing. A raster on the grid is taken as it is: no
-    value is interpolated, and a missing value stays within its own square.
+    value is interpolated, and a missing value stays within its own square. The
+    raster may reach beyond the grid; it has to have the spacing of the grid and
+    a square at every place of the grid.
     """
     # Coordinate systems are compared by their meaning; a GIS may write the same one in other words.
     if da.rio.crs is None or CRS.from_user_input(grid.crs) != da.rio.crs:
         return None
     y_dim, x_dim = da.rio.y_dim, da.rio.x_dim
     spacing_x, spacing_y = (abs(float(value)) for value in da.rio.resolution())
+    grid_x, grid_y = (abs(float(value)) for value in grid.template.rio.resolution())
+    if not np.allclose([spacing_x, spacing_y], [grid_x, grid_y], rtol=1e-6, atol=0.0):
+        # A finer or coarser raster is resampled, also where some of its squares share a centre with the grid.
+        return None
     order = {}
     for dim, target, spacing in (
         (y_dim, np.asarray(grid.latitudes, dtype=float), spacing_y),
         (x_dim, np.asarray(grid.longitudes, dtype=float), spacing_x),
     ):
         source = np.asarray(da[dim].values, dtype=float)
-        if source.size != target.size:
-            return None
         ascending = np.argsort(source)
-        if not np.allclose(source[ascending], np.sort(target), rtol=0.0, atol=1e-6 * spacing):
+        ordered, tolerance = source[ascending], 1e-6 * spacing
+        # For every place of the grid, the square of the raster with the same centre.
+        position = np.minimum(np.searchsorted(ordered, target - tolerance), ordered.size - 1)
+        if np.any(np.abs(ordered[position] - target) > tolerance):
             return None
         # Rows and columns in the order of the model grid, whichever way the raster runs.
-        order[dim] = ascending[np.argsort(np.argsort(target))]
+        order[dim] = ascending[position]
     result = da.isel(order)
     rename = {a: b for a, b in ((y_dim, grid.lat_dim), (x_dim, grid.lon_dim)) if a != b}
     result = result.rename(rename) if rename else result
@@ -250,7 +279,7 @@ def _read_properties(source_file, source_dir, grid, user_bottoms):
     for name, filename in SOIL_FILE_STEMS.items():
         path = Path(source_file) if source_file else _property_path(Path(source_dir), filename)
         if path.suffix.lower() in GEOTIFF_SUFFIXES:
-            da = _read_geotiff(path, name)
+            da = _read_geotiff(path, name, grid)
             from_geotiff.add(name)
         else:
             da = _read_netcdf(path, name)

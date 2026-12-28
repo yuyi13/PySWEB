@@ -50,7 +50,16 @@ jobs:
         if: failure()
         shell: bash
         run: |
-          report=$(grep -E "^(FAILED|ERROR) " pytest.log | head -n 30 | cut -c1-400 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+          if [ ! -f pytest.log ]; then
+            echo "::error title=pytest::The job failed before the tests started."
+            exit 0
+          fi
+          report=$(grep -E "^(FAILED|ERROR) " pytest.log | head -n 30 | cut -c1-400 || true)
+          if [ -z "$report" ]; then
+            # A crash or a time-out leaves no list of failed tests: the end of the log stands in.
+            report=$(tail -n 15 pytest.log | cut -c1-400 || true)
+          fi
+          report=$(printf '%s\n' "$report" | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
           echo "::error title=pytest::${report}"
 
       - name: Build the source distribution and the wheel

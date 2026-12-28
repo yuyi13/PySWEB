@@ -16,6 +16,7 @@ import ast
 import hashlib
 import json
 import re
+import subprocess
 import tomllib
 from pathlib import Path
 
@@ -42,6 +43,34 @@ FORMER = ("workflows", "spec", "examples", "notebooks", "core", "docs/superpower
 
 def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def published_files() -> list[Path]:
+    """The files that Git would publish: tracked, or new and not ignored.
+
+    A local environment, caches and outputs of the machine are left out, so that
+    the checks of public text judge the repository alone. Without Git, as in an
+    exported copy, every file outside hidden, environment and build folders counts.
+    """
+    try:
+        listed = subprocess.run(
+            ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+            cwd=ROOT, capture_output=True, check=True,
+        ).stdout.decode("utf-8").split("\0")
+        files = [ROOT / name for name in listed if name]
+    except (OSError, subprocess.CalledProcessError):
+        files = []
+    if not files:
+        skipped = {"venv", "env", "build", "dist", "outputs", "node_modules", "__pycache__"}
+        files = [
+            path
+            for path in ROOT.rglob("*")
+            if not any(
+                part in skipped or part.endswith(".egg-info") or (part.startswith(".") and part != ".github")
+                for part in path.relative_to(ROOT).parts[:-1]
+            )
+        ]
+    return sorted(path for path in files if path.is_file())
 
 
 def heading_anchors(page: Path) -> set[str]:
@@ -178,11 +207,10 @@ def test_public_text_names_no_local_store_or_account() -> None:
     pattern = re.compile(r"/g/data/|/scratch/[a-z]|/home/\d|/Users/|\b(yx97|ym05|dt1|yy4778)\b")
     suffixes = {".py", ".md", ".toml", ".json", ".sh", ".yml", ".yaml", ".cff", ".in"}
     found = []
-    for path in ROOT.rglob("*"):
+    for path in published_files():
         relative = path.relative_to(ROOT)
-        if not path.is_file() or path.suffix not in suffixes or relative.parts[0] in {".git", "outputs", "build", "dist"}:
-            continue
-        if "outputs" in relative.parts or path.resolve() == Path(__file__).resolve():
+        # This file holds the pattern itself.
+        if path.suffix not in suffixes or path.resolve() == Path(__file__).resolve():
             continue
         for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
             if pattern.search(line):
@@ -190,16 +218,26 @@ def test_public_text_names_no_local_store_or_account() -> None:
     assert found == []
 
 
+def test_checks_of_public_text_read_the_repository_alone() -> None:
+    """Ignored folders of the machine, such as a local environment or outputs, are not judged."""
+    files = published_files()
+    names = {str(path.relative_to(ROOT)) for path in files}
+    assert {"README.md", "pyproject.toml", "pysweb/cli.py", "tests/layout/test_layout.py"} <= names
+    ignored = {".venv", "venv", "outputs", "build", "dist", "__pycache__", ".pytest_cache", ".git"}
+    for path in files:
+        parts = path.relative_to(ROOT).parts[:-1]
+        assert not ignored & set(parts), path
+        assert not any(part.endswith(".egg-info") for part in parts), path
+
+
 def test_examples_and_tests_name_no_real_earth_engine_project() -> None:
     """An Earth Engine project belongs to an account; public text names placeholders such as `test-project`."""
     assigned = re.compile(r"""gee_project["']?\s*[=:]\s*["']([^"']*)["']|--gee-project[= ]+["']?([^\s"'`]+)""")
     suffixes = {".py", ".md", ".toml", ".json", ".sh", ".yml", ".yaml"}
     found = []
-    for path in ROOT.rglob("*"):
+    for path in published_files():
         relative = path.relative_to(ROOT)
-        if not path.is_file() or path.suffix not in suffixes or relative.parts[0] in {".git", "build", "dist"}:
-            continue
-        if "outputs" in relative.parts:
+        if path.suffix not in suffixes:
             continue
         for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
             for match in assigned.finditer(line):
@@ -281,7 +319,7 @@ def test_readme_cites_every_reference_and_lists_every_citation() -> None:
     assert len(entries) >= 10
     for entry in entries:
         first_author = re.match(r"([^,]+),", entry).group(1)
-        year = re.search(r"(?:,|\.) (\d{4})\.", entry).group(1)
+        year = re.search(r"(?:,|\.) (\d{4}[a-z]?)\.", entry).group(1)
         assert re.search(rf"{re.escape(first_author)}[^()]*\(?{year}|{re.escape(first_author)}[^)]*{year}", body), entry[:60]
         # Harvard style: a journal article gives its volume in italics.
         if re.search(r"\*\d+\*\(", entry) is None and "*, *" in entry:
@@ -309,3 +347,38 @@ def test_workflow_files_parse_and_the_badge_names_an_existing_workflow() -> None
     # Uploads happen only in a run that was started by hand with a destination.
     publish = (ROOT / ".github" / "workflows" / "publish.yaml").read_text(encoding="utf-8")
     assert publish.count("github.event_name == 'workflow_dispatch' && inputs.publish ==") == 3
+
+
+@pytest.mark.parametrize(
+    "log, expected",
+    [
+        ("....F\nFAILED tests/a.py::test_one - assert 1 == 2\nERROR tests/b.py - ImportError\n1 failed, 4 passed\n",
+         "::error title=pytest::FAILED tests/a.py::test_one - assert 1 == 2%0AERROR tests/b.py - ImportError%0A"),
+        ("....\nFatal Python error: Segmentation fault\n", "Fatal Python error: Segmentation fault%0A"),
+        (None, "The job failed before the tests started."),
+    ],
+)
+def test_report_step_of_the_test_workflow_always_writes_an_annotation(tmp_path, log, expected) -> None:
+    """The step runs as GitHub runs it, with a list of failed tests, after a crash, and without a log."""
+    import shutil
+
+    if shutil.which("bash") is None:
+        pytest.skip("the step is a Bash script")
+    yaml = pytest.importorskip("yaml")
+    workflow = yaml.safe_load((ROOT / ".github/workflows/tests.yml").read_text(encoding="utf-8"))
+    steps = [step for job in workflow["jobs"].values() for step in job["steps"] if step.get("name") == "Report the failed tests"]
+    assert len(steps) == 1
+    if log is not None:
+        (tmp_path / "pytest.log").write_text(log, encoding="utf-8")
+    script = tmp_path / "step.sh"
+    script.write_text(steps[0]["run"], encoding="utf-8")
+
+    completed = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", str(script)],
+        cwd=tmp_path, capture_output=True, encoding="utf-8",
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.startswith("::error title=pytest::")
+    assert expected in completed.stdout
+

@@ -15,7 +15,11 @@ from importlib import import_module
 
 __all__ = ["dem", "io", "met", "ssebop", "soil", "swb", "visualisation"]
 
-_SUBMODULES = {name: f"pysweb.{name}" for name in __all__}
+# Reached as attributes after `import pysweb`: the namespaces above, and the
+# modules whose entry points the guides name (`pysweb.demo.run_demo()`).
+_SUBMODULES = {
+    name: f"pysweb.{name}" for name in (*__all__, "demo", "workflow", "site_workflow")
+}
 
 
 def _version():
@@ -58,4 +62,4 @@ def __getattr__(name):
 
 
 def __dir__():
-    return sorted(list(globals()) + __all__ + ["__version__"])
+    return sorted({*globals(), *_SUBMODULES, "__version__"})

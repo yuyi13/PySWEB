@@ -140,6 +140,45 @@ def test_no_argument_prints_the_help(capsys):
     assert all(f"  {name}" in text for name in cli.COMMANDS)
 
 
+@pytest.mark.parametrize("status", [0, 3])
+def test_module_form_passes_on_the_exit_status(monkeypatch, status):
+    import runpy
+
+    monkeypatch.setattr(sys, "argv", ["pysweb", "demo"])
+    monkeypatch.setattr("pysweb.demo.main", lambda argv=None: status)
+
+    with pytest.raises(SystemExit) as stopped:
+        runpy.run_module("pysweb", run_name="__main__")
+    assert stopped.value.code == status
+
+
+def test_python_forms_named_in_the_guides_work_after_a_bare_import(tmp_path):
+    """`import pysweb` alone reaches every function that a guide names as `pysweb.<...>()`."""
+    import re
+
+    pages = [ROOT / "README.md", ROOT / "docs" / "pypi.md", *sorted((ROOT / "tutorials").glob("*.md"))]
+    pages += sorted((ROOT / "pipeline").rglob("*.md")) + [ROOT / "docs" / "own-data.md", ROOT / "docs" / "workflows.md"]
+    named = set()
+    for page in pages:
+        named.update(re.findall(r"`(pysweb(?:\.\w+)+)\(", page.read_text(encoding="utf-8")))
+    assert {"pysweb.demo.run_demo", "pysweb.swb.preprocess", "pysweb.swb.run", "pysweb.workflow.run_config"} <= named
+    script = (
+        "import functools\n"
+        "import pysweb\n"
+        f"for name in {sorted(named)!r}:\n"
+        "    target = functools.reduce(getattr, name.split('.')[1:], pysweb)\n"
+        "    assert callable(target), name\n"
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(ROOT), "PYTHONDONTWRITEBYTECODE": "1"},
+        capture_output=True,
+        encoding="utf-8",
+    )
+    assert completed.returncode == 0, completed.stderr[-1500:]
+
+
 def test_module_form_runs_outside_the_checkout(tmp_path):
     environment = {**os.environ, "PYTHONPATH": str(ROOT)}
     result = subprocess.run(

@@ -12,6 +12,8 @@ set -euo pipefail
 SWEB_REPOSITORY=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1 NUMBA_NUM_THREADS=1
 export MPLBACKEND=Agg PYTHONDONTWRITEBYTECODE=1
-# The package of this checkout runs, whether or not PySWEB is installed.
+# The package of this checkout runs, whether or not PySWEB is installed and
+# wherever the launcher is started: -P keeps the current folder, which may hold
+# another copy of the package, off the search path.
 export PYTHONPATH="${SWEB_REPOSITORY}${PYTHONPATH:+:${PYTHONPATH}}"
-exec "${SWEB_PYTHON:-python3}" -m pysweb site "$@"
+exec "${SWEB_PYTHON:-python3}" -P -m pysweb site "$@"

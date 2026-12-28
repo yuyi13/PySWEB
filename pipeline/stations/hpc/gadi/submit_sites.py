@@ -48,9 +48,9 @@ def pbs_script(execution, plan_path, stage):
     return f'''#!/usr/bin/env bash
 # Script: {plan['site_key']}_{stage}.pbs
 # Objective: Run one independently restartable site {'acquisition' if stage=='acquire' else 'offline computation'}.
-# Author: Yi Yu (with assistance from Codex)
+# Author: Yi Yu (with assistance from Codex and Claude)
 # Created: 2026-10-23
-# Last updated: 2026-10-23
+# Last updated: 2026-12-28
 # Inputs: Frozen software archive, configured site plan and verified prerequisite receipts.
 # Outputs: Site products, stage receipts and resource telemetry on configured storage.
 # Usage: qsub this-script.pbs
@@ -79,12 +79,12 @@ tar -xzf "$SWEB_SOURCE" -C "$PBS_JOBFS/source"
 export PYTHONPATH="$PBS_JOBFS/source"
 cd "$PBS_JOBFS/source"
 # The adapter and the source archive have to come from the same commit.
-if [ ! -f pipeline/stations/hpc/gadi/verify_allocation.py ]; then
-  echo "The source archive predates the pipeline/ layout: submit it with its own adapter, workflows/hpc/gadi/submit_sites.py" >&2
+if [ ! -f pipeline/stations/hpc/gadi/verify_allocation.py ] || [ ! -f pysweb/__main__.py ]; then
+  echo "The source archive lacks the checker or the station command of this adapter: submit an archive with the adapter of its own commit (before the pipeline/ layout, workflows/hpc/gadi/submit_sites.py)" >&2
   exit 2
 fi
 "$SWEB_PYTHON" pipeline/stations/hpc/gadi/verify_allocation.py --helper {quote(execution['resource_helper'])} --output "$SWEB_RESOURCE_FILE" --ncpus {resources['ncpus']} --memory-gib {resources['mem_gib']} --jobfs-gib {resources['jobfs_gib']} --storage {' '.join(quote(mount) for mount in mounts)}
-"$SWEB_PYTHON" -m pysweb site --plan "$SWEB_PLAN" --stages {stage} 2>&1 | tee "$SWEB_SITE_LOGS/${{PBS_JOBID}}.stages.log"
+"$SWEB_PYTHON" -P -m pysweb site --plan "$SWEB_PLAN" --stages {stage} 2>&1 | tee "$SWEB_SITE_LOGS/${{PBS_JOBID}}.stages.log"
 '''
 
 

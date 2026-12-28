@@ -444,13 +444,27 @@ def pattern_context(tmp_path):
     return args, grid, expected
 
 
-def write_pattern_geotiffs(folder, grid, *, south_up=False, shift=0.0, missing=None):
-    """GeoTIFFs of the pattern on the model grid, or moved east by a share of one square."""
+def write_pattern_geotiffs(folder, grid, *, south_up=False, shift=0.0, missing=None, margin=0, finer=1):
+    """GeoTIFFs of the pattern on the model grid, or moved east by a share of one square.
+
+    `margin` adds squares of the grid on every side, and `finer` divides every
+    square of the grid into that many squares of the raster in each direction.
+    `missing` names a layer, a row and a column of the model grid.
+    """
     from rasterio.transform import Affine
 
     folder.mkdir(parents=True, exist_ok=True)
     lat, lon = np.sort(grid.latitudes.astype(float)), np.sort(grid.longitudes.astype(float))
     dy, dx = lat[1] - lat[0], lon[1] - lon[0]
+    count_y, count_x = (lat.size + 2 * margin) * finer, (lon.size + 2 * margin) * finer
+    south_edge, west_edge = lat[0] - dy / 2 - margin * dy, lon[0] - dx / 2 - margin * dx
+    dy, dx = dy / finer, dx / finer
+    lat = south_edge + dy * (np.arange(count_y) + 0.5)
+    lon = west_edge + dx * (np.arange(count_x) + 0.5)
+    if missing is not None:
+        # The model grid runs from north to south, as the raster does unless `south_up` is set.
+        assert finer == 1 and not south_up
+        missing = (missing[0], missing[1] + margin, missing[2] + margin)
     west = lon[0] - dx / 2 + shift * dx
     if south_up:
         rows, transform = lat, Affine(dx, 0.0, west, 0.0, dy, lat[0] - dy / 2)
@@ -548,3 +562,85 @@ def test_custom_soil_source_files_are_the_files_that_are_read(tmp_path):
     # The reader takes the same files.
     args.soil_file, args.soil_input_dir, args.soil_layer_bottoms_mm = None, str(folder), DEMO_BOTTOMS
     assert_same_soil(load_custom(args, grid), load_custom(context(tmp_path / "again")[0], grid))
+
+
+def test_custom_soil_geotiff_of_a_larger_area_is_read_for_the_grid_alone(tmp_path):
+    """A raster of a region gives the same soil, and only its part around the grid enters memory."""
+    from pysweb.soil.custom import _read_geotiff
+
+    args, grid, expected = pattern_context(tmp_path)
+    write_pattern_geotiffs(tmp_path / "tiff", grid, margin=40, missing=(0, 2, 3))
+    with rasterio.open(tmp_path / "tiff" / "soil_porosity.tif") as raster:
+        assert (raster.height, raster.width) == (86, 86)
+
+    read = _read_geotiff(tmp_path / "tiff" / "soil_porosity.tif", "porosity", grid)
+    # 6 squares of the grid and a margin of 3 on each side, with one more for rounding.
+    assert read.sizes["y"] <= 14 and read.sizes["x"] <= 14
+
+    result = load_custom(args, grid)
+    for name in DEMO_VALUES:
+        values = result.arrays[name].values
+        absent = ~np.isfinite(values)
+        assert absent.sum() == 1 and absent[0, 2, 3]
+        np.testing.assert_array_equal(values[~absent], expected[name][~absent])
+
+
+def test_custom_soil_geotiff_of_a_larger_area_beside_the_grid_is_resampled(tmp_path):
+    args, grid, expected = pattern_context(tmp_path)
+    write_pattern_geotiffs(tmp_path / "tiff", grid, margin=10, shift=0.25)
+
+    result = load_custom(args, grid)
+
+    for name in DEMO_VALUES:
+        # The raster reaches beyond the grid, so every place of the grid is interpolated.
+        np.testing.assert_allclose(result.arrays[name].values, expected[name], rtol=2e-6)
+
+
+def test_custom_soil_geotiff_with_finer_squares_is_resampled(tmp_path):
+    """Squares of a third of the spacing share their centres with the grid and are still no part of it."""
+    from pysweb.soil.custom import _on_model_grid, _read_geotiff
+
+    args, grid, expected = pattern_context(tmp_path)
+    write_pattern_geotiffs(tmp_path / "tiff", grid, margin=2, finer=3)
+
+    read = _read_geotiff(tmp_path / "tiff" / "soil_porosity.tif", "porosity", grid)
+    assert _on_model_grid(read, grid) is None
+    # On the grid itself, the same function places the raster.
+    write_pattern_geotiffs(tmp_path / "same", grid, margin=2)
+    assert _on_model_grid(_read_geotiff(tmp_path / "same" / "soil_porosity.tif", "porosity", grid), grid) is not None
+
+    result = load_custom(args, grid)
+    for name in DEMO_VALUES:
+        np.testing.assert_allclose(result.arrays[name].values, expected[name], rtol=2e-6)
+
+
+def test_custom_soil_geotiff_away_from_the_grid_is_refused(tmp_path):
+    from rasterio.transform import from_origin
+
+    args, grid = context(tmp_path)
+    # A raster of the same size, 2 degrees to the east.
+    write_geotiffs(tmp_path / "tiff", grid, transform=from_origin(150.0, -35.0, 0.01, 0.01))
+    args.soil_file, args.soil_input_dir = None, str(tmp_path / "tiff")
+    args.soil_layer_bottoms_mm = DEMO_BOTTOMS
+
+    with pytest.raises(ValueError, match="does not cover the model grid"):
+        load_custom(args, grid)
+
+
+def test_custom_soil_geotiff_in_another_coordinate_system_is_put_on_the_grid(tmp_path):
+    """A raster in UTM covers a grid in degrees; its part around the grid is found through the coordinate systems."""
+    from rasterio.transform import from_origin
+    from rasterio.warp import transform_bounds
+
+    args, grid = context(tmp_path)
+    reference = load_custom(args, grid)
+    west, south, east, north = transform_bounds("EPSG:4326", "EPSG:32755", 147.9, -35.1, 148.1, -34.9)
+    shape = (int((north - south) // 100) + 1, int((east - west) // 100) + 1)
+    write_geotiffs(tmp_path / "tiff", grid, transform=from_origin(west, north, 100.0, 100.0), shape=shape,
+                   crs="EPSG:32755")
+    args.soil_file, args.soil_input_dir = None, str(tmp_path / "tiff")
+    args.soil_layer_bottoms_mm = DEMO_BOTTOMS
+
+    assert shape[0] > 200 and shape[1] > 170
+    assert_same_soil(load_custom(args, grid), reference)
+

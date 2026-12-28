@@ -381,7 +381,7 @@ def test_scheduler_scripts_and_frozen_scope(tmp_path):
     assert '--stages compute' in text and 'depend=' not in text
     # The job runs the checker and the station command of the frozen source archive.
     assert '"$SWEB_PYTHON" pipeline/stations/hpc/gadi/verify_allocation.py --helper' in text
-    assert '"$SWEB_PYTHON" -m pysweb site --plan "$SWEB_PLAN" --stages compute' in text
+    assert '"$SWEB_PYTHON" -P -m pysweb site --plan "$SWEB_PLAN" --stages compute' in text
     assert 'workflows/' not in text.replace('workflows/hpc/gadi/submit_sites.py', '')
     assert '#PBS -l storage=gdata/project+scratch/project' in text
     assert '--storage gdata/project scratch/project' in text
