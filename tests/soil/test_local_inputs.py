@@ -644,3 +644,150 @@ def test_custom_soil_geotiff_in_another_coordinate_system_is_put_on_the_grid(tmp
     assert shape[0] > 200 and shape[1] > 170
     assert_same_soil(load_custom(args, grid), reference)
 
+
+# Rasters of one row or one column, rasters beside the grid, and rasters much finer than the grid.
+
+def one_square_context(tmp_path):
+    """A model grid of one square, as in a run at a point."""
+    args = _build_args({"extent": (148.0, -35.01, 148.01, -35.0), "sm_res": 0.01, "soil_source": "custom"})
+    args.soil_input_dir, args.soil_layer_bottoms_mm = str(tmp_path / "tiff"), DEMO_BOTTOMS
+    grid = _build_target_grid(args)
+    assert (grid.latitudes.size, grid.longitudes.size) == (1, 1)
+    return args, grid
+
+
+@pytest.mark.parametrize("shape, origin", [((1, 1), (148.0, -35.0)), ((1, 9), (147.96, -35.0)), ((9, 1), (148.0, -34.96))])
+def test_custom_soil_geotiff_of_one_row_or_one_column_is_read(tmp_path, shape, origin):
+    """The soil of one square, as a user draws it for a probe, is a raster of one row and one column."""
+    from rasterio.transform import from_origin
+
+    args, grid = one_square_context(tmp_path)
+    write_geotiffs(tmp_path / "tiff", grid, transform=from_origin(*origin, 0.01, 0.01), shape=shape)
+
+    result = load_custom(args, grid)
+
+    for name, value in DEMO_VALUES.items():
+        assert result.arrays[name].shape == (2, 1, 1)
+        np.testing.assert_array_equal(result.arrays[name].values, np.float32(value))
+
+
+def test_custom_soil_geotiff_of_one_coarse_square_covers_a_finer_grid(tmp_path):
+    from rasterio.transform import from_origin
+
+    args, grid, _ = pattern_context(tmp_path)
+    # One square of 0.1 degrees over the 6 x 6 squares of 0.01 degrees.
+    write_geotiffs(tmp_path / "tiff", grid, transform=from_origin(147.98, -34.98, 0.1, 0.1), shape=(1, 1))
+    result = load_custom(args, grid)
+    for name, value in DEMO_VALUES.items():
+        np.testing.assert_allclose(result.arrays[name].values, value, rtol=1e-6)
+
+
+@pytest.mark.parametrize("squares_beside", [2, 2.5, 5])
+def test_custom_soil_geotiff_that_ends_beside_the_grid_is_refused_in_the_same_words(tmp_path, squares_beside):
+    """Near the grid or far from it, a raster that does not reach the grid gets the message of the guide."""
+    from rasterio.transform import from_origin
+
+    args, grid, _ = pattern_context(tmp_path)
+    west = float(np.max(grid.longitudes)) + 0.005 + squares_beside * 0.01
+    north = float(np.max(grid.latitudes)) + 0.005
+    write_geotiffs(tmp_path / "tiff", grid, transform=from_origin(west, north, 0.01, 0.01), shape=(6, 2))
+    with pytest.raises(ValueError, match="does not cover the model grid"):
+        load_custom(args, grid)
+
+
+def test_custom_soil_geotiff_over_a_part_of_the_grid_leaves_the_rest_without_soil(tmp_path):
+    from rasterio.transform import from_origin
+
+    args, grid, _ = pattern_context(tmp_path)
+    west = float(np.min(grid.longitudes)) - 0.005 + 3 * 0.01
+    north = float(np.max(grid.latitudes)) + 0.005
+    write_geotiffs(tmp_path / "tiff", grid, transform=from_origin(west, north, 0.01, 0.01), shape=(6, 3))
+    result = load_custom(args, grid)
+    values = result.arrays["porosity"].values
+    assert np.isfinite(values[:, :, 3:]).all() and not np.isfinite(values[:, :, :3]).any()
+
+
+def write_stepped_geotiffs(folder, grid, finer_x, finer_y, margin=3):
+    """A raster finer than the grid whose soil changes 3 of its squares east and 3 south of the grid."""
+    from rasterio.transform import Affine
+
+    folder.mkdir(parents=True, exist_ok=True)
+    lat, lon = np.sort(grid.latitudes.astype(float)), np.sort(grid.longitudes.astype(float))
+    dy, dx = (lat[1] - lat[0]) / finer_y, (lon[1] - lon[0]) / finer_x
+    west, north = lon[0] - 0.005 - margin * 0.01, lat[-1] + 0.005 + margin * 0.01
+    width, height = (lon.size + 2 * margin) * finer_x, (lat.size + 2 * margin) * finer_y
+    columns = west + dx * (np.arange(width) + 0.5)
+    rows = north - dy * (np.arange(height) + 0.5)
+    east_edge, south_edge = lon[-1] + 0.005, lat[0] - 0.005
+    step = 1.0 + 1.0 * (columns[None, :] > east_edge + 3 * dx) + 2.0 * (rows[:, None] < south_edge - 3 * dy)
+    for name, value in DEMO_VALUES.items():
+        # The conductivity and the retention exponent change; the water contents keep their order everywhere.
+        field = step if name in ("conductivity_sat", "b_coefficient") else np.ones_like(step)
+        data = np.stack([value * field, value * field]).astype("float32")
+        with rasterio.open(folder / f"soil_{name}.tif", "w", driver="GTiff", height=height, width=width, count=2,
+                           dtype="float32", crs="EPSG:4326", transform=Affine(dx, 0.0, west, 0.0, -dy, north)) as dst:
+            dst.write(data)
+    return height, width
+
+
+@pytest.mark.parametrize("finer_x, finer_y", [(20, 4), (4, 20), (8, 8), (40, 40)])
+def test_custom_soil_geotiff_much_finer_than_the_grid_gives_what_the_whole_raster_gives(tmp_path, monkeypatch, finer_x, finer_y):
+    """Resampling to coarser squares reads the raster up to half a square of the grid beyond the grid."""
+    from pysweb.soil import custom
+
+    args, grid, _ = pattern_context(tmp_path)
+    height, width = write_stepped_geotiffs(tmp_path / "tiff", grid, finer_x, finer_y)
+    read = custom._read_geotiff(tmp_path / "tiff" / "soil_porosity.tif", "porosity", grid)
+    # The part that is read: the grid with one of its squares and 2 of the raster on every side, and no more.
+    assert read.sizes["x"] <= (6 + 2) * finer_x + 6 < width and read.sizes["y"] <= (6 + 2) * finer_y + 6 < height
+    windowed = load_custom(args, grid)
+
+    monkeypatch.setattr(custom, "_area_of_the_grid", lambda source, grid, path: source)
+    whole = load_custom(args, grid)
+
+    for name in DEMO_VALUES:
+        np.testing.assert_array_equal(windowed.arrays[name].values, whole.arrays[name].values)
+    # Along an axis on which the raster is more than 6 times finer, the change of the soil 3 of its squares
+    # beyond the grid reaches the outer squares of the grid: there the margin of 3 squares would not do.
+    conductivity = whole.arrays["conductivity_sat"].values[0]
+    inner = conductivity[2, 2]
+    assert inner == pytest.approx(DEMO_VALUES["conductivity_sat"], rel=1e-6)
+    assert bool(conductivity[2, -1] > inner * 1.001) is (finer_x > 6)
+    assert bool(conductivity[-1, 2] > inner * 1.001) is (finer_y > 6)
+
+
+@pytest.mark.parametrize("shift, on_grid", [(0.0, True), (5e-7, True), (-5e-7, True), (5e-6, False), (-5e-6, False), (0.01, False)])
+def test_custom_soil_geotiff_lies_on_the_grid_within_a_millionth_of_a_square(tmp_path, shift, on_grid):
+    from pysweb.soil.custom import _on_model_grid, _read_geotiff
+
+    args, grid, expected = pattern_context(tmp_path)
+    write_pattern_geotiffs(tmp_path / "tiff", grid, margin=2, shift=shift)
+    placed = _on_model_grid(_read_geotiff(tmp_path / "tiff" / "soil_porosity.tif", "porosity", grid), grid)
+    assert (placed is not None) is on_grid
+    if on_grid:
+        np.testing.assert_allclose(placed.values, expected["porosity"], rtol=1e-6)
+
+
+@pytest.mark.parametrize("finer_x, finer_y", [(1, 3), (3, 1)])
+def test_custom_soil_geotiff_with_another_spacing_along_one_axis_is_resampled(tmp_path, finer_x, finer_y):
+    """Squares that are finer along one axis alone share every centre of the grid and are still no part of it."""
+    from rasterio.transform import Affine
+    from pysweb.soil.custom import _on_model_grid, _read_geotiff
+
+    args, grid, _ = pattern_context(tmp_path)
+    lat, lon = np.sort(grid.latitudes.astype(float)), np.sort(grid.longitudes.astype(float))
+    dx, dy = 0.01 / finer_x, 0.01 / finer_y
+    transform = Affine(dx, 0.0, lon[0] - 0.005, 0.0, -dy, lat[-1] + 0.005)
+    write_geotiffs(tmp_path / "tiff", grid, transform=transform, shape=(6 * finer_y, 6 * finer_x))
+    assert _on_model_grid(_read_geotiff(tmp_path / "tiff" / "soil_porosity.tif", "porosity", grid), grid) is None
+
+
+def test_custom_soil_geotiff_in_another_coordinate_system_of_degrees_is_resampled(tmp_path):
+    """GDA94 gives the numbers of WGS 84 within a metre or two; it is still another system, and the raster is put through it."""
+    from pysweb.soil.custom import _on_model_grid, _read_geotiff
+
+    args, grid, _ = pattern_context(tmp_path)
+    write_geotiffs(tmp_path / "wgs", grid)
+    write_geotiffs(tmp_path / "gda", grid, crs="EPSG:4283")
+    assert _on_model_grid(_read_geotiff(tmp_path / "wgs" / "soil_porosity.tif", "porosity", grid), grid) is not None
+    assert _on_model_grid(_read_geotiff(tmp_path / "gda" / "soil_porosity.tif", "porosity", grid), grid) is None

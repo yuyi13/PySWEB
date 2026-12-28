@@ -1,10 +1,10 @@
 """
 Script: test_point_run.py
-Objective: Verify the table of daily series at a point and the run at a point of the workflow: the square that holds the point is taken, its values equal those of the file, and a run of one square equals that square of a larger run.
+Objective: Verify the table of daily series at a point and the run at a point of the workflow: the square that holds the point is taken, its values equal those of the file, a run of one square equals that square of a larger run, and a run at a point takes the rain rule and the dry bound of the station collections, derived from stand-ins for the 2 downloads.
 Author: Yi Yu (with assistance from Claude)
 Created: 2026-12-28
 Last updated: 2026-12-28
-Inputs: Synthetic output files and synthetic workflow inputs in temporary folders; no network.
+Inputs: Synthetic output files, synthetic workflow inputs and stand-ins for GSSM1km and OpenLandMap in temporary folders; no network.
 Outputs: Test assertions.
 Usage: python -m pytest tests/workflows/test_point_run.py
 Dependencies: numpy, pandas, pyproj, pytest, rasterio, rioxarray, xarray; pysweb
@@ -26,6 +26,7 @@ from pysweb import cli
 from pysweb.io.provenance import sha256
 from pysweb.point_series import extract, locate, read_points, write_point_series, write_points
 from pysweb.workflow import load_config, run_config
+from pysweb.workflow_native import derives_dry_bound, holdout_protocol, rain_rule
 from tests.io.test_native_grids import raster
 
 DAYS = pd.date_range("2024-01-01", periods=5)
@@ -272,25 +273,256 @@ def test_the_command_writes_one_table_or_one_per_named_point(tmp_path, capsys):
         assert stopped.value.code == 2
 
 
+# Files as the package and its users write them.
+
+def daily_file(path, xs, ys, crs="EPSG:4326", dims=("lat", "lon"), times=None, extra=None):
+    """A small output file on given centres; value = day + row / 100 + column / 10000."""
+    times = DAYS if times is None else times
+    place = np.arange(len(ys))[:, None] / 100 + np.arange(len(xs))[None, :] / 10000
+    daily = (np.arange(len(times))[:, None, None] + place[None]).astype("float32")
+    dataset = xr.Dataset({"ET": (("time", *dims), daily, dict(units="mm day-1"))},
+                         coords={"time": times, dims[0]: ys, dims[1]: xs})
+    for name, variable in (extra or {}).items():
+        dataset[name] = variable
+    dataset.rio.set_spatial_dims(x_dim=dims[1], y_dim=dims[0]).rio.write_crs(crs).to_netcdf(path)
+    return path
+
+
+@pytest.mark.parametrize("spacing", [1 / 120, 1 / 3600, 1 / 60, .008983152841195215, .00025, .01])
+def test_a_grid_whose_stored_degrees_are_rounded_is_read(tmp_path, spacing):
+    """The preprocessing stores longitudes and latitudes rounded to 6 decimals, so their steps differ in the last one."""
+    xs = np.round(149.0 + spacing / 2 + spacing * np.arange(7), 6)
+    ys = np.round(-30.05 - spacing / 2 - spacing * np.arange(5), 6)
+    source = daily_file(tmp_path / "rounded.nc", xs, ys)
+    with xr.open_dataset(source, decode_coords="all") as dataset:
+        for row in range(5):
+            for column in range(7):
+                for east, north in ((-.45, -.45), (.45, .45), (0., 0.)):
+                    place = (149.0 + (column + .5 + east) * spacing, -30.05 - (row + .5 + north) * spacing)
+                    assert locate(dataset, *place)[:2] == (row, column)
+        assert locate(dataset, xs[3], ys[2])[2]["size"] == pytest.approx([spacing, spacing], rel=1e-3)
+
+
+def test_a_grid_whose_squares_change_in_size_is_refused(tmp_path):
+    xs, ys = 149.0 + .01 * np.arange(7), -30.0 - .01 * np.arange(5)
+    stretched = xs + .0002 * np.arange(7) ** 2
+    with xr.open_dataset(daily_file(tmp_path / "stretched.nc", stretched, ys), decode_coords="all") as dataset:
+        with pytest.raises(ValueError, match="not regular along lon"):
+            locate(dataset, 149.03, -30.02)
+    moved = ys.copy()
+    moved[2] -= .0002
+    with xr.open_dataset(daily_file(tmp_path / "moved.nc", xs, moved), decode_coords="all") as dataset:
+        with pytest.raises(ValueError, match="not regular along lat"):
+            locate(dataset, 149.03, -30.02)
+    # A centre within a hundredth of a square of its place is rounding, and the grid is read.
+    moved = ys.copy()
+    moved[2] -= .00005
+    with xr.open_dataset(daily_file(tmp_path / "rounding.nc", xs, moved), decode_coords="all") as dataset:
+        assert locate(dataset, 149.03, -30.02)[:2] == (2, 3)
+
+
+@pytest.mark.parametrize("kind", ["utm", "degrees"])
+def test_a_place_is_taken_just_inside_each_side_of_the_grid_and_refused_just_outside(tmp_path, kind):
+    source = tmp_path / "product.nc"
+    transform, crs = product(source, kind)
+    # Shares of a square beyond the centre of an outer square: towards the first row, the last row, west and east.
+    # The first row lies in the north of the file in UTM and in the south of the file in degrees.
+    first_row = float(np.sign(-transform.e))
+    sides = [(0, 3, 0., first_row), (5, 3, 0., -first_row), (2, 0, -1., 0.), (2, 7, 1., 0.)]
+    with xr.open_dataset(source, decode_coords="all") as dataset:
+        for row, column, east, north in sides:
+            assert locate(dataset, *place_in_square(transform, crs, row, column, .49 * east, .49 * north))[:2] == (row, column)
+            with pytest.raises(ValueError, match="outside the grid"):
+                locate(dataset, *place_in_square(transform, crs, row, column, .51 * east, .51 * north))
+
+
+def test_the_fields_of_each_scene_are_listed_with_the_dates_of_the_scenes(tmp_path):
+    """SSEBop_ET.nc holds fields per Landsat scene beside its daily ones; they change in time on an axis of their own."""
+    xs, ys = 149.0 + .01 * np.arange(4), -30.0 - .01 * np.arange(3)
+    scenes = pd.to_datetime(["2024-01-02T23:51:08", "2024-01-18T23:51:02"])
+    place = np.arange(3)[:, None] / 100 + np.arange(4)[None, :] / 10000
+    extra = {
+        "lst_K": (("scene_time", "lat", "lon"), np.stack([300 + place, 310 + place]).astype("float32"), dict(units="K")),
+        "QA_PIXEL": (("scene_time", "lat", "lon"), np.full((2, 3, 4), 21824, dtype="uint16")),
+        "dt_climatology": (("dayofyear", "lat", "lon"), np.stack([place, place + 1]).astype("float32"), dict(units="K")),
+    }
+    source = daily_file(tmp_path / "SSEBop_ET.nc", xs, ys, extra=extra)
+    with xr.open_dataset(source) as dataset:
+        dataset = dataset.assign_coords(scene_time=scenes, dayofyear=[1, 2]).load()
+    dataset.to_netcdf(source)
+
+    written = write_point_series(source, (149.02, -30.01), tmp_path / "probe.csv")
+
+    assert list(pd.read_csv(written).columns) == ["date", "ET"]
+    manifest = json.loads((tmp_path / "probe.csv.manifest.json").read_text())
+    assert manifest["values_on_other_times"] == {
+        "lst_K": dict(values=[300.0102, 310.0102], units="K", scene_time=["2024-01-02T23:51:08", "2024-01-18T23:51:02"]),
+        "QA_PIXEL": dict(values=[21824, 21824], scene_time=["2024-01-02T23:51:08", "2024-01-18T23:51:02"]),
+    }
+    # A climatology by day of the year does not change from year to year: it stays among the fixed values.
+    assert manifest["fixed_values"] == {"dt_climatology": dict(values=[0.0102, 1.0102], units="K", dayofyear=[1, 2])}
+    assert manifest["variables_left_out"] == []
+
+
+@pytest.mark.parametrize(
+    "times, message",
+    [
+        (pd.to_datetime(["2024-01-01T00", "2024-01-01T12", "2024-01-02T00", "2024-01-02T12", "2024-01-03T00"]), "one row per day"),
+        (pd.to_datetime(["2024-01-03", "2024-01-01", "2024-01-02", "2024-01-04", "2024-01-05"]), "one row per day"),
+        (np.arange(5), "not stored as dates"),
+        (pd.to_datetime([]), "holds no day"),
+    ],
+)
+def test_a_file_without_one_dated_value_per_day_is_refused_before_a_file_is_written(tmp_path, times, message):
+    xs, ys = 149.0 + .01 * np.arange(4), -30.0 - .01 * np.arange(3)
+    source = daily_file(tmp_path / "times.nc", xs, ys, times=times)
+    with pytest.raises(ValueError, match=message):
+        write_point_series(source, (149.02, -30.01), tmp_path / "out" / "probe.csv")
+    assert not (tmp_path / "out").exists()
+
+
+def test_variables_that_a_table_of_numbers_cannot_hold_are_named_and_colliding_ones_refused(tmp_path):
+    xs, ys = 149.0 + .01 * np.arange(4), -30.0 - .01 * np.arange(3)
+    layered = (("time", "layer", "lat", "lon"), np.zeros((5, 2, 3, 4), dtype="float32") + np.array([7., 9.])[None, :, None, None])
+    text = (("time",), np.array(["a", "b", "c", "d", "e"]))
+    dated = (("time",), pd.date_range("2030-01-01", periods=5).to_numpy())
+    wide = (("time", "layer", "band", "lat", "lon"), np.zeros((5, 2, 3, 3, 4), dtype="float32"))
+    source = daily_file(tmp_path / "kinds.nc", xs, ys, extra=dict(rzsm=layered, note=text, scene_day=dated, wide=wide))
+    with xr.open_dataset(source) as dataset:
+        dataset = dataset.assign_coords(layer=[10, 20]).load()
+    dataset.to_netcdf(source)
+    written = write_point_series(source, (149.02, -30.01), tmp_path / "probe.csv")
+    table = pd.read_csv(written)
+    # The columns of a layered variable carry the labels of the layers, here 10 and 20.
+    assert list(table.columns) == ["date", "ET", "rzsm_layer_10", "rzsm_layer_20"]
+    assert list(table["rzsm_layer_10"]) == [7.] * 5 and list(table["rzsm_layer_20"]) == [9.] * 5
+    assert sorted(json.loads((tmp_path / "probe.csv.manifest.json").read_text())["variables_left_out"]) == ["note", "scene_day", "wide"]
+
+    single = (("time", "lat", "lon"), np.full((5, 3, 4), -1., dtype="float32"))
+    source = daily_file(tmp_path / "collide.nc", xs, ys, extra=dict(rzsm=layered, rzsm_layer_0=single))
+    with pytest.raises(ValueError, match="Two variables of the file give the column 'rzsm_layer_0'"):
+        write_point_series(source, (149.02, -30.01), tmp_path / "collide.csv")
+    source = daily_file(tmp_path / "date.nc", xs, ys, extra=dict(date=single))
+    with pytest.raises(ValueError, match="give the column 'date'"):
+        write_point_series(source, (149.02, -30.01), tmp_path / "date.csv")
+    assert not (tmp_path / "collide.csv").exists() and not (tmp_path / "date.csv").exists()
+
+
+def test_a_variable_stored_layer_first_gives_the_columns_of_one_stored_time_first(tmp_path):
+    xs, ys = 149.0 + .01 * np.arange(4), -30.0 - .01 * np.arange(3)
+    values = (np.arange(5)[:, None, None, None] + np.array([.25, .5])[None, :, None, None] + np.zeros((1, 1, 3, 4))).astype("float32")
+    first = daily_file(tmp_path / "time_first.nc", xs, ys, extra=dict(sm=(("time", "layer", "lat", "lon"), values)))
+    second = daily_file(tmp_path / "layer_first.nc", xs, ys, extra=dict(sm=(("layer", "time", "lat", "lon"), values.transpose(1, 0, 2, 3))))
+    tables = [pd.read_csv(write_point_series(source, (149.02, -30.01), tmp_path / f"{source.stem}.csv")) for source in (first, second)]
+    pd.testing.assert_frame_equal(*tables)
+    assert list(tables[0]["sm_layer_1"]) == [.5, 1.5, 2.5, 3.5, 4.5]
+
+
+def test_the_manifest_holds_short_numbers_and_null_for_a_missing_value(tmp_path):
+    xs, ys = 149.0 + .01 * np.arange(4), -30.0 - .01 * np.arange(3)
+    porosity = np.full((2, 3, 4), .2, dtype="float32")
+    porosity[1] = np.nan
+    source = daily_file(tmp_path / "soil.nc", xs, ys, extra=dict(soil_porosity=(("layer", "lat", "lon"), porosity)))
+    write_point_series(source, (149.02, -30.01), tmp_path / "probe.csv")
+    text = (tmp_path / "probe.csv.manifest.json").read_text()
+    # 0.2 and not 0.20000000298023224, the wider number that a plain cast of single precision gives.
+    assert json.loads(text)["fixed_values"]["soil_porosity"]["values"] == [.2, None]
+    assert "0.2000000" not in text and "NaN" not in text
+
+
+def test_names_of_points_stay_as_written_and_cannot_meet_in_one_file_or_leave_the_folder(tmp_path):
+    source = tmp_path / "product.nc"
+    transform, crs = product(source)
+    place = "{:.6f},{:.6f}".format(*place_in_square(transform, crs, 2, 3))
+    table = tmp_path / "probes.csv"
+    table.write_text(f" name , longitude , latitude \n007,{place}\nNA,{place}\nnull,{place}\n  padded  ,{place}\n")
+    assert [name for name, _, _ in read_points(table)] == ["007", "NA", "null", "padded"]
+    written = write_points(source, table, tmp_path / "tables")
+    assert sorted(path.name for path in written) == ["007.csv", "NA.csv", "null.csv", "padded.csv"]
+    # Names that are all digits stay text as well: station 007 is not station 7.
+    table.write_text(f"name,longitude,latitude\n007,{place}\n1.50,{place}\n")
+    assert [name for name, _, _ in read_points(table)] == ["007", "1.50"]
+
+    longitude, latitude = place_in_square(transform, crs, 2, 3)
+    table.write_text(f"name,longitude,latitude\nSite,{place}\nsite,{place}\n")
+    for points in (table, [("Site", longitude, latitude), ("site", longitude, latitude)], [("same", longitude, latitude)] * 2):
+        with pytest.raises(ValueError, match="names of the points have to differ"):
+            write_points(source, points, tmp_path / "twice")
+    for name in ("../outside", "folder/inside", "", "..", "back\\slash"):
+        with pytest.raises(ValueError, match="may hold no path and may not be empty"):
+            write_points(source, [(name, longitude, latitude)], tmp_path / "paths")
+    assert not (tmp_path / "twice").exists() and not (tmp_path / "paths").exists() and not (tmp_path / "outside.csv").exists()
+
+
+def test_the_source_is_never_replaced_and_is_read_for_its_checksum_once_per_call(tmp_path, monkeypatch):
+    from pysweb.io import provenance
+    source = tmp_path / "product.nc"
+    transform, crs = product(source)
+    longitude, latitude = place_in_square(transform, crs, 2, 3)
+    before = sha256(source)
+    for output in (source, tmp_path / "." / "product.nc"):
+        with pytest.raises(ValueError, match="take the place of its source file"):
+            write_point_series(source, (longitude, latitude), output)
+    assert sha256(source) == before
+
+    alone = json.loads(Path(str(write_point_series(source, (longitude, latitude), tmp_path / "alone" / "west.csv", name="west"))
+                            + ".manifest.json").read_text())
+    read = []
+    original = provenance.sha256
+    monkeypatch.setattr(provenance, "sha256", lambda path: read.append(Path(path).name) or original(path))
+    points = [("west", longitude, latitude), ("east", *place_in_square(transform, crs, 2, 6)), ("south", *place_in_square(transform, crs, 5, 3))]
+    written = write_points(source, points, tmp_path / "tables")
+    # The source once, and each table once for its own checksum.
+    assert sorted(read) == ["east.csv", "product.nc", "south.csv", "west.csv"]
+    in_table = json.loads(Path(str(written[0]) + ".manifest.json").read_text())
+    assert in_table["inputs"] == alone["inputs"] and in_table["inputs"][0]["sha256"] == before
+    # The manifest of a point in a table of points is the one that the point alone gets.
+    assert {key: value for key, value in in_table.items() if key != "output"} == {key: value for key, value in alone.items() if key != "output"}
+
+
+def test_a_table_that_cannot_be_written_whole_leaves_the_earlier_one(tmp_path, monkeypatch):
+    source = tmp_path / "product.nc"
+    transform, crs = product(source)
+    point = place_in_square(transform, crs, 2, 3)
+    written = write_point_series(source, point, tmp_path / "probe.csv")
+    earlier = written.read_bytes()
+
+    def half(self, path, **options):
+        Path(path).write_text("date,ET\n2024-01-01,")
+        raise OSError("no space left")
+
+    monkeypatch.setattr(pd.DataFrame, "to_csv", half)
+    with pytest.raises(OSError, match="no space left"):
+        write_point_series(source, point, tmp_path / "probe.csv")
+    assert written.read_bytes() == earlier
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["probe.csv", "probe.csv.manifest.json", "product.nc"]
+
+
 # The workflow: a run at a point.
 
-def workflow_inputs(tmp_path):
+WILTING_POINT = '[model]\nextraction_threshold = "wilting-point"\n'
+ALL_RAIN = '[forcing.precipitation]\neffective_rainfall = "none"\n'
+GSSM_SQUARE = .008983152841195215
+SOIL_SQUARE = 1 / 480.
+
+
+def workflow_inputs(tmp_path, squares=120):
     """Synthetic inputs of the stages after the ET module, with rain and soil that differ from place to place."""
     base = tmp_path / "native"
     (base / "ssebop").mkdir(parents=True)
     (base / "inputs/met/era5land/stack").mkdir(parents=True)
-    grid = raster(np.ones((120, 120)), Affine(30, 0, 498200, 0, -30, 6101800))
+    grid = raster(np.ones((squares, squares)), Affine(30, 0, 498200, 0, -30, 6101800))
     days = pd.date_range("2020-01-01", "2020-01-06")
-    rows, columns = np.meshgrid(np.arange(120), np.arange(120), indexing="ij")
+    rows, columns = np.meshgrid(np.arange(squares), np.arange(squares), indexing="ij")
     place = xr.DataArray(1. + rows / 1000. + columns / 100000., dims=grid.dims, coords=grid.coords)
     daily = (place.expand_dims(time=days) * xr.DataArray(1 + np.arange(6) / 10., dims="time", coords={"time": days})).transpose("time", "y", "x")
     seb = xr.Dataset({"ET": daily * 2, "E_t": daily * 1.3, "E_s": daily * .7, "ndvi_interp": daily * 0 + .65,
                       "f_t": daily * 0 + .65, "elevation": grid * 100})
     seb.rio.write_crs(grid.rio.crs).rio.write_transform(grid.rio.transform()).to_netcdf(
         base / "ssebop/et_daily_ssebop_2020-01-01_2020-01-06.nc")
-    geographic = raster(np.ones((4, 4)), Affine(.008983152841195215, 0, 8.982, 0, -.008983152841195215, 55.064), "EPSG:4326")
+    geographic = raster(np.ones((8, 12)), Affine(GSSM_SQUARE, 0, 8.95, 0, -GSSM_SQUARE, 55.07), "EPSG:4326")
     source = geographic.rename({"y": "lat", "x": "lon"}).rio.set_spatial_dims(x_dim="lon", y_dim="lat")
-    slope = xr.DataArray(1 + np.arange(16).reshape(4, 4) / 40., dims=source.dims, coords=source.coords)
+    slope = xr.DataArray(1 + np.arange(96).reshape(8, 12) / 240., dims=source.dims, coords=source.coords)
     rain = (source * slope * 5).expand_dims(time=pd.date_range("2020-01-01", "2020-01-31")).rename("precipitation")
     rain.attrs["units"] = "mm day-1"
     rain.to_netcdf(base / "inputs/met/era5land/stack/precipitation_daily_2020-01-01_2020-01-31.nc")
@@ -304,13 +536,15 @@ def workflow_inputs(tmp_path):
         soil[name].attrs.update(units=units, layer_bottoms_mm=[50., 200.])
     soil = soil.assign_coords(layer_depth=("layer", [50., 200.])).rio.write_crs("EPSG:4326")
     soil.to_netcdf(base / "inputs/soil.nc")
-    # A place inside the square of row 60, column 61.
-    x, y = 498200 + 61 * 30 + 11., 6101800 - 60 * 30 - 7.
+    # A place inside the square of the middle row and the column after the middle one.
+    row, column = squares // 2, squares // 2 + 1
+    x, y = 498200 + column * 30 + 11., 6101800 - row * 30 - 7.
     return base, Transformer.from_crs(grid.rio.crs, "EPSG:4326", always_xy=True).transform(x, y)
 
 
-def configuration(tmp_path, base, area):
+def configuration(tmp_path, base, area, settings=WILTING_POINT, soil=None):
     path = tmp_path / "run.toml"
+    soil = soil if soil is not None else f'[soil]\nsource = "custom"\nfile = "{base / "inputs/soil.nc"}"\n'
     path.write_text(f"""
 [run]
 name = "native"
@@ -320,9 +554,8 @@ end = "2020-01-06"
 {area}
 state_timing = "end"
 
-[soil]
-source = "custom"
-file = "{base / 'inputs/soil.nc'}"
+{soil}
+{settings}
 """)
     return load_config(path)
 
@@ -364,8 +597,9 @@ def test_a_run_at_a_point_equals_its_square_in_a_run_over_a_larger_area(tmp_path
     base, (longitude, latitude) = workflow_inputs(tmp_path / "point")
     run_config(configuration(tmp_path / "point", base, f"point = [{longitude!r}, {latitude!r}]"), ["preprocess", "run"])
     wide_base, _ = workflow_inputs(tmp_path / "wide")
-    run_config(configuration(tmp_path / "wide", wide_base, f"center = [{longitude!r}, {latitude!r}]\nchip_size_m = 300"),
-               ["preprocess", "run"])
+    # The run over the area names the rain rule that a run at a point has by default.
+    run_config(configuration(tmp_path / "wide", wide_base, f"center = [{longitude!r}, {latitude!r}]\nchip_size_m = 300",
+                             WILTING_POINT + ALL_RAIN), ["preprocess", "run"])
     with xr.open_dataset(wide_base / "products/SWEB_RZSM.nc") as wide:
         assert (wide.sizes["y"], wide.sizes["x"]) == (10, 10)
         # Rain and soil differ across the larger area, so the comparison is no formality.
@@ -391,8 +625,15 @@ def test_a_run_at_a_point_equals_its_square_in_a_run_over_a_larger_area(tmp_path
         ("point = [9.0, 55.04]\ncenter = [9.0, 55.04]", "run.point stands alone"),
         ("point = [9.0, 55.04]\nchip_size_m = 300", "run.point stands alone"),
         ("point = [9.0, 55.04]\nextent = [8.9, 55.0, 9.1, 55.1]", "run.point stands alone"),
-        ("point = [9.0, 95.0]", "within the UTM domain"),
-        ("point = [9.0]", "within the UTM domain"),
+        # A faulty point is named as the point, in whatever way it is faulty.
+        ("point = [9.0, 95.0]", "run.point requires .longitude, latitude. in degrees"),
+        ("point = [9.0]", "run.point requires .longitude, latitude. in degrees"),
+        ("point = [-30.26, 149.88]", "run.point requires .longitude, latitude. in degrees"),
+        ("point = [9.0, 55.04, 120.0]", "run.point requires .longitude, latitude. in degrees"),
+        ("point = []", "run.point requires .longitude, latitude. in degrees"),
+        ("point = [9.0, 85.0]", "run.point requires .longitude, latitude. in degrees"),
+        ('point = ["9.0 E", "55.04 N"]', "run.point requires .longitude, latitude. in degrees"),
+        ('point = [9.0, 55.04]\ngrid_mode = "legacy"', "run.point requires the native grid of Landsat"),
         ("", "exactly one of run.point, run.center or run.extent"),
     ],
 )
@@ -407,10 +648,379 @@ def test_a_run_at_a_point_refuses_the_calibration_to_an_area(tmp_path):
                     'point = [9.0, 55.04]\n\n[calibration]\nenabled = true\n')
     with pytest.raises(ValueError, match="no area for the calibration"):
         load_config(path)
+    # Dates of the calibration do not change that.
+    path.write_text(path.read_text() + 'start = "2020-03-01"\nend = "2020-10-31"\n')
+    with pytest.raises(ValueError, match="no area for the calibration"):
+        load_config(path)
 
 
-def test_the_template_of_a_run_at_a_point_plans_one_square_with_the_settings_of_the_area_template():
+# The settings of the station collections, which a run at a point has by default.
+
+def rain_of(base):
+    with xr.open_dataset(base / "products/SWEB_RZSM.nc") as result:
+        return (result["precipitation"].values[:, 0, 0].astype(float), result["effective_precipitation"].values[:, 0, 0].astype(float),
+                result.attrs["effective_rainfall_method"])
+
+
+def test_all_rain_enters_the_soil_in_a_run_at_a_point_unless_the_configuration_names_the_reduction(tmp_path):
+    base, (longitude, latitude) = workflow_inputs(tmp_path / "point")
+    config = configuration(tmp_path / "point", base, f"point = [{longitude!r}, {latitude!r}]")
+    assert "forcing" not in config and rain_rule(config) == "none"
+    plan = run_config(config, ["preprocess", "run"])
+    assert plan["point_settings"] == dict(effective_rainfall="none", dry_bound="wilting point")
+    rain, effective, method = rain_of(base)
+    assert rain.min() > 5 and method == "Precomputed from preprocessing: none: equal to the daily precipitation"
+    np.testing.assert_array_equal(effective, rain)
+
+    # The reduction of Smith (1992) is one table away and needs no holdout period.
+    reduced_base, _ = workflow_inputs(tmp_path / "reduced")
+    reduced = configuration(tmp_path / "reduced", reduced_base, f"point = [{longitude!r}, {latitude!r}]",
+                            WILTING_POINT + '[forcing.precipitation]\neffective_rainfall = "smith1992"\n')
+    assert rain_rule(reduced) == "smith1992" and "holdout_start" not in reduced["run"]
+    assert run_config(reduced, ["preprocess", "run"])["point_settings"]["effective_rainfall"] == "smith1992"
+    same_rain, less, method = rain_of(reduced_base)
+    np.testing.assert_array_equal(same_rain, rain)
+    assert method.startswith("Precomputed from preprocessing using Smith (1992)")
+    # About 160 mm in the month: the monthly reduction keeps about 3 quarters of it.
+    assert np.all(less < .8 * rain) and np.all(less > .7 * rain)
+
+    # One square asked for as an area keeps the default of the package, the reduction.
+    area_base, _ = workflow_inputs(tmp_path / "area")
+    area = configuration(tmp_path / "area", area_base, f"center = [{longitude!r}, {latitude!r}]\nchip_size_m = 30")
+    area_plan = run_config(area, ["preprocess", "run"])
+    assert rain_rule(area) is None and "point_settings" not in area_plan
+    # No table at a point either: the square was asked for as an area.
+    assert [Path(name).name for name in area_plan["products"]] == ["SSEBop_ET.nc", "SWEB_RZSM.nc"]
+    assert not (area_base / "products/point_series.csv").exists()
+    np.testing.assert_array_equal(rain_of(area_base)[1], less)
+
+
+@pytest.mark.parametrize(
+    "forcing, spinup, boundary, expected",
+    [
+        ({}, None, None, False),
+        ({}, None, "2020-12-31", False),
+        ({"precipitation": {"effective_rainfall": "none"}}, None, None, False),
+        ({"precipitation": {}}, None, None, False),
+        # A run that ran before this rule keeps its path: a rain table with a development boundary.
+        ({"precipitation": {"effective_rainfall": "none"}}, None, "2020-12-31", True),
+        ({"retrieval": {}}, None, "2020-12-31", True),
+        ({"precipitation": {}, "precipitation_qc": {}}, None, None, True),
+        ({}, {"enabled": True, "source_year": 2020, "repeats": 2, "tolerance": .01, "minimum_fraction": .9}, "2020-12-31", True),
+        ({}, {"enabled": False}, None, False),
+    ],
+)
+def test_the_rain_table_alone_does_not_ask_for_a_holdout_period(forcing, spinup, boundary, expected):
+    config = dict(run={}, forcing=forcing, **({"spinup": spinup} if spinup else {}))
+    assert holdout_protocol(config, boundary) is expected
+
+
+def test_a_rain_table_is_accepted_without_a_holdout_period_and_other_forcing_tables_are_not(tmp_path):
+    base, (longitude, latitude) = workflow_inputs(tmp_path)
+    area = f"center = [{longitude!r}, {latitude!r}]\nchip_size_m = 300"
+    assert rain_rule(configuration(tmp_path, base, area, ALL_RAIN)) == "none"
+    with pytest.raises(ValueError, match="Forcing support requires a development boundary"):
+        configuration(tmp_path, base, area, ALL_RAIN + '[forcing.precipitation_qc]\nmaximum_annual_ratio = 2.0\n')
+
+
+def test_a_run_at_a_point_with_soil_of_its_own_names_its_dry_bound(tmp_path):
+    base, (longitude, latitude) = workflow_inputs(tmp_path)
+    with pytest.raises(ValueError, match='OpenLandMap soil.*extraction_threshold = "wilting-point".*model.reference_file'):
+        configuration(tmp_path, base, f"point = [{longitude!r}, {latitude!r}]", settings="")
+    config = configuration(tmp_path, base, f"point = [{longitude!r}, {latitude!r}]")
+    assert not derives_dry_bound(config)
+    run_config(config, ["preprocess", "run"])
+    assert not (base / "dry_bound").exists()
+    with xr.open_dataset(base / "products/SWEB_RZSM.nc") as result:
+        assert result.attrs["extraction_threshold"] == "wilting-point" and result.attrs["dry_reference_factor"] == 1.
+    # The same square as an area never derives a bound, whatever its soil.
+    assert not derives_dry_bound(configuration(tmp_path, base, f"center = [{longitude!r}, {latitude!r}]\nchip_size_m = 30", settings=""))
+
+
+def stand_in_series(extent, dates, base=.03, missing=()):
+    """GSSM1km stand-in over an extent: every square has its own dry end, base + row/500 + column/5000."""
+    left, bottom, right, top = extent
+    first_column, last_column = int(np.floor(left / GSSM_SQUARE)) - 1, int(np.ceil(right / GSSM_SQUARE)) + 1
+    first_row, last_row = int(np.floor(-top / GSSM_SQUARE)) - 1, int(np.ceil(-bottom / GSSM_SQUARE)) + 1
+    columns, rows = np.arange(first_column, last_column), np.arange(first_row, last_row)
+    grid = raster(np.ones((len(rows), len(columns))), Affine(GSSM_SQUARE, 0, first_column * GSSM_SQUARE, 0, -GSSM_SQUARE, -first_row * GSSM_SQUARE),
+                  "EPSG:4326")
+    dry_end = base + (rows[:, None] - rows[0]) / 500. + (columns[None, :] - columns[0]) / 5000.
+    swing = xr.DataArray((np.arange(len(dates)) % 100) / 99., dims="time", coords={"time": pd.DatetimeIndex(dates)})
+    series = (grid * dry_end + .2 * swing).transpose("time", "y", "x").astype("float64")
+    # 5% of the days without a value: under the 99% that a square needs.
+    if missing == "all":
+        series.values[::20] = np.nan
+    for row, column in ([] if missing == "all" else missing):
+        series.values[::20, row, column] = np.nan
+    series = series.rio.write_crs("EPSG:4326").rio.write_transform(grid.rio.transform()).rename("reference_ssm")
+    series.attrs.update(units="m3 m-3", source_asset="stand-in")
+    return series
+
+
+def stand_in_soil(extent, gee_project, cache_dir=None, sand=40., clay=20., organic_matter=2.5, calls=None):
+    """OpenLandMap stand-in over an extent, written to the cache as a download is: the same soil in every square."""
+    from pysweb.soil import openlandmap
+    left, bottom, right, top = extent
+    first_column, last_column = int(np.floor(left / SOIL_SQUARE)), int(np.ceil(right / SOIL_SQUARE))
+    first_row, last_row = int(np.floor(-top / SOIL_SQUARE)), int(np.ceil(-bottom / SOIL_SQUARE))
+    grid = raster(np.ones((last_row - first_row, last_column - first_column)),
+                  Affine(SOIL_SQUARE, 0, first_column * SOIL_SQUARE, 0, -SOIL_SQUARE, -first_row * SOIL_SQUARE), "EPSG:4326")
+    values = dict(sand=sand, clay=clay, soc=organic_matter / 1.72 * 10 / openlandmap.OPENLANDMAP_SOC_SCALE)
+    predictors = {}
+    for key, value in values.items():
+        # Clay rises with depth, so the wilting point of each depth is its own.
+        depth = xr.DataArray(1 + (np.arange(5) / 10. if key == "clay" else np.zeros(5)), dims="band", coords={"band": np.arange(1, 6)})
+        field = (grid * value * depth).transpose("band", "y", "x").astype("float32")
+        field = field.rio.write_crs("EPSG:4326").rio.write_transform(grid.rio.transform())
+        field.attrs.update(source_asset=openlandmap.OPENLANDMAP_DATASETS[key], openlandmap_encoding=openlandmap.OPENLANDMAP_ENCODING)
+        predictors[key] = field
+        if cache_dir is not None:
+            Path(cache_dir).mkdir(parents=True, exist_ok=True)
+            # One file per request, as the downloads name their files after the extent.
+            field.rename(key).to_dataset().to_netcdf(Path(cache_dir) / f"{key}_{abs(hash(tuple(extent))):x}.nc")
+    if calls is not None:
+        calls.append(tuple(extent))
+    return predictors
+
+
+def landsat_grid(squares=400):
+    """A grid of 30 m squares, 12 km wide, with a place 4 m and 8 m off the centre of the square in its middle.
+
+    The grid lies 4 degrees west of the central meridian of its zone, so it is turned by 3 degrees against
+    the squares of GSSM1km, and a rectangle on it does not touch every square of its envelope in degrees.
+    """
+    grid = raster(np.zeros((squares, squares)), Affine(30, 0, 244000, 0, -30, 6106600))
+    x, y = 244000 + (squares // 2 + .5) * 30 + 4., 6106600 - (squares // 2 + .5) * 30 + 8.
+    return grid, list(Transformer.from_crs(grid.rio.crs, "EPSG:4326", always_xy=True).transform(x, y))
+
+
+def squares_touched(bounds, crs, series):
+    """Squares of the series that a rectangle touches, found from places on its edge and inside it, 5 m apart."""
+    left, bottom, right, top = bounds
+    x, y = np.meshgrid(np.arange(left, right + .1, 5.), np.arange(bottom, top + .1, 5.))
+    longitude, latitude = Transformer.from_crs(crs, "EPSG:4326", always_xy=True).transform(x.ravel(), y.ravel())
+    transform = series.rio.transform()
+    columns = np.floor((np.asarray(longitude) - transform.c) / transform.a).astype(int)
+    rows = np.floor((np.asarray(latitude) - transform.f) / transform.e).astype(int)
+    return sorted(set(zip(rows.tolist(), columns.tolist())))
+
+
+def expected_dry_end(series, squares):
+    """Mean of the 1st percentiles of the squares, weighted by their areas on the sphere."""
+    transform = series.rio.transform()
+    first = np.array([np.nanquantile(series.values[:, row, column], .01, method="linear") for row, column in squares])
+    top = np.radians([transform.f + row * transform.e for row, _ in squares])
+    weight = np.sin(top) - np.sin(top + np.radians(transform.e))
+    return float(np.sum(first * weight) / np.sum(weight))
+
+
+@pytest.fixture
+def stand_ins(monkeypatch):
+    """The two downloads from Earth Engine, replaced by stand-ins that record what was asked for."""
+    from pysweb.soil import openlandmap
+    from pysweb.swb import preprocess
+    asked = dict(series=[], soil=[], missing=(), base=.03, kept=None)
+
+    def series(*, extent, dates, reference_ssm_asset, gee_project):
+        assert reference_ssm_asset == preprocess.GSSM_ASSET
+        asked["series"].append((tuple(extent), str(dates[0].date()), str(dates[-1].date())))
+        asked["kept"] = stand_in_series(extent, dates, asked["base"], asked["missing"])
+        return asked["kept"]
+
+    monkeypatch.setattr(preprocess, "_load_reference_ssm", series)
+    monkeypatch.setattr(openlandmap, "_load_openlandmap_predictors",
+                        lambda extent, gee_project, cache_dir=None: stand_in_soil(extent, gee_project, cache_dir, calls=asked["soil"]))
+    return asked
+
+
+def upper_soil_of_the_stand_in():
+    """Wilting point and field capacity of the upper 50 mm of the stand-in soil, from the pedotransfer functions."""
+    from argparse import Namespace
+    from pysweb.soil import openlandmap
+    predictors = stand_in_soil((9., 55., 9.01, 55.01), "test-project")
+    grid = Namespace(lat_dim="y", lon_dim="x", latitudes=predictors["clay"].y.values, longitudes=predictors["clay"].x.values)
+    arrays = openlandmap.process_soil_properties_from_openlandmap(
+        Namespace(dtype="float64", openlandmap_maximum_om_percent=8.), grid, predictors, reproject_to_template=lambda da, *a, **k: da)
+    wilting, water = (np.unique(arrays[name].isel(layer=0).values) for name in ("wilting_point", "available_water_capacity"))
+    deeper = np.unique(arrays["wilting_point"].isel(layer=1).values)
+    assert len(wilting) == len(water) == len(deeper) == 1 and .13 < wilting[0] < .15 and deeper[0] > wilting[0] + .005
+    return float(wilting[0]), float(wilting[0] + water[0])
+
+
+def test_the_dry_bound_at_a_point_is_derived_as_the_station_collections_derive_it(tmp_path, stand_ins):
+    from pysweb import point_reference
+    from pysweb.swb.formulation import load_reference
+    grid, point = landsat_grid()
+    # One square near the middle of the area lacks 5% of its days.
+    stand_ins["missing"] = ((6, 6),)
+
+    record = point_reference.derive(point, grid, tmp_path / "dry_bound", gee_project="test-project", name="probe")
+
+    series = stand_ins["kept"]
+    derivation = json.loads((tmp_path / "dry_bound/derivation.json").read_text())
+    # The square of 5.1 km: 85 squares of 30 m to each side of the corner of the grid nearest to the point,
+    # which lies in the square of row 200 and column 200, right of and above its centre.
+    assert derivation["footprint_bounds"] == [244000 + 116 * 30, 6106600 - 285 * 30, 244000 + 286 * 30, 6106600 - 115 * 30]
+    assert derivation["footprint_m"] == 5100.0 and derivation["footprint_crs"] == str(grid.rio.crs)
+    touched = squares_touched(derivation["footprint_bounds"], derivation["footprint_crs"], series)
+    # At 55 degrees north a square of GSSM1km is about 1,000 m high and 570 m wide. The turned rectangle
+    # leaves out squares at the corners of its envelope in degrees.
+    rows, columns = {row for row, _ in touched}, {column for _, column in touched}
+    assert (6, 6) in touched and len(touched) == 64 and len(rows) * len(columns) == 70
+    kept = [square for square in touched if square != (6, 6)]
+    cells = record["spatial_support"]["cells"]
+    transform = series.rio.transform()
+    found = sorted((int(round((cell["latitude"] - transform.f) / transform.e - .5)), int(round((cell["longitude"] - transform.c) / transform.a - .5)))
+                   for cell in cells)
+    assert found == kept
+    selection = record["support_selection"]
+    assert selection["candidate_cell_count"] == derivation["squares_touched"] == len(touched)
+    assert selection["retained_cell_count"] == derivation["squares_retained"] == len(kept)
+    assert [cell["reason"] for cell in selection["candidate_cells"] if not cell["retained"]] == ["insufficient_temporal_coverage"]
+    assert {key: selection[key] for key in ("minimum_valid_fraction", "minimum_area_fraction", "exclude_cells_without_hydraulics")} == \
+        dict(minimum_valid_fraction=.99, minimum_area_fraction=.5, exclude_cells_without_hydraulics=True)
+
+    assert point_reference.COVERAGE_POLICY == dict(minimum_valid_fraction=.99, minimum_area_fraction=.5,
+                                                   exclude_cells_without_hydraulics=True, partial_hydraulic_area_tolerance=.9)
+    dry_end, (wilting_point, field_capacity) = expected_dry_end(series, kept), upper_soil_of_the_stand_in()
+    assert record["area_mean_gssm_p01"] == pytest.approx(dry_end, rel=1e-9)
+    # The squares differ in their dry end, so a square too many or too few would show.
+    assert abs(expected_dry_end(series, touched) - dry_end) > 1e-6 and abs(expected_dry_end(series, kept[1:]) - dry_end) > 1e-6
+    assert record["hydraulic_support"]["means"]["wilting_point"] == pytest.approx(wilting_point, rel=1e-9)
+    assert record["hydraulic_support"]["means"]["field_capacity"] == pytest.approx(field_capacity, rel=1e-9)
+    assert record["hydraulic_support"]["provenance"]["maximum_organic_matter_percent"] == 8.
+    assert record["dry_reference_factor"] == pytest.approx(dry_end / wilting_point, rel=1e-9) and record["dry_reference_factor"] < .4
+    assert record["site"] == "probe" and record["climatology"]["start"] == "2011-01-01" and record["climatology"]["end"] == "2020-12-31"
+    assert load_reference(tmp_path / "dry_bound/reference.json") == record
+    assert derivation["dry_reference_factor"] == record["dry_reference_factor"] and derivation["artifact_id"] == record["artifact_id"]
+    assert derivation["reference_sha256"] == sha256(tmp_path / "dry_bound/reference.json")
+
+    # GSSM1km of 2011 to 2020 is asked for once, over the square with its margin; the soil over the squares of GSSM1km.
+    assert [request[1:] for request in stand_ins["series"]] == [("2011-01-01", "2020-12-31")]
+    asked = stand_ins["series"][0][0]
+    geod = Geod(ellps="WGS84")
+    # 5.1 km with a margin of 2.5 km on each side; the turn of the grid widens the envelope in degrees.
+    assert 5100 + 5000 <= geod.inv(asked[0], point[1], asked[2], point[1])[2] <= 5100 + 5000 + 800
+    assert len(stand_ins["soil"]) == 1
+    soil = stand_ins["soil"][0]
+    # The soil request reaches 0.01 degrees beyond the outer edges of the squares of GSSM1km.
+    edge = GSSM_SQUARE / 2 + .01 - 1e-9
+    assert soil[0] <= min(cell["longitude"] for cell in cells) - edge and soil[2] >= max(cell["longitude"] for cell in cells) + edge
+    assert soil[1] <= min(cell["latitude"] for cell in cells) - edge and soil[3] >= max(cell["latitude"] for cell in cells) + edge
+    again = point_reference.derive(point, grid, tmp_path / "dry_bound", gee_project="test-project", name="probe")
+    assert again == record and len(stand_ins["series"]) == 1
+    # Another point in the same folder asks for its own series.
+    elsewhere = [point[0] + .02, point[1] - .01]
+    moved = point_reference.derive(elsewhere, grid, tmp_path / "dry_bound", gee_project="test-project", name="probe")
+    assert len(stand_ins["series"]) == 2 and stand_ins["series"][1][0] != stand_ins["series"][0][0]
+    assert moved["artifact_id"] != record["artifact_id"]
+    # Each point takes the soil files of its own request.
+    assert {source["path"] for source in moved["sources"]}.isdisjoint(source["path"] for source in record["sources"][1:])
+    assert len({source["path"] for source in moved["sources"]}) == 4
+    assert json.loads((tmp_path / "dry_bound/derivation.json").read_text())["point"] == elsewhere
+
+
+def test_a_wet_dry_end_leaves_the_wilting_point_as_the_bound(tmp_path, stand_ins):
+    from pysweb import point_reference
+    grid, point = landsat_grid()
+    stand_ins["base"] = .3
+    record = point_reference.derive(point, grid, tmp_path / "dry_bound", gee_project="test-project", name="probe")
+    assert record["area_mean_gssm_p01"] > .3 and record["dry_reference_factor"] == 1.
+
+
+def test_a_point_without_a_dry_bound_names_the_reason_and_the_way_out(tmp_path, stand_ins):
+    from pysweb import point_reference
+    grid, point = landsat_grid()
+    small, _ = landsat_grid(squares=120)
+    with pytest.raises(ValueError, match='square of 5.1 km.*processing_buffer_m at 2550 or more.*extraction_threshold = "wilting-point"'):
+        point_reference.derive(point, small.assign_coords(x=small.x + 4200, y=small.y - 4200), tmp_path / "small", gee_project="test-project", name="probe")
+    # Organic matter of 2.5% lies above a limit of 1%, so no square has soil estimates.
+    with pytest.raises(ValueError, match="cannot be derived at .*hydraulic"):
+        point_reference.derive(point, grid, tmp_path / "organic", gee_project="test-project", name="probe", maximum_organic_matter_percent=1.)
+    # No square of GSSM1km has values on enough days.
+    stand_ins["missing"] = "all"
+    with pytest.raises(ValueError, match='cannot be derived at .*No GSSM cells meet the temporal coverage.*model.reference_file'):
+        point_reference.derive(point, grid, tmp_path / "none", gee_project="test-project", name="probe")
+    assert not (tmp_path / "none/reference.json").exists()
+
+
+OPENLANDMAP = '[soil]\nsource = "openlandmap"\n'
+
+
+def test_a_run_at_a_point_derives_its_dry_bound_and_runs_with_it(tmp_path, stand_ins):
+    base, (longitude, latitude) = workflow_inputs(tmp_path, squares=200)
+    config = configuration(tmp_path, base, f"point = [{longitude!r}, {latitude!r}]\ngee_project = \"test-project\"", settings="", soil=OPENLANDMAP)
+    assert derives_dry_bound(config) and rain_rule(config) == "none"
+    plan = run_config(config, ["preprocess", "run"], dry_run=True)
+    assert plan["point_settings"]["effective_rainfall"] == "none"
+    assert plan["point_settings"]["dry_bound"] == ("GSSM1km of 2011 to 2020 over the square of 5.1 km around the point; record in "
+                                                   + str(base / "dry_bound/reference.json"))
+    assert not (base / "dry_bound").exists()
+
+    run_config(config, ["preprocess"])
+    record = json.loads((base / "dry_bound/reference.json").read_text())
+    assert record["site"] == "native" and 0 < record["dry_reference_factor"] < .4
+    derivation = json.loads((base / "dry_bound/derivation.json").read_text())
+    # 85 squares of 30 m to each side of the corner nearest to the point, between columns 100 and 101.
+    assert derivation["footprint_bounds"] == [498200 + 16 * 30, 6101800 - 185 * 30, 498200 + 186 * 30, 6101800 - 15 * 30]
+    run_config(config, ["run"])
+
+    with xr.open_dataset(base / "products/SWEB_RZSM.nc") as result:
+        assert (result.sizes["y"], result.sizes["x"]) == (1, 1)
+        assert result.attrs["dry_reference_factor"] == record["dry_reference_factor"]
+        assert result.attrs["reference_artifact_id"] == record["artifact_id"]
+        assert "extraction_threshold" not in result.attrs
+        assert result.attrs["effective_rainfall_method"].endswith("none: equal to the daily precipitation")
+        np.testing.assert_array_equal(result["effective_precipitation"].values, result["precipitation"].values)
+    assert (base / "products/point_series.csv").exists()
+
+    # A record that the configuration names is taken as it is, and nothing is derived.
+    other = tmp_path / "other"
+    other_base, _ = workflow_inputs(other, squares=200)
+    wetter = dict(record, dry_reference_factor=.75)
+    from pysweb.swb.formulation import canonical_id
+    wetter["artifact_id"] = canonical_id(wetter)
+    (other / "record.json").write_text(json.dumps(wetter))
+    given = configuration(other, other_base, f"point = [{longitude!r}, {latitude!r}]\ngee_project = \"test-project\"",
+                          settings='[model]\nreference_file = "record.json"\n', soil=OPENLANDMAP)
+    assert not derives_dry_bound(given)
+    requests = len(stand_ins["series"])
+    assert run_config(given, ["preprocess", "run"])["point_settings"]["dry_bound"] == "reference record " + str(other / "record.json")
+    assert len(stand_ins["series"]) == requests and not (other_base / "dry_bound").exists()
+    with xr.open_dataset(other_base / "products/SWEB_RZSM.nc") as result:
+        assert result.attrs["dry_reference_factor"] == .75 and result.attrs["reference_artifact_id"] == wetter["artifact_id"]
+
+
+def test_the_workflow_hands_the_point_the_grid_and_the_soil_limit_to_the_derivation(tmp_path, stand_ins, monkeypatch):
+    from pysweb import point_reference
+    handed = {}
+    monkeypatch.setattr(point_reference, "derive", lambda point, grid, directory, **options: handed.update(
+        point=point, shape=(grid.sizes["y"], grid.sizes["x"]), crs=str(grid.rio.crs), directory=directory, **options))
+    base, (longitude, latitude) = workflow_inputs(tmp_path, squares=200)
+    config = configuration(tmp_path, base, f"point = [{longitude!r}, {latitude!r}]\ngee_project = \"test-project\"", settings="",
+                           soil=OPENLANDMAP + "maximum_organic_matter_percent = 6.5\n")
+    run_config(config, ["preprocess"])
+    assert handed == dict(point=[longitude, latitude], shape=(200, 200), crs="EPSG:32632", directory=base / "dry_bound",
+                          gee_project="test-project", name="native", maximum_organic_matter_percent=6.5)
+
+
+def test_the_run_stage_at_a_point_waits_for_the_dry_bound_of_the_preprocess_stage(tmp_path, stand_ins):
+    base, (longitude, latitude) = workflow_inputs(tmp_path, squares=200)
+    config = configuration(tmp_path, base, f"point = [{longitude!r}, {latitude!r}]\ngee_project = \"test-project\"", settings="", soil=OPENLANDMAP)
+    with pytest.raises(FileNotFoundError, match="the preprocess stage derives the dry bound"):
+        run_config(config, ["run"])
+    # The ET of the run has to cover the square of 5.1 km.
+    small_base, _ = workflow_inputs(tmp_path / "small")
+    small = configuration(tmp_path / "small", small_base, f"point = [{longitude!r}, {latitude!r}]\ngee_project = \"test-project\"", settings="", soil=OPENLANDMAP)
+    with pytest.raises(ValueError, match="processing_buffer_m at 2550 or more"):
+        run_config(small, ["preprocess"])
+
+
+def test_the_template_of_a_run_at_a_point_plans_one_square_with_the_settings_of_the_collections():
     root = Path(__file__).resolve().parents[2] / "pipeline" / "global"
+    # A reader may have run a template in place, so the folder is compared with itself and need not be clean.
+    before = {str(path.relative_to(root)): path.stat().st_mtime_ns for path in sorted(root.rglob("*")) if path.is_file()}
     point, area = load_config(root / "point.toml"), load_config(root / "workflow.toml")
 
     assert point["run"]["point"] == point["run"]["center"] == [149.88, -30.26]
@@ -420,7 +1030,35 @@ def test_the_template_of_a_run_at_a_point_plans_one_square_with_the_settings_of_
     assert {k: v for k, v in point["run"].items() if k not in different} == {k: v for k, v in area["run"].items() if k not in different}
     for section in ("soil", "model", "ssebop"):
         assert point[section] == area[section], section
+    assert "forcing" not in point and "forcing" not in area
     plan = run_config(point, ["prepare", "ssebop", "preprocess", "run"], dry_run=True)
     assert [Path(name).name for name in plan["products"]] == ["SSEBop_ET.nc", "SWEB_RZSM.nc", "point_series.csv"]
-    assert not (root / "outputs").exists()
+    # The point takes the settings of the station collections; the area keeps the defaults of the package.
+    assert plan["point_settings"]["effective_rainfall"] == "none"
+    assert plan["point_settings"]["dry_bound"].startswith("GSSM1km of 2011 to 2020 over the square of 5.1 km around the point")
+    assert derives_dry_bound(point) and not derives_dry_bound(area) and rain_rule(area) is None
+    assert "point_settings" not in run_config(area, ["prepare", "ssebop", "preprocess", "run"], dry_run=True)
+    assert {str(path.relative_to(root)): path.stat().st_mtime_ns for path in sorted(root.rglob("*")) if path.is_file()} == before
 
+
+def test_the_options_that_the_templates_keep_as_comments_load_once_their_marks_are_removed(tmp_path):
+    root = Path(__file__).resolve().parents[2] / "pipeline" / "global"
+
+    def chosen(template, *lines):
+        text = (root / template).read_text(encoding="utf-8")
+        for line in lines:
+            assert text.count("# " + line) == 1, line
+            text = text.replace("# " + line, line)
+        path = tmp_path / template
+        path.write_text(text, encoding="utf-8")
+        config = load_config(path)
+        return config, run_config(config, ["prepare", "ssebop", "preprocess", "run"], dry_run=True)
+
+    config, plan = chosen("point.toml", 'extraction_threshold = "wilting-point"')
+    assert plan["point_settings"] == dict(effective_rainfall="none", dry_bound="wilting point") and not derives_dry_bound(config)
+    config, plan = chosen("point.toml", 'reference_file = "reference.json"')
+    assert plan["point_settings"]["dry_bound"] == "reference record " + str(tmp_path / "reference.json") and not derives_dry_bound(config)
+    config, plan = chosen("point.toml", "[forcing.precipitation]", 'effective_rainfall = "smith1992"')
+    assert plan["point_settings"]["effective_rainfall"] == "smith1992" and derives_dry_bound(config)
+    config, plan = chosen("workflow.toml", "[forcing.precipitation]", 'effective_rainfall = "none"')
+    assert rain_rule(config) == "none" and "point_settings" not in plan and "holdout_start" not in config["run"]

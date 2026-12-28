@@ -59,6 +59,14 @@ def load_config(path):
         if config.get("calibration", {}).get("enabled"):
             raise ValueError('A run at a point has no area for the calibration to reference soil moisture: '
                              'set calibration.enabled = false')
+        from pysweb.io.grids import chip_extent
+        try:
+            chip_extent(run["point"], 30.0)
+        except (ValueError, TypeError) as error:
+            raise ValueError("run.point requires [longitude, latitude] in degrees within the UTM domain, "
+                             "between 80 S and 84 N") from error
+        if run["grid_mode"] != "native":
+            raise ValueError("run.point requires the native grid of Landsat: remove run.grid_mode or set it to native")
         run["center"], run["chip_size_m"] = run["point"], 30.0
     if ("center" in run) == ("extent" in run):
         raise ValueError('Provide exactly one of run.point, run.center or run.extent')
@@ -146,6 +154,16 @@ def load_config(path):
     if (config.get("forcing", {}).get("reconstruction") or {}).get("partition", "development") not in ("development", "none"):
         # Refused here, before any scene is retrieved or any package is unpacked.
         raise ValueError("forcing.reconstruction.partition must be development or none")
+    if "point" in run:
+        # A run at a point takes the settings of the station collections unless the configuration names
+        # others: all rain enters the soil (pysweb.workflow_native.rain_rule), and the dry bound comes from
+        # GSSM1km (pysweb.point_reference).
+        from pysweb.workflow_native import derives_dry_bound
+        if derives_dry_bound(config) and soil.get("source", "openlandmap") != "openlandmap":
+            # The factor is a ratio to the wilting point of OpenLandMap, so it belongs to that soil.
+            raise ValueError('A run at a point derives its dry bound from GSSM1km with the OpenLandMap soil. '
+                             'With another soil source, set model.extraction_threshold = "wilting-point" '
+                             'or name a reference record as model.reference_file')
     rain_settings = config.get("forcing", {}).get("precipitation", {})
     if set(rain_settings) - {"product", "effective_rainfall"}:
         raise ValueError(f"Unknown forcing.precipitation settings: {sorted(set(rain_settings) - {'product', 'effective_rainfall'})}")

@@ -74,8 +74,13 @@ def test_version_belongs_to_the_code_that_runs(tmp_path):
         installed = "0+unknown"
     (tree / "pyproject.toml").unlink()
     assert reported() == f"pysweb {installed}"
-    # The project file of another package beside the copy is left alone.
-    (tree / "pyproject.toml").write_text('[project]\nname = "another"\nversion = "1.2.3"\n', encoding="utf-8")
+    # The project file of another package beside the copy is left alone, and so is a file that cannot be read
+    # as a project file: faulty TOML, bytes that are no UTF-8, or a `project` that is no table.
+    for text in ('[project]\nname = "another"\nversion = "1.2.3"\n', '[project\nname = ', 'project = "text"\n',
+                 '[[project]]\nname = "pysweb"\nversion = "1.2.3"\n', '[project]\nname = "pysweb"\n'):
+        (tree / "pyproject.toml").write_text(text, encoding="utf-8")
+        assert reported() == f"pysweb {installed}", text
+    (tree / "pyproject.toml").write_bytes(b'[project]\nname = "pysweb"\nversion = "\xff\xfe"\n')
     assert reported() == f"pysweb {installed}"
 
 
@@ -168,6 +173,26 @@ def test_python_forms_named_in_the_guides_work_after_a_bare_import(tmp_path):
         f"for name in {sorted(named)!r}:\n"
         "    target = functools.reduce(getattr, name.split('.')[1:], pysweb)\n"
         "    assert callable(target), name\n"
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(ROOT), "PYTHONDONTWRITEBYTECODE": "1"},
+        capture_output=True,
+        encoding="utf-8",
+    )
+    assert completed.returncode == 0, completed.stderr[-1500:]
+
+
+def test_modules_that_load_on_first_use_are_listed_and_stay_unloaded_until_then(tmp_path):
+    script = (
+        "import sys\n"
+        "import pysweb\n"
+        "late = {'demo', 'workflow', 'site_workflow', 'point_series', 'point_reference'}\n"
+        "assert late <= set(dir(pysweb)), sorted(late - set(dir(pysweb)))\n"
+        "assert not any('pysweb.' + name in sys.modules for name in late)\n"
+        "assert callable(pysweb.point_reference.derive) and 'pysweb.point_reference' in sys.modules\n"
+        "assert 'pysweb.point_series' not in sys.modules\n"
     )
     completed = subprocess.run(
         [sys.executable, "-c", script],

@@ -14,6 +14,8 @@ Dependencies: numpy, pandas, pyproj, rioxarray, xarray; pysweb
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import os
 import tempfile
 from pathlib import Path
@@ -29,6 +31,9 @@ from pysweb.io.provenance import input_manifest, save_output_manifest
 X_NAMES = ("x", "lon", "longitude")
 Y_NAMES = ("y", "lat", "latitude")
 POINT_COLUMNS = ("name", "longitude", "latitude")
+# A centre of a regular grid may lie this share of a square beside its place: stored coordinates are rounded,
+# and the package itself rounds degrees to 6 decimals.
+REGULAR_SHARE = 0.01
 
 
 def _grid(dataset):
@@ -62,10 +67,11 @@ def _spacing(dataset, x_dim, y_dim):
     for position, dim in ((1, x_dim), (5, y_dim)):
         values = np.asarray(dataset[dim].values, dtype=float)
         if values.size > 1:
-            steps = np.abs(np.diff(values))
-            if not np.allclose(steps, steps[0], rtol=1e-6, atol=0.0):
+            step = (values[-1] - values[0]) / (values.size - 1)
+            places = values[0] + step * np.arange(values.size)
+            if not np.isfinite(step) or step == 0.0 or np.abs(values - places).max() > REGULAR_SHARE * abs(step):
                 raise ValueError(f"The grid is not regular along {dim}.")
-            sizes.append(float(steps[0]))
+            sizes.append(abs(float(step)))
             continue
         # One square in this direction, as in a run at a point: its size stands in the transform of the file.
         stored = _stored_transform(dataset)
@@ -119,6 +125,9 @@ def locate(dataset, longitude, latitude):
 def _plain(values):
     """Numbers for a JSON record; a missing value becomes null."""
     array = np.asarray(values)
+    if array.dtype.kind == "M":
+        # Dates of another time axis, such as the times of the Landsat scenes.
+        return pd.DatetimeIndex(array.ravel()).strftime("%Y-%m-%dT%H:%M:%S").tolist()
     if array.dtype.kind == "f" and array.dtype.itemsize < 8:
         # The shortest text that gives a single-precision number back: 0.2, where a plain cast gives 0.20000000298.
         listed = np.where(np.isfinite(array), array.astype(str).astype(float), np.nan).tolist()
@@ -133,45 +142,66 @@ def _plain(values):
     return clean(listed)
 
 
-def extract(dataset, row, column):
-    """Daily series and fixed values of one square.
-
-    Returned: a table with one row per day and one column per variable that
-    changes in time (a variable with layers gives one column per layer, named
-    `<variable>_<dimension>_<label>`), a description of the columns, and the
-    values that do not change in time, such as the soil properties.
-    """
+def _days(dataset):
+    """The days of the file as dates: one value per day, in the order of time."""
     if "time" not in dataset.dims:
         raise ValueError("The file has no time dimension.")
+    stamps = np.asarray(dataset["time"].values)
+    if stamps.dtype.kind != "M":
+        raise ValueError("The time of the file is not stored as dates, so its days cannot be named.")
+    if stamps.size == 0:
+        raise ValueError("The file holds no day.")
+    days = pd.DatetimeIndex(stamps, name="date")
+    dates = days.normalize()
+    if dates.hasnans or dates.has_duplicates or not dates.is_monotonic_increasing:
+        raise ValueError("The table has one row per day in the order of time, and the file holds days twice, "
+                         "out of order or without a date.")
+    return days
+
+
+def extract(dataset, row, column):
+    """Daily series and other values of one square.
+
+    Returned: a table with one row per day and one column per variable that
+    changes from day to day (a variable with layers gives one column per layer,
+    named `<variable>_<dimension>_<label>`); a description of the columns; the
+    values that do not change in time, such as the soil properties; the values
+    on another time axis, such as the fields of each Landsat scene, with their
+    dates; and the names of the variables that the table leaves out.
+    """
+    days = _days(dataset)
     x_dim, y_dim, _ = _grid(dataset)
     square = dataset.isel({y_dim: row, x_dim: column})
-    days = pd.DatetimeIndex(pd.to_datetime(dataset["time"].values), name="date")
-    columns, described, fixed, left_out = {}, {}, {}, []
+    columns, described, fixed, other_times, left_out = {}, {}, {}, {}, []
+
+    def add(key, values, notes):
+        if key in columns or key == days.name:
+            raise ValueError(f"Two variables of the file give the column {key!r}; the table cannot hold both.")
+        columns[key], described[key] = values, notes
+
     for name, variable in square.data_vars.items():
-        if variable.dtype.kind not in "fiub":
+        others = [dim for dim in variable.dims if dim != "time"]
+        if variable.dtype.kind not in "fiub" or len(others) > 1:
+            # Text, dates and variables with 2 further dimensions have no place in a table of numbers.
+            left_out.append(name)
             continue
         notes = {key: str(variable.attrs[key]) for key in ("units", "long_name") if key in variable.attrs}
-        others = [dim for dim in variable.dims if dim != "time"]
         if "time" not in variable.dims:
-            if len(others) <= 1:
-                fixed[name] = dict(values=_plain(variable.values), **notes)
-                if others:
-                    fixed[name][others[0]] = _plain(variable[others[0]].values)
-            else:
-                left_out.append(name)
+            record = dict(values=_plain(variable.values), **notes)
+            if others:
+                record[others[0]] = _plain(variable[others[0]].values)
+            # A further axis of dates is a time axis of its own: these values do change in time.
+            dated = bool(others) and np.asarray(variable[others[0]].values).dtype.kind == "M"
+            (other_times if dated else fixed)[name] = record
         elif not others:
-            columns[name], described[name] = variable.values, notes
-        elif len(others) == 1:
+            add(name, variable.values, notes)
+        else:
             ordered = variable.transpose("time", others[0])
             for position, label in enumerate(_plain(ordered[others[0]].values)):
-                key = f"{name}_{others[0]}_{label}"
-                columns[key] = ordered.values[:, position]
-                described[key] = {**notes, others[0]: label}
-        else:
-            left_out.append(name)
+                add(f"{name}_{others[0]}_{label}", ordered.values[:, position], {**notes, others[0]: label})
     if not columns:
-        raise ValueError("The file holds no variable that changes in time.")
-    return pd.DataFrame(columns, index=days), described, fixed, left_out
+        raise ValueError("The file holds no variable that changes from day to day.")
+    return pd.DataFrame(columns, index=days), described, fixed, other_times, left_out
 
 
 def _write_csv(table, path):
@@ -188,25 +218,50 @@ def _write_csv(table, path):
         temporary.unlink(missing_ok=True)
 
 
-def write_point_series(source, point, output, *, name=None):
+def _source_record(source):
+    """The entry of the source file in a manifest: its path, checksum and size."""
+    return input_manifest({}, [source])["inputs"][0]
+
+
+def _manifest(settings, source, record=None):
+    """Manifest of one table.
+
+    `record` is the entry of the source file from `_source_record`. With it, a table of points reads the
+    source for its checksum once, and each manifest is the one that `input_manifest` gives for that point.
+    """
+    if record is None:
+        return input_manifest(settings, [source])
+    manifest = input_manifest(settings, [])
+    manifest["inputs"] = [record]
+    identity = dict(component_schema=manifest["component_schema"], config=dict(settings), inputs=[record],
+                    code_sha256=manifest["software"]["code_sha256"], dependencies=manifest["software"]["dependencies"])
+    manifest["fingerprint"] = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+    return manifest
+
+
+def write_point_series(source, point, output, *, name=None, _record=None):
     """Write the daily series of an output file at one point.
 
     `source` is a NetCDF output of PySWEB, `point` a pair of longitude and
     latitude in degrees, and `output` the CSV to write. A manifest beside the
     CSV records the square that was taken, the columns with their units, the
-    values that do not change in time, and the source file with its checksum.
-    The values are those of the file: nothing is interpolated or averaged.
+    values that do not change in time, the values on another time axis, and
+    the source file with its checksum. The values are those of the file:
+    nothing is interpolated or averaged.
     """
     source, output = Path(source), Path(output)
     longitude, latitude = (float(value) for value in point)
-    with xr.open_dataset(source, decode_coords="all") as dataset:
-        row, column, square = locate(dataset, longitude, latitude)
-        table, described, fixed, left_out = extract(dataset, row, column)
-    _write_csv(table, output)
+    if output.resolve() == source.resolve() or Path(str(output) + ".manifest.json").resolve() == source.resolve():
+        raise ValueError(f"The table would take the place of its source file {source}: name another output.")
     settings = dict(command="point", longitude=longitude, latitude=latitude)
     if name is not None:
         settings["name"] = str(name)
-    manifest = input_manifest(settings, [source])
+    with xr.open_dataset(source, decode_coords="all") as dataset:
+        row, column, square = locate(dataset, longitude, latitude)
+        table, described, fixed, other_times, left_out = extract(dataset, row, column)
+    # The checksum of the source is taken before anything is written.
+    manifest = _manifest(settings, source, _record)
+    _write_csv(table, output)
     manifest.update(
         point=dict(longitude=longitude, latitude=latitude, **({"name": str(name)} if name is not None else {})),
         square=square,
@@ -215,16 +270,29 @@ def write_point_series(source, point, output, *, name=None):
         last_day=str(table.index[-1].date()),
         columns=described,
         fixed_values=fixed,
+        values_on_other_times=other_times,
         variables_left_out=left_out,
     )
     save_output_manifest(output, manifest)
     return output
 
 
+def _checked_names(names):
+    """Names of points as names of files: no path, not empty, and different whatever the case of their letters."""
+    names = [str(name).strip() for name in names]
+    if any(not name or name in {".", ".."} or Path(name).name != name or "\\" in name for name in names):
+        raise ValueError("The name of a point becomes the name of its file: it may hold no path and may not be empty.")
+    if len({name.casefold() for name in names}) != len(names):
+        raise ValueError("The names of the points have to differ, also apart from the case of their letters, "
+                         "because each point gets a file of its name.")
+    return names
+
+
 def read_points(path):
     """Named points of a CSV table with the columns name, longitude and latitude."""
     try:
-        table = pd.read_csv(path, encoding="utf-8-sig", dtype={"name": str})
+        # Every field is read as text, so that a name such as 007 or NA stays as it is written.
+        table = pd.read_csv(path, encoding="utf-8-sig", dtype=str, keep_default_na=False, skipinitialspace=True)
     except UnicodeDecodeError as error:
         raise ValueError(f"The table of points {path} is not UTF-8 text. Save it as CSV in UTF-8.") from error
     table.columns = [str(column).strip() for column in table.columns]
@@ -234,28 +302,27 @@ def read_points(path):
             f"The table of points {path} lacks the columns: {', '.join(missing)}. "
             "The table is read with commas between the columns and points as decimal marks."
         )
-    names = [str(value).strip() for value in table["name"]]
     places = table[["longitude", "latitude"]].apply(pd.to_numeric, errors="coerce")
-    if not names or not np.isfinite(places.to_numpy(dtype=float)).all():
+    if not len(table) or not np.isfinite(places.to_numpy(dtype=float)).all():
         raise ValueError(f"The table of points {path} needs one row per point with a longitude and a latitude.")
-    if any(not name or name in {".", ".."} or Path(name).name != name or name == "nan" for name in names):
-        raise ValueError("The name of a point becomes the name of its file: it may hold no path and may not be empty.")
-    if len(set(names)) != len(names):
-        raise ValueError("The names of the points have to differ, because each point gets a file of its name.")
+    names = _checked_names(table["name"])
     return [(name, float(lon), float(lat)) for name, (lon, lat) in zip(names, places.to_numpy(dtype=float))]
 
 
 def write_points(source, points, output_dir):
-    """Write one table per named point; every point is located before a file is written."""
+    """Write one table per named point; every point is checked and located before a file is written."""
     source, output_dir = Path(source), Path(output_dir)
-    points = read_points(points) if isinstance(points, (str, os.PathLike)) else list(points)
+    points = read_points(points) if isinstance(points, (str, os.PathLike)) else [tuple(point) for point in points]
+    names = _checked_names(name for name, _, _ in points)
+    points = [(name, float(longitude), float(latitude)) for name, (_, longitude, latitude) in zip(names, points)]
     with xr.open_dataset(source, decode_coords="all") as dataset:
         for name, longitude, latitude in points:
             try:
                 locate(dataset, longitude, latitude)
             except ValueError as error:
                 raise ValueError(f"Point {name!r}: {error}") from error
-    return [write_point_series(source, (longitude, latitude), output_dir / f"{name}.csv", name=name)
+    record = _source_record(source)
+    return [write_point_series(source, (longitude, latitude), output_dir / f"{name}.csv", name=name, _record=record)
             for name, longitude, latitude in points]
 
 

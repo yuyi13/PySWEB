@@ -49,3 +49,8 @@ lst_band = "auto"
 red_band = "SR_B4"
 nir_band = "SR_B5"
 ndvi_band = "ndvi"
+
+# Rain: by default the monthly rule after Smith (1992) reduces the rain that enters the soil.
+# The next 2 lines let all rain enter, as in the station collections of the SWEB studies.
+# [forcing.precipitation]
+# effective_rainfall = "none"

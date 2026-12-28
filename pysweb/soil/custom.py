@@ -19,7 +19,7 @@ import rioxarray
 from rasterio.crs import CRS
 from rasterio.enums import Resampling
 from rasterio.warp import transform_bounds
-from rioxarray.exceptions import NoDataInBounds
+from affine import Affine
 from pysweb.soil.api import SoilOutputs
 from pysweb.swb.core import SOIL_FILE_STEMS, infer_layer_bottoms, ensure_matching_grid
 from pysweb.contracts import layer_bottoms
@@ -92,20 +92,35 @@ def _area_of_the_grid(source, grid, path):
     """The part of a raster that the model grid needs, with a margin for resampling.
 
     A raster of a region or a country is far larger than the area of a run, and
-    memory would follow the file. Three squares of the raster are kept around
-    the grid, more than bilinear resampling reads.
+    memory would follow the file. The margin around the grid is 3 squares of the
+    raster. Where the raster is finer than the grid, bilinear resampling reads
+    the raster over one square of the grid around each centre, so the margin is
+    then one square of the grid and 2 of the raster.
     """
     if source.rio.crs is None:
         # Reported as missing coordinate system by the caller.
         return source
+    transform = source.rio.transform()
+    if not transform.is_rectilinear:
+        # A turned raster has no rows and columns along the axes of its coordinate system; it is read whole.
+        return source
     west, south, east, north = transform_bounds(
         CRS.from_user_input(grid.crs), source.rio.crs, *grid.template.rio.bounds(), densify_pts=21
     )
-    margin_x, margin_y = (3.0 * abs(float(value)) for value in source.rio.resolution())
-    try:
-        return source.rio.clip_box(west - margin_x, south - margin_y, east + margin_x, north + margin_y)
-    except NoDataInBounds as error:
-        raise ValueError(f"Custom soil raster {path} does not cover the model grid.") from error
+    step_x, step_y = abs(float(transform.a)), abs(float(transform.e))
+    xs, ys = np.asarray(source["x"].values, dtype=float), np.asarray(source["y"].values, dtype=float)
+    # A raster that ends beside the grid has nothing to give, also where it ends inside the margin.
+    if not (xs.max() + step_x / 2 > west and xs.min() - step_x / 2 < east
+            and ys.max() + step_y / 2 > south and ys.min() - step_y / 2 < north):
+        raise ValueError(f"Custom soil raster {path} does not cover the model grid.")
+    margin_x = max(3.0 * step_x, (east - west) / grid.template.rio.width + 2.0 * step_x)
+    margin_y = max(3.0 * step_y, (north - south) / grid.template.rio.height + 2.0 * step_y)
+    columns = np.flatnonzero((xs + step_x / 2 > west - margin_x) & (xs - step_x / 2 < east + margin_x))
+    rows = np.flatnonzero((ys + step_y / 2 > south - margin_y) & (ys - step_y / 2 < north + margin_y))
+    first_column, first_row = int(columns[0]), int(rows[0])
+    # Rows and columns are taken by their numbers, so a raster of one row or one column is read as any other.
+    window = source.isel(x=slice(first_column, int(columns[-1]) + 1), y=slice(first_row, int(rows[-1]) + 1))
+    return window.rio.write_transform(transform * Affine.translation(first_column, first_row))
 
 
 def _read_geotiff(path, name, grid):

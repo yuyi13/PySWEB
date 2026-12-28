@@ -16,4 +16,11 @@ export MPLBACKEND=Agg PYTHONDONTWRITEBYTECODE=1
 # wherever the launcher is started: -P keeps the current folder, which may hold
 # another copy of the package, off the search path.
 export PYTHONPATH="${SWEB_REPOSITORY}${PYTHONPATH:+:${PYTHONPATH}}"
-exec "${SWEB_PYTHON:-python3}" -P -m pysweb site "$@"
+SWEB_PYTHON="${SWEB_PYTHON:-python3}"
+# An interpreter older than Python 3.12 does not run PySWEB, and one older than 3.11 does not know -P and would
+# answer with its usage text. Name the reason instead.
+if ! "$SWEB_PYTHON" -c 'import sys; sys.exit(sys.version_info < (3, 12))' 2>/dev/null; then
+  echo "PySWEB needs Python 3.12 or later; ${SWEB_PYTHON} is older or is not found. Set SWEB_PYTHON to such an interpreter." >&2
+  exit 2
+fi
+exec "$SWEB_PYTHON" -P -m pysweb site "$@"

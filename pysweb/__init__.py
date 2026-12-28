@@ -18,7 +18,7 @@ __all__ = ["dem", "io", "met", "ssebop", "soil", "swb", "visualisation"]
 # Reached as attributes after `import pysweb`: the namespaces above, and the
 # modules whose entry points the guides name (`pysweb.demo.run_demo()`).
 _SUBMODULES = {
-    name: f"pysweb.{name}" for name in (*__all__, "demo", "workflow", "site_workflow", "point_series")
+    name: f"pysweb.{name}" for name in (*__all__, "demo", "workflow", "site_workflow", "point_series", "point_reference")
 }
 
 
@@ -39,7 +39,8 @@ def _version():
             project = tomllib.loads(project_file.read_text(encoding="utf-8")).get("project", {})
         except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
             project = {}
-        if project.get("name") == "pysweb" and project.get("version"):
+        # A file that is no project file of this package, in whatever way, is left alone.
+        if isinstance(project, dict) and project.get("name") == "pysweb" and project.get("version"):
             return str(project["version"])
     from importlib.metadata import PackageNotFoundError, version
 

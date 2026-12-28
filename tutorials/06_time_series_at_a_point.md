@@ -26,7 +26,7 @@ Square: row 0, column 0, centre 149.805 E -30.265 N, 384 m from the probe
 
 Beside the table, `probe.csv.manifest.json` records the square that was taken (its centre, its size and the distance of the probe from the centre), the unit of every column, the values that do not change in time, such as the soil properties of a product file, and the source file with its checksum. The squares of this synthetic grid are 0.01° wide; in a product for a real place they are 30 m wide.
 
-The command reads every output file of PySWEB that has a time dimension and a grid: the output of `pysweb swb-run`, as here, and the product files `SWEB_RZSM.nc` and `SSEBop_ET.nc` of the pipeline. A variable with layers gives one column per layer (`rzsm_default_layer_1`). The same step in Python:
+The command reads the output files of PySWEB that hold daily values on a grid: the output of `pysweb swb-run`, as here, and the product files `SWEB_RZSM.nc` and `SSEBop_ET.nc` of the pipeline. A variable with layers gives one column per layer (`rzsm_default_layer_1`). The fields of each Landsat scene in `SSEBop_ET.nc` are no daily values; the manifest lists them with the dates of the scenes. The same step in Python:
 
 ```python
 import pysweb
@@ -80,7 +80,11 @@ Area of the run: 1 x 1 square of 30 m around the point
 Product: SSEBop_ET.nc
 Product: SWEB_RZSM.nc
 Product: point_series.csv
+Rain: all of it enters the soil
+Dry bound: GSSM1km of 2011 to 2020 over the square of 5.1 km around the point
 ```
+
+The last 2 lines are settings that a run at a point takes from the station collections of the SWEB studies. All rain enters the soil, where a run over an area reduces the monthly rain. The dry bound of the upper soil is the wilting point times a factor of at most 1, which the run derives from the surface soil moisture of GSSM1km around the point, where a run over an area takes the wilting point. The last lines of the template change either setting, and soil of your own needs the dry bound named.
 
 A run at a point saves the soil water balance, the product files and the disk space of all other squares. It does not shorten the ET stage: that stage reads the Landsat scenes over a margin of 14.4 km around the point, as for a square, because the cold reference of each scene comes from the neighbourhood. [`pipeline/global/README.md`](../pipeline/global/README.md#a-run-at-a-point) states what has been tested with real data.
 

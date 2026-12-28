@@ -103,6 +103,7 @@ def test_the_folders_of_a_model_repository_and_their_guides_exist() -> None:
         "pipeline/global/workflow.toml",
         "pipeline/global/point.toml",
         "pysweb/point_series.py",
+        "pysweb/point_reference.py",
         "tutorials/06_time_series_at_a_point.md",
         "tutorials/06_time_series_at_a_point.py",
         "docs/assets/figures/tutorial06_time_series_at_a_point.png",
@@ -209,18 +210,31 @@ def test_site_sources_is_unchanged_byte_for_byte() -> None:
 
 
 def test_public_text_names_no_local_store_or_account() -> None:
-    pattern = re.compile(r"/g/data/|/scratch/[a-z]|/home/\d|/Users/|\b(yx97|ym05|dt1|yy4778)\b")
+    """No path of a private store, and no name of a compute project or an account.
+
+    The names are held as digests, so that this file does not show them either:
+    a word of 2 letters and 1 to 4 digits is compared by the start of its SHA-256.
+    """
+    import hashlib
+
+    paths = re.compile(r"/g/data/|/scratch/[a-z]|/home/\d|/Users/")
+    words = re.compile(r"\b[a-z]{2}\d{1,4}\b")
+    named = {"660242df550f6bac", "6623fcea2a285901", "e3fb7ee680b3c830", "f518b5de32641365"}
     suffixes = {".py", ".md", ".toml", ".json", ".sh", ".yml", ".yaml", ".cff", ".in"}
     found = []
     for path in published_files():
         relative = path.relative_to(ROOT)
-        # This file holds the pattern itself.
-        if path.suffix not in suffixes or path.resolve() == Path(__file__).resolve():
+        if path.suffix not in suffixes:
             continue
+        # This file holds the pattern of the paths itself; its words are judged as those of every file.
+        own = path.resolve() == Path(__file__).resolve()
         for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
-            if pattern.search(line):
+            if (not own and paths.search(line)) or any(
+                    hashlib.sha256(word.encode()).hexdigest()[:16] in named for word in words.findall(line)):
                 found.append(f"{relative}:{number}")
     assert found == []
+    # The comparison works: a word of that shape that is no such name passes, and the digests are 4 different ones.
+    assert len(named) == 4 and hashlib.sha256(b"ab12").hexdigest()[:16] not in named
 
 
 def test_checks_of_public_text_read_the_repository_alone() -> None:

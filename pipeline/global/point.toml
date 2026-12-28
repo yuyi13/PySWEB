@@ -4,6 +4,11 @@
 # writes its daily series as a table, products/point_series.csv, beside the 2
 # product files. Copy this file, set the point, the period and your Earth Engine
 # project, and check it first with --dry-run. Paths resolve from the folder of this file.
+#
+# A run at a point takes 2 settings of the station collections of the SWEB studies
+# unless this file names others: all rain enters the soil, and the dry bound of the
+# upper soil comes from GSSM1km of 2011 to 2020 over the square of 5.1 km around the
+# point (written to dry_bound/reference.json). The last lines of this file change them.
 
 [run]
 name = "narrabri_point"      # Folder of the run, below root.
@@ -28,6 +33,9 @@ enabled = false              # A point has no area for the calibration to refere
 max_root_depth = 1000.0
 diff_factor = 1500.0
 root_beta = 0.96
+# The dry bound, if it is not to come from GSSM1km. Soil of your own needs one of these 2 lines.
+# extraction_threshold = "wilting-point"   # Plants and evaporation draw the soil down to its wilting point.
+# reference_file = "reference.json"        # A reference record of your own, for example that of a station.
 
 [ssebop]
 tcold_method = "worldcover_fano"
@@ -40,3 +48,7 @@ lst_band = "auto"
 red_band = "SR_B4"
 nir_band = "SR_B5"
 ndvi_band = "ndvi"
+
+# The monthly reduction of the rain after Smith (1992), the default of a run over an area.
+# [forcing.precipitation]
+# effective_rainfall = "smith1992"

@@ -76,6 +76,17 @@ def run(name: str, output_directory: Path, *options: str) -> str:
     return completed.stdout
 
 
+def state_of(folder: Path) -> dict:
+    """The files of a folder with their times of change; an absent folder has none.
+
+    A reader may have run a tutorial or a template in place before the tests, so the tests compare a folder
+    with itself before and after, and do not ask it to be empty.
+    """
+    if not folder.exists():
+        return {}
+    return {str(path.relative_to(folder)): path.stat().st_mtime_ns for path in sorted(folder.rglob("*")) if path.is_file()}
+
+
 def table_rows(page: str) -> list[list[str]]:
     """The cells of every Markdown table row of a page."""
     rows = []
@@ -102,13 +113,14 @@ def test_every_tutorial_has_a_page_and_a_script() -> None:
 
 @pytest.mark.parametrize("name", list(OUTPUTS))
 def test_tutorial_runs_and_writes_its_outputs(name, tmp_path) -> None:
+    before = state_of(TUTORIALS / "outputs")
     output = run(name, tmp_path, "--quick", "--workers", "1")
 
     assert output.strip()
     for expected in OUTPUTS[name]:
         assert (tmp_path / expected).exists(), expected
     # A tutorial writes only into the folder that it was given.
-    assert not (TUTORIALS / "outputs").exists() or not any((TUTORIALS / "outputs").iterdir())
+    assert state_of(TUTORIALS / "outputs") == before
 
 
 def test_first_tutorial_output_holds_the_layers_and_the_budget(tmp_path) -> None:
@@ -143,6 +155,7 @@ def test_plot_tutorial_tables_hold_one_row_per_day(tmp_path) -> None:
 
 
 def test_plan_tutorial_takes_another_place_and_writes_nothing_else(tmp_path) -> None:
+    before = state_of(ROOT / "pipeline" / "global")
     output = run("05_plan_a_real_place", tmp_path, "--longitude", "147.25", "--latitude", "-35.05")
 
     plan = json.loads((tmp_path / "05_place" / "plan.json").read_text(encoding="utf-8"))
@@ -151,7 +164,7 @@ def test_plan_tutorial_takes_another_place_and_writes_nothing_else(tmp_path) -> 
     assert "170 x 170" in output
     assert sorted(path.name for path in (tmp_path / "05_place").iterdir()) == ["my_place.toml", "plan.json"]
     # The dry run leaves the template and its folder as they are.
-    assert not (ROOT / "pipeline" / "global" / "outputs").exists()
+    assert state_of(ROOT / "pipeline" / "global") == before
 
 
 def test_page_of_tutorial_1_states_the_budget_of_the_full_year(tmp_path) -> None:
@@ -192,6 +205,7 @@ def test_page_of_tutorial_3_states_the_results_of_both_rain_options(tmp_path) ->
 
 
 def test_page_of_tutorial_6_states_the_series_at_both_probes(tmp_path) -> None:
+    before = state_of(ROOT / "pipeline" / "global")
     output = run("06_time_series_at_a_point", tmp_path)
 
     rows = {row[0]: row[1:] for row in table_rows("06_time_series_at_a_point.md") if len(row) == 5}
@@ -206,13 +220,15 @@ def test_page_of_tutorial_6_states_the_series_at_both_probes(tmp_path) -> None:
     for line in ("Table: 06_probe.csv, 366 days and 49 variables",
                  "Square: row 0, column 0, centre 149.805 E -30.265 N, 384 m from the probe",
                  "Area of the run: 1 x 1 square of 30 m around the point",
-                 "Product: point_series.csv"):
+                 "Product: point_series.csv",
+                 "Rain: all of it enters the soil",
+                 "Dry bound: GSSM1km of 2011 to 2020 over the square of 5.1 km around the point"):
         assert line in page and line in output, line
     # A probe on the loam equals the loam of tutorial 2: the same soil under the same rain and ET.
     loam = {row[0]: row[1:] for row in table_rows("02_use_your_own_soil.md") if len(row) == 5}["Loam"]
     assert rows["west_probe"][1] == loam[0]
     # The dry run of a run at a point left the template and its folder as they are.
-    assert not (ROOT / "pipeline" / "global" / "outputs").exists()
+    assert state_of(ROOT / "pipeline" / "global") == before
 
 
 def test_table_of_a_probe_holds_the_days_and_the_layers_of_the_run(tmp_path) -> None:

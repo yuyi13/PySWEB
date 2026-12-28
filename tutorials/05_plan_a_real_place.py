@@ -49,7 +49,11 @@ def main() -> None:
 
     # Step 2: the dry run. It reads the configuration, checks every setting and
     # returns the plan; it writes no file and contacts no server.
-    plan = run_config(load_config(configuration), ["prepare", "ssebop", "preprocess", "calibrate", "run"], dry_run=True)
+    settings = load_config(configuration)
+    # The folder of the run may hold an earlier run of this configuration; the dry run leaves it as it is.
+    run_directory = Path(settings["run"]["root"]) / settings["run"]["name"]
+    existed = run_directory.exists()
+    plan = run_config(settings, ["prepare", "ssebop", "preprocess", "calibrate", "run"], dry_run=True)
     (folder / "plan.json").write_text(json.dumps(plan, indent=2), encoding="utf-8")
 
     run = plan["config"]["run"]
@@ -65,7 +69,7 @@ def main() -> None:
     print(f"Grid of the results: {plan['output_grid']}")
     for product in plan["products"]:
         print(f"Product: {Path(product).name}")
-    assert not Path(plan["run_directory"]).exists(), "a dry run writes nothing"
+    assert Path(plan["run_directory"]) == run_directory and run_directory.exists() == existed, "a dry run writes nothing"
 
 
 if __name__ == "__main__":

@@ -62,6 +62,30 @@ def test_local_launcher_runs_the_package_of_its_checkout(tmp_path):
     assert "OTHER" not in completed.stdout
 
 
+@pytest.mark.parametrize("interpreter", ["older", "absent"])
+def test_local_launcher_names_an_interpreter_that_is_too_old_or_not_there(tmp_path, interpreter):
+    """An older Python does not know the option -P; its usage text would say nothing about the reason."""
+    stand_in = tmp_path / "python-of-the-machine"
+    if interpreter == "older":
+        # Answers the version question of the launcher as Python 3.9 would, and nothing else.
+        stand_in.write_text('#!/usr/bin/env bash\nif [ "$1" = "-c" ]; then exit 1; fi\necho "Unknown option: -P" >&2\nexit 2\n',
+                            encoding="utf-8")
+        stand_in.chmod(0o755)
+    environment = {**os.environ, "SWEB_PYTHON": str(stand_in)}
+
+    completed = subprocess.run(
+        ["bash", str(ROOT / "pipeline" / "stations" / "run_site.sh"), "--help"],
+        cwd=tmp_path,
+        env=environment,
+        capture_output=True,
+        encoding="utf-8",
+    )
+
+    assert completed.returncode == 2
+    assert "PySWEB needs Python 3.12 or later" in completed.stderr and str(stand_in) in completed.stderr
+    assert "Unknown option" not in completed.stderr and completed.stdout == ""
+
+
 def gadi_adapter():
     spec = importlib.util.spec_from_file_location("gadi_submit_launchers", ADAPTER)
     module = importlib.util.module_from_spec(spec)

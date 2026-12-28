@@ -81,14 +81,23 @@ def main() -> None:
     assert replaced == 1, "the template should hold one point"
     configuration = folder / "my_probe.toml"
     configuration.write_text(text, encoding="utf-8")
-    plan = run_config(load_config(configuration), ["prepare", "ssebop", "preprocess", "run"], dry_run=True)
+    settings = load_config(configuration)
+    # The folder of the run may hold an earlier run of this configuration; the dry run leaves it as it is.
+    run_directory = Path(settings["run"]["root"]) / settings["run"]["name"]
+    existed = run_directory.exists()
+    plan = run_config(settings, ["prepare", "ssebop", "preprocess", "run"], dry_run=True)
     (folder / "plan.json").write_text(json.dumps(plan, indent=2), encoding="utf-8")
     size = plan["config"]["run"]["chip_size_m"]
     print(f"Configuration: {configuration.name}")
     print(f"Area of the run: {int(size / 30)} x {int(size / 30)} square of {size:g} m around the point")
     for product in plan["products"]:
         print(f"Product: {Path(product).name}")
-    assert not Path(plan["run_directory"]).exists(), "a dry run writes nothing"
+    # A run at a point takes 2 settings of the station collections of the SWEB studies by default.
+    at_a_point = plan["point_settings"]
+    print("Rain: all of it enters the soil" if at_a_point["effective_rainfall"] == "none"
+          else f"Rain: reduced by the rule {at_a_point['effective_rainfall']}")
+    print(f"Dry bound: {at_a_point['dry_bound'].split('; record in')[0]}")
+    assert Path(plan["run_directory"]) == run_directory and run_directory.exists() == existed, "a dry run writes nothing"
 
     if tutorial_figures.matplotlib_is_available():
         figure = tutorial_figures.draw_points(
