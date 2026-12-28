@@ -17,7 +17,7 @@ pysweb.swb.preprocess(...)   # put rain, ET and soil on one grid and one calenda
 pysweb.swb.run(...)          # one step per day; returns the path of the output file
 ```
 
-- `pysweb --help` lists every command: the demonstration, the soil water balance, the ET module, the workflow for a real place, the plots, and the table of daily series at a station or a probe.
+- `pysweb --help` lists every command: the demonstration, the soil water balance, the ET module, the workflow for a real place, the plots, the table of daily series at a station or a probe, and the rerun of a released run from its files.
 - `pysweb workflow --config FILE` runs the whole chain for a square around any place or at a point, with inputs from Google Earth Engine.
 - Soil, rain, ET and weather can come from your own files in place of the global datasets.
 - The extras `plot` and `speed` add `matplotlib` for the figures and `numba` for a faster soil water balance.

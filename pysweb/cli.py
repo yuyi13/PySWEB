@@ -3,7 +3,7 @@ Script: cli.py
 Objective: Dispatch installed PySWEB commands to their package entry points.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-09-12
-Last updated: 2026-12-28
+Last updated: 2026-12-29
 Inputs: Command name and arguments for the selected workflow, demo or plot.
 Outputs: Command help or products from the selected package entry point.
 Usage: pysweb --help
@@ -29,6 +29,7 @@ COMMANDS = {
     "site-catalogue": ("pysweb.site_catalogue", "main", "Merge the Landsat scene catalogues of one station"),
     "point": ("pysweb.point_series", "main", "Write the daily series of an output at a point as a table"),
     "dry-bound": ("pysweb.aridity_bound", "main", "Write the dry bound of a place from its aridity index"),
+    "collection-rerun": ("pysweb.collection_rerun", "main", "Repeat a released run from its files, or give it another dry bound"),
     "time-series": ("pysweb.visualisation.plot_time_series", "main", "Plot time series of ET and soil moisture"),
     "heatmap": ("pysweb.visualisation.plot_heatmap", "main", "Plot daily soil moisture by depth with the water fluxes"),
 }

@@ -51,5 +51,6 @@ In SWEB, the requested ET and its transpiration share come from the ET module, w
 | Plot soil moisture by depth with the water fluxes | `pysweb heatmap` | `pysweb.visualisation.plot_heatmap.plot_heatmap()` |
 | Plot time series | `pysweb time-series` | `pysweb.visualisation.plot_time_series.main()` |
 | Write the daily series at a point as a table | `pysweb point` | `pysweb.point_series.write_point_series()` |
+| Compute a released run again from its files, or give it another dry bound | `pysweb collection-rerun` | `pysweb.collection_rerun.rerun()` |
 
 Every command explains its options with `pysweb <command> --help`.

@@ -1,0 +1,104 @@
+# Repeat a released run
+
+A SWEB data collection gives the daily soil moisture and water fluxes of a site together with what the soil water balance started from: daily rain, the requested evapotranspiration (ET), the vegetation index NDVI, the soil layers, and the settings of the run in the headers of the files. `pysweb collection-rerun` computes the balance again from these files, for 2 purposes:
+
+- **Check a release.** With the settings of the files, the command has to give back the released values.
+- **Change the dry bound.** The run is computed again with another limit to which the upper soil can dry, while rain, requested ET and soil stay as they are.
+
+The requested ET is an input here. It comes from Landsat images, which the files do not hold, so a change in the retrieval of ET needs the whole [workflow](workflows.md).
+
+The data collections of the SWEB papers are in preparation. This page will name their address when they are public.
+
+## The files of a run
+
+| File | Option | What the command takes from it |
+|---|---|---|
+| `SWEB_<site>_soil_moisture.nc` | `--soil-moisture` | The settings of the run (attributes that begin with `sweb_`), its first day (`run_start`), and the released soil moisture for the comparison |
+| `SWEB_<site>_water_fluxes.nc` | `--water-fluxes` | The released ET, transpiration, drainage and overflow for the comparison |
+| `SWEB_<site>_forcing.nc` | `--forcing` | Daily rain, requested ET and NDVI from the first day of the run |
+| `SWEB_<site>_soil_layers.nc` | `--soil-layers` | The hydraulic properties and the depths of the layers |
+
+The 4 files have to belong together. The command compares their sites, grids, layers, days and settings first, and it refuses a file with a setting that this version of PySWEB does not know, or of another formulation of the model.
+
+## Check a release
+
+Install the package with its compiled solver (`python -m pip install ".[speed]"`). Then:
+
+```bash
+pysweb collection-rerun \
+    --soil-moisture SWEB_<site>_soil_moisture.nc --water-fluxes SWEB_<site>_water_fluxes.nc \
+    --forcing SWEB_<site>_forcing.nc --soil-layers SWEB_<site>_soil_layers.nc \
+    --output-dir outputs/rerun --workers 4
+```
+
+The command computes every square of the grid, compares the new values with the released ones, and writes new files if they agree. With `--check-only` it computes 100 squares in every part of the grid (`--check-squares`) and writes the report alone.
+
+The files store whole numbers: soil moisture in steps of 0.0001 m³ m⁻³, NDVI in steps of 0.0001, and rain, requested ET and fluxes in steps of 0.001 mm. The released run had its inputs before this rounding, so a repeated value can differ by one step. After heavy rain on a wet soil, the rounding can also change the number of steps in which the solver passes a day, and the values then differ by more for a while. The comparison passes under 3 conditions:
+
+- The same values are missing in both, and the same days have a solution.
+- At most 1% of the values of each layer and each flux differ by more than one step.
+- The mean of each layer and each flux agrees within 0.05 steps.
+
+The mean is the sharp test. On 144 squares of each of 10 released runs, the rounding moved it by less than 0.005 steps, and a dry factor that was wrong by 0.0005 moved it by 0.12 steps or more ([the checks](validation.md)).
+
+## Another dry bound
+
+[The dry bound](swb-formulation.md) limits how far the upper 30 cm can dry. `pysweb dry-bound` writes the record of a bound that follows from the aridity index of a place, and the rerun takes this record:
+
+```bash
+pysweb dry-bound --name <site> --aridity-index 0.45 --output-dir outputs/bound
+pysweb collection-rerun \
+    --soil-moisture SWEB_<site>_soil_moisture.nc --water-fluxes SWEB_<site>_water_fluxes.nc \
+    --forcing SWEB_<site>_forcing.nc --soil-layers SWEB_<site>_soil_layers.nc \
+    --reference-file outputs/bound/reference.json --attributes texts.json \
+    --output-dir outputs/rule --workers 4
+```
+
+- **The name** is the one in the attribute `site` of the files. A record of another site is refused.
+- **The settings of the files come first.** They are tried on 100 squares in every part of the grid, and the new bound goes in where they give back the released values. A difference between the new and the released files then comes from the bound.
+- **Texts of the header.** A released file names the product behind its dry bound in texts such as `source` and `acknowledgement`. The command refuses to write a header that still names the former product, and it lists the attributes. `texts.json` holds their new texts as a JSON object, `{"source": "…", "acknowledgement": "…"}`; `null` removes an attribute. The settings, the site, the period and the checksums follow from the run, so they cannot be stated there.
+
+Some files ask for more:
+
+| Files | What they need |
+|---|---|
+| Site-calibrated mode (`mode = "calibrated"`) | Their site factors were fitted under the present dry bound and belong to it. A new bound goes in together with a new site calibration record, fitted under the new reference record (`--site-calibration-file`) |
+| Files with a label of their dry bound (`variant`), in the header and in the file names | The label of the new bound, `--variant LABEL` |
+| Thresholds from the wilting point (`sweb_extraction_threshold = "wilting-point"`) | These runs have no dry factor, so they take no reference record |
+
+## What is written
+
+| File | Content |
+|---|---|
+| `…_soil_moisture.nc`, `…_water_fluxes.nc` | The new values in the form of the released files: the same variables, days, grid, rounding and storage. The header holds the new settings, the identity of the record, the checksums of the 4 input files, and one more line in `history` |
+| `…_rerun.json`, or `…_check.json` with `--check-only` | Whether the run passed (`passed`) and why it did not (`problems`), the settings before and now, the comparison on the squares that were tried (`trial`), the change of every layer and flux over the whole grid (`change`), the largest error of the daily water balance, the squares without a solution, and the checksums of all files |
+
+New files receive their names after 4 checks:
+
+- the settings of the files give back the released values;
+- every square and every day with a solution in the released files has one in the new files;
+- the daily water balance of the new values closes within what their rounding can add up to, which is 0.1 mm for a profile of 1 m;
+- each file, read again, holds what was written.
+
+A run that fails or is stopped leaves no new file under a final name, and the released files are never replaced. Files of an earlier run in the same folder stay until a new run has passed.
+
+The exit status is 0 for a run that passed, 1 when one of the first 3 checks fails, and 2 for a request that does not fit the files. `--skip-existing` leaves a finished run of the same request as it is, so a list of sites can be started again after an interruption.
+
+## Time and memory
+
+A site of 170 by 170 squares with 28 years takes about 3 minutes with 4 workers on a laptop (Apple M3 Pro) and up to 8 GB of memory, estimated from one quarter of such a grid. Without `numba`, the interpreted solver takes over, which is about 100 times slower.
+
+## From Python
+
+```python
+import pysweb
+
+if __name__ == "__main__":
+    report = pysweb.collection_rerun.rerun(
+        soil_moisture="SWEB_<site>_soil_moisture.nc", water_fluxes="SWEB_<site>_water_fluxes.nc",
+        forcing="SWEB_<site>_forcing.nc", soil_layers="SWEB_<site>_soil_layers.nc",
+        output_dir="outputs/rerun", workers=4)
+    print(report["passed"], report["problems"])
+```
+
+Worker processes start afresh and read the script again, which is why the call stands under `if __name__ == "__main__":`. `pysweb.io.collection.RunFiles` opens the 4 files on their own and gives the settings, the days, the soil and the stored numbers of any part of the grid.

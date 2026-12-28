@@ -1,5 +1,14 @@
 # Changelog
 
+## A released run computed again from its files — 2026-12-29
+
+No equation and no default changes.
+
+- **`pysweb collection-rerun`** reads the 4 files of one run of a SWEB data collection (soil moisture, water fluxes, forcing, soil layers), takes the settings of the run from their headers, and computes the soil water balance again (`pysweb.collection_rerun.rerun`). With the settings of the files it has to give back the released values, within the rounding of the files. With another dry bound (`--reference-file`, a record of `pysweb dry-bound` or of GSSM1km) it first tries the settings of the files on 100 squares in every part of the grid, and the new bound goes in where they give back the released values. `docs/collection-rerun.md` describes the command.
+- **The new files** have the variables, days, grid, rounding and storage of the released ones. Their header names the new settings, the record behind them and the checksums of the files they come from, and a header that would still name the product of the former bound is refused. They receive their names after the comparison, a check of the daily water balance and a second reading.
+- **Site-calibrated files** take a new dry bound together with a new site calibration record, because the site factors belong to the bound under which they were fitted.
+- `pysweb.io.collection` opens the files of a run (`RunFiles`) and checks them against each other and against the formulation of the package: a file with a setting that this version does not know is refused.
+
 ## Rain of GSMaP and the aridity rule as the default dry bound — 2026-12-28
 
 Two defaults change by decision of Yi Yu (28 December 2026). A configuration that names its own reference record and its own precipitation file, as every station plan does, gives the results it gave; `docs/migration.md` says how other runs keep their former results.
