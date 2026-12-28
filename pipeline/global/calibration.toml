@@ -1,5 +1,7 @@
+# Configuration of a long SWEB run with a calibration: pysweb workflow --config calibration.toml
 # Illustrative Yanco configuration; set input locations and GEE project before execution.
 # Field capacity -> available actual 2013 -> score 2014-2020. No repeated years.
+# The years from 2021 are withheld from the fit (holdout_start).
 [run]
 name = "yanco_daily_2013_warmup"
 root = "outputs"

@@ -2,9 +2,9 @@
 """
 Script: test_gadi_allocation.py
 Objective: Verify bounded scheduler retries and rejection of insufficient allocations.
-Author: Yi Yu (with assistance from Codex)
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-23
-Last updated: 2026-10-23
+Last updated: 2026-12-28
 Inputs: Small synthetic scheduler reports; no PBS submissions or scientific data.
 Outputs: Unit assertions for resource verification and retained retry evidence.
 Usage: python tests/workflows/test_gadi_allocation.py
@@ -17,7 +17,7 @@ import json
 import tempfile
 import unittest
 
-PATH = Path(__file__).resolve().parents[2] / 'workflows/hpc/gadi/verify_allocation.py'
+PATH = Path(__file__).resolve().parents[2] / 'pipeline/stations/hpc/gadi/verify_allocation.py'
 SPEC = importlib.util.spec_from_file_location('verify_allocation', PATH)
 MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)

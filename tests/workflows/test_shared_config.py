@@ -1,10 +1,10 @@
 """
 Script: test_shared_config.py
 Objective: Verify one shared configuration controls calibration and simulation paths.
-Author: Yi Yu (with assistance from Codex)
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-09-12
-Last updated: 2026-10-17
-Inputs: Example workflow TOML, temporary configurations and monkeypatched package APIs.
+Last updated: 2026-12-28
+Inputs: The workflow TOML of tests/fixtures, temporary configurations and monkeypatched package APIs.
 Outputs: Regression assertions.
 Usage: python -m pytest tests/workflows/test_shared_config.py
 Dependencies: pytest; pysweb
@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def test_shared_windows_reference_and_calibration_parameters(monkeypatch, tmp_path):
     import pysweb
-    config = load_config(ROOT / "examples/workflow.toml")
+    config = load_config(ROOT / "tests/fixtures/workflow.toml")
     config["run"].update(root=str(tmp_path), state_timing="end", grid_mode="legacy", resolution=0.00025)
     config["calibration"].update(enabled=True, start="2023-12-01", end="2023-12-31")
     config["model"].update(drainage_slope=0.2, use_ndvi_root_depth=True)
@@ -59,7 +59,7 @@ def test_shared_windows_reference_and_calibration_parameters(monkeypatch, tmp_pa
 def test_config_rejects_unknown_options_before_execution(tmp_path):
     config = tmp_path / "bad.toml"
     config.write_text(
-        (ROOT / "examples/workflow.toml").read_text() + "\nunknown_typo = 1\n"
+        (ROOT / "tests/fixtures/workflow.toml").read_text() + "\nunknown_typo = 1\n"
     )
     with pytest.raises(ValueError, match="Unknown ssebop settings"):
         load_config(config)

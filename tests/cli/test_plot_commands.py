@@ -1,77 +1,58 @@
 #!/usr/bin/env python3
 """
-Script: test_6_plot_results.py
-Objective: Verify the Step 6 plotting workflow dispatches to package visualisation entrypoints.
-Author: Yi Yu (with assistance from Codex)
+Script: test_plot_commands.py
+Objective: Verify that `pysweb heatmap` and `pysweb time-series` reach the plotting modules with their arguments.
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-05-03
-Last updated: 2026-05-03
-Inputs: Workflow script imports and subprocess CLI help invocations.
+Last updated: 2026-12-28
+Inputs: Command-line arguments supplied by pytest; a child interpreter for the help texts.
 Outputs: Test assertions.
-Usage: python -m pytest tests/workflows/test_6_plot_results.py
+Usage: python -m pytest tests/cli/test_plot_commands.py
 Dependencies: pytest; pysweb
 """
-from __future__ import annotations
 
-import importlib.util
+import os
 from pathlib import Path
 import subprocess
 import sys
 
 import pytest
 
+from pysweb import cli
+from pysweb.visualisation import plot_heatmap, plot_time_series
+
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = ROOT / "workflows" / "6_plot_results.py"
 
 
-def load_workflow_module():
-    spec = importlib.util.spec_from_file_location("workflow_6_plot_results", SCRIPT)
-    module = importlib.util.module_from_spec(spec)
-
-    assert spec is not None
-    assert spec.loader is not None
-
-    spec.loader.exec_module(module)
-    return module
-
-
-@pytest.mark.parametrize(
-    "command",
-    [
-        [sys.executable, str(SCRIPT), "--help"],
-        [sys.executable, str(SCRIPT), "heatmap", "--help"],
-        [sys.executable, str(SCRIPT), "time-series", "--help"],
-    ],
-)
-def test_plot_results_help_exits_cleanly(command):
+@pytest.mark.parametrize("command", ["heatmap", "time-series"])
+def test_plot_help_exits_cleanly(command, tmp_path):
+    # The child runs outside the checkout and imports the package of this repository.
+    environment = {**os.environ, "PYTHONPATH": str(ROOT), "MPLBACKEND": "Agg"}
     result = subprocess.run(
-        command,
-        cwd=ROOT,
+        [sys.executable, "-m", "pysweb", command, "--help"],
+        cwd=tmp_path,
+        env=environment,
         capture_output=True,
         text=True,
         check=False,
     )
 
     assert result.returncode == 0
-    assert "usage:" in result.stdout.lower()
+    assert f"usage: pysweb {command}" in result.stdout
     assert result.stderr == ""
 
 
-def test_plot_results_forwards_heatmap_args(monkeypatch):
-    module = load_workflow_module()
+def test_heatmap_command_forwards_its_arguments(monkeypatch):
     calls = []
+    monkeypatch.setattr(plot_heatmap, "main", lambda argv=None: calls.append(("heatmap", argv)))
 
-    monkeypatch.setattr(module.plot_heatmap, "main", lambda argv=None: calls.append(("heatmap", argv)))
-
-    assert module.main(["heatmap", "--domain-mean", "--output", "plot.png"]) == 0
+    assert cli.main(["heatmap", "--domain-mean", "--output", "plot.png"]) is None
     assert calls == [("heatmap", ["--domain-mean", "--output", "plot.png"])]
 
 
-def test_plot_results_forwards_time_series_args(monkeypatch):
-    module = load_workflow_module()
+def test_time_series_command_forwards_its_arguments(monkeypatch):
     calls = []
+    monkeypatch.setattr(plot_time_series, "main", lambda argv=None: calls.append(("time-series", argv)))
 
-    monkeypatch.setattr(module.plot_time_series, "main", lambda argv=None: calls.append(("time-series", argv)))
-
-    assert module.main(["time-series", "--output", "plot.png"]) == 0
+    assert cli.main(["time-series", "--output", "plot.png"]) is None
     assert calls == [("time-series", ["--output", "plot.png"])]
-

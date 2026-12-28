@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """
-Script: test_3_sweb_preprocess_inputs.py
-Objective: Verify Workflow 3 delegates to the package-owned SWB preprocess CLI surface.
-Author: Yi Yu (with assistance from Codex)
+Script: test_swb_preprocess.py
+Objective: Verify the command-line contract of `pysweb swb-preprocess` (pysweb.swb.preprocess).
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-04-19
-Last updated: 2026-09-12
-Inputs: Pytest execution against the workflow wrapper module.
+Last updated: 2026-12-28
+Inputs: Command-line arguments supplied by pytest.
 Outputs: Regression coverage for help text and forwarded preprocess arguments.
-Usage: python -m pytest tests/workflows/test_3_sweb_preprocess_inputs.py
+Usage: python -m pytest tests/cli/test_swb_preprocess.py
 Dependencies: pytest; pysweb
 """
-from importlib import util
+from importlib import import_module
 from pathlib import Path
 import sys
 
@@ -22,17 +22,12 @@ if str(ROOT) not in sys.path:
 
 
 def _load_workflow_module():
-    workflow_path = ROOT / "workflows" / "3_sweb_preprocess_inputs.py"
-    spec = util.spec_from_file_location("sweb_preprocess_workflow", workflow_path)
-    module = util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(module)
-    return module
+    return import_module("pysweb.swb.preprocess")
 
 
 def test_workflow_help_documents_soil_source_backend_contract(monkeypatch, capsys):
     workflow_module = _load_workflow_module()
-    monkeypatch.setattr(sys, "argv", ["3_sweb_preprocess_inputs.py", "--help"])
+    monkeypatch.setattr(sys, "argv", ["pysweb swb-preprocess", "--help"])
 
     with pytest.raises(SystemExit) as exc:
         workflow_module.main()
@@ -62,7 +57,7 @@ def test_workflow_main_forwards_to_package_preprocess(monkeypatch):
         sys,
         "argv",
         [
-            "3_sweb_preprocess_inputs.py",
+            "pysweb swb-preprocess",
             "--date-range", "2024-01-01", "2024-01-03",
             "--extent", "148.0", "-35.5", "148.1", "-35.4",
             "--sm-res", "0.01",

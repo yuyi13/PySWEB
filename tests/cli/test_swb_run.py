@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """
-Script: test_5_sweb_run_model.py
-Objective: Verify the Workflow 5 CLI wrapper stays thin while exposing the package-owned SWB run parser and dispatcher.
-Author: Yi Yu (with assistance from Codex)
+Script: test_swb_run.py
+Objective: Verify the command-line contract of `pysweb swb-run` (pysweb.swb.run).
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-04-17
-Last updated: 2026-10-11
-Inputs: Workflow module imports and CLI-like argv lists supplied by pytest.
+Last updated: 2026-12-28
+Inputs: Command-line arguments supplied by pytest.
 Outputs: Test assertions.
-Usage: python -m pytest tests/workflows/test_5_sweb_run_model.py
+Usage: python -m pytest tests/cli/test_swb_run.py
 Dependencies: pytest; pysweb
 """
-from importlib import util
+from importlib import import_module
 from pathlib import Path
 import sys
 
@@ -21,12 +21,7 @@ if str(ROOT) not in sys.path:
 
 
 def _load_workflow_module():
-    workflow_path = Path(__file__).resolve().parents[2] / "workflows" / "5_sweb_run_model.py"
-    spec = util.spec_from_file_location("sweb_run_model_workflow", workflow_path)
-    module = util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(module)
-    return module
+    return import_module("pysweb.swb.run")
 
 
 def test_workflow_build_parser_exposes_core_run_arguments():

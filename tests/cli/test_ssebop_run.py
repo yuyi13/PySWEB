@@ -1,19 +1,18 @@
 #!/usr/bin/env python3
 """
-Script: test_2_ssebop_run_model.py
-Objective: Verify meteorology path resolution and workflow bootstrap behavior for the SSEBop runner.
-Author: Yi Yu (with assistance from Codex)
+Script: test_ssebop_run.py
+Objective: Verify meteorology path resolution and the command-line contract of `pysweb ssebop-run` (pysweb.ssebop.cli_run).
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-04-16
-Last updated: 2026-09-12
-Inputs: Temporary paths, helper-module imports, and workflow CLI invocations.
+Last updated: 2026-12-28
+Inputs: Temporary paths and command-line arguments supplied by pytest.
 Outputs: Test assertions.
-Usage: python -m pytest tests/workflows/test_2_ssebop_run_model.py
+Usage: python -m pytest tests/cli/test_ssebop_run.py
 Dependencies: pytest; pysweb
 """
-from importlib import util
+from importlib import import_module
 from pathlib import Path
 import sys
-import types
 
 import pytest
 
@@ -106,48 +105,13 @@ def test_default_variable_inference_handles_era5land_and_silo_names():
 
 
 def _load_workflow_module(monkeypatch):
-    original_yaml = sys.modules.get("yaml")
-    original_scipy = sys.modules.get("scipy")
-    original_scipy_signal = sys.modules.get("scipy.signal")
-
-    fake_yaml = types.ModuleType("yaml")
-    fake_yaml.safe_load = lambda _: {}
-    monkeypatch.setitem(sys.modules, "yaml", fake_yaml)
-
-    fake_scipy = types.ModuleType("scipy")
-    fake_scipy_signal = types.ModuleType("scipy.signal")
-    fake_scipy_signal.savgol_filter = lambda *args, **kwargs: None
-    fake_scipy.__spec__ = util.spec_from_loader("scipy", loader=None)
-    fake_scipy_signal.__spec__ = util.spec_from_loader("scipy.signal", loader=None)
-    fake_scipy.signal = fake_scipy_signal
-    monkeypatch.setitem(sys.modules, "scipy", fake_scipy)
-    monkeypatch.setitem(sys.modules, "scipy.signal", fake_scipy_signal)
-
-    workflow_path = Path(__file__).resolve().parents[2] / "workflows" / "2_ssebop_run_model.py"
-    spec = util.spec_from_file_location("ssebop_run_model_workflow", workflow_path)
-    module = util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(module)
-
-    if original_yaml is None:
-        monkeypatch.delitem(sys.modules, "yaml", raising=False)
-    else:
-        monkeypatch.setitem(sys.modules, "yaml", original_yaml)
-    if original_scipy is None:
-        monkeypatch.delitem(sys.modules, "scipy", raising=False)
-    else:
-        monkeypatch.setitem(sys.modules, "scipy", original_scipy)
-    if original_scipy_signal is None:
-        monkeypatch.delitem(sys.modules, "scipy.signal", raising=False)
-    else:
-        monkeypatch.setitem(sys.modules, "scipy.signal", original_scipy_signal)
-    return module
+    return import_module("pysweb.ssebop.cli_run")
 
 
-def test_workflow_help_includes_met_dir_and_bootstraps_project_root(monkeypatch, capsys):
+def test_help_includes_met_dir(monkeypatch, capsys):
     workflow_module = _load_workflow_module(monkeypatch)
     assert hasattr(workflow_module, "build_parser")
-    monkeypatch.setattr(sys, "argv", ["2_ssebop_run_model.py", "--help"])
+    monkeypatch.setattr(sys, "argv", ["pysweb ssebop-run", "--help"])
 
     with pytest.raises(SystemExit) as exc:
         workflow_module.main()
@@ -160,7 +124,7 @@ def test_workflow_help_includes_met_dir_and_bootstraps_project_root(monkeypatch,
 
 def test_workflow_help_includes_tcold_fano_options(monkeypatch, capsys):
     workflow_module = _load_workflow_module(monkeypatch)
-    monkeypatch.setattr(sys, "argv", ["2_ssebop_run_model.py", "--help"])
+    monkeypatch.setattr(sys, "argv", ["pysweb ssebop-run", "--help"])
 
     with pytest.raises(SystemExit) as exc:
         workflow_module.main()
@@ -184,7 +148,7 @@ def test_workflow_main_forwards_parsed_args_to_package_run(monkeypatch):
         sys,
         "argv",
         [
-            "2_ssebop_run_model.py",
+            "pysweb ssebop-run",
             "--date-range",
             "2024-01-01 to 2024-01-03",
             "--landsat-dir",
@@ -223,7 +187,7 @@ def test_workflow_main_forwards_tcold_fano_args(monkeypatch):
         sys,
         "argv",
         [
-            "2_ssebop_run_model.py",
+            "pysweb ssebop-run",
             "--date-range",
             "2024-01-01 to 2024-01-03",
             "--landsat-dir",

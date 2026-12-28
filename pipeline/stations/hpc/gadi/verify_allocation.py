@@ -2,12 +2,12 @@
 """
 Script: verify_allocation.py
 Objective: Retry transient scheduler lookups while requiring verified allocation limits.
-Author: Yi Yu (with assistance from Codex)
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-23
-Last updated: 2026-10-23
+Last updated: 2026-12-28
 Inputs: Resource helper, required PBS limits and declared storage mounts.
 Outputs: Preserved resource-check attempts and a verified final resource report.
-Usage: python verify_allocation.py --helper PATH --output PATH --ncpus N --memory-gib N --jobfs-gib N --storage MOUNT
+Usage: python pipeline/stations/hpc/gadi/verify_allocation.py --helper PATH --output PATH --ncpus N --memory-gib N --jobfs-gib N --storage MOUNT
 Dependencies: Python standard library; configured Gadi resource helper.
 """
 from pathlib import Path
@@ -51,7 +51,7 @@ def verify(helper, output, *, ncpus, memory_gib, jobfs_gib, storage,
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description='Check that the PBS job holds the requested processors, memory, job storage and storage mounts, and retry a scheduler lookup that times out.')
     parser.add_argument('--helper', required=True)
     parser.add_argument('--output', required=True)
     parser.add_argument('--ncpus', required=True, type=int)

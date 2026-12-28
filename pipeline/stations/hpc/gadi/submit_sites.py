@@ -2,12 +2,12 @@
 """
 Script: submit_sites.py
 Objective: Plan or submit independent site jobs with only same-site acquisition prerequisites.
-Author: Yi Yu (with assistance from Codex)
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-23
-Last updated: 2026-10-23
+Last updated: 2026-12-28
 Inputs: Frozen cohort, site plans, execution JSON and a coordinator-owned submission ledger.
 Outputs: Explicit PBS scripts, dry-run plans and append-preserving submission records.
-Usage: python workflows/hpc/gadi/submit_sites.py --execution execution.json --sites SITE [--submit]
+Usage: python pipeline/stations/hpc/gadi/submit_sites.py --execution execution.json --sites SITE [--submit]
 Dependencies: Python standard library, POSIX locks; PBS commands only for submission.
 """
 from pathlib import Path
@@ -78,8 +78,13 @@ mkdir "$PBS_JOBFS/source"
 tar -xzf "$SWEB_SOURCE" -C "$PBS_JOBFS/source"
 export PYTHONPATH="$PBS_JOBFS/source"
 cd "$PBS_JOBFS/source"
-"$SWEB_PYTHON" workflows/hpc/gadi/verify_allocation.py --helper {quote(execution['resource_helper'])} --output "$SWEB_RESOURCE_FILE" --ncpus {resources['ncpus']} --memory-gib {resources['mem_gib']} --jobfs-gib {resources['jobfs_gib']} --storage {' '.join(quote(mount) for mount in mounts)}
-"$SWEB_PYTHON" workflows/run_site.py --plan "$SWEB_PLAN" --stages {stage} 2>&1 | tee "$SWEB_SITE_LOGS/${{PBS_JOBID}}.stages.log"
+# The adapter and the source archive have to come from the same commit.
+if [ ! -f pipeline/stations/hpc/gadi/verify_allocation.py ]; then
+  echo "The source archive predates the pipeline/ layout: submit it with its own adapter, workflows/hpc/gadi/submit_sites.py" >&2
+  exit 2
+fi
+"$SWEB_PYTHON" pipeline/stations/hpc/gadi/verify_allocation.py --helper {quote(execution['resource_helper'])} --output "$SWEB_RESOURCE_FILE" --ncpus {resources['ncpus']} --memory-gib {resources['mem_gib']} --jobfs-gib {resources['jobfs_gib']} --storage {' '.join(quote(mount) for mount in mounts)}
+"$SWEB_PYTHON" -m pysweb site --plan "$SWEB_PLAN" --stages {stage} 2>&1 | tee "$SWEB_SITE_LOGS/${{PBS_JOBID}}.stages.log"
 '''
 
 
@@ -182,10 +187,10 @@ def submit(execution, sites, execute=False):
 
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--execution',required=True)
-    p.add_argument('--sites',nargs='+',required=True)
-    p.add_argument('--submit',action='store_true')
+    p=argparse.ArgumentParser(description='Plan or submit the PBS jobs of selected stations on Gadi. Without --submit, only the job scripts and submission_plan.json are written.')
+    p.add_argument('--execution',required=True,help='Execution settings (JSON): cohort, site plans, project, storage, interpreter, source archive and resources')
+    p.add_argument('--sites',nargs='+',required=True,help='Station names of the frozen cohort')
+    p.add_argument('--submit',action='store_true',help='Submit the jobs; the default writes the scripts only')
     args=p.parse_args()
     execution=json.loads(Path(args.execution).read_text())
     submit(execution,args.sites,args.submit)

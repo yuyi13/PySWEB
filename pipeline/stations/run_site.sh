@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
 # Script: run_site.sh
-# Objective: Run the same configured site stages locally without scheduler dependencies.
-# Author: Yi Yu (with assistance from Codex)
+# Objective: Run the stages of one station on this machine, with one thread per process and without a scheduler.
+# Author: Yi Yu (with assistance from Codex and Claude)
 # Created: 2026-10-23
-# Last updated: 2026-10-23
-# Inputs: SWEB_PYTHON (optional), site plan and stage arguments.
+# Last updated: 2026-12-28
+# Inputs: SWEB_PYTHON (optional interpreter), and the site plan and stage arguments of `pysweb site`.
 # Outputs: Site products and stage receipts.
-# Usage: bash workflows/local/run_site.sh --plan site.json --stages all
-# Requirements: Bash, POSIX host and installed PySWEB scientific dependencies.
+# Usage: bash pipeline/stations/run_site.sh --plan site.json --stages all
+# Requirements: Bash, a POSIX host and a Python interpreter with the dependencies of PySWEB.
 set -euo pipefail
-SWEB_SCRIPT_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+SWEB_REPOSITORY=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1 NUMBA_NUM_THREADS=1
 export MPLBACKEND=Agg PYTHONDONTWRITEBYTECODE=1
-exec "${SWEB_PYTHON:-python3}" "$SWEB_SCRIPT_ROOT/run_site.py" "$@"
+# The package of this checkout runs, whether or not PySWEB is installed.
+export PYTHONPATH="${SWEB_REPOSITORY}${PYTHONPATH:+:${PYTHONPATH}}"
+exec "${SWEB_PYTHON:-python3}" -m pysweb site "$@"

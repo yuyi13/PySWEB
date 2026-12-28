@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """
-Script: test_1_ssebop_prepare_inputs.py
-Objective: Verify the unified SSEBop prepare-inputs workflow exposes the package-backed CLI contract.
-Author: Yi Yu (with assistance from Codex)
+Script: test_ssebop_prepare.py
+Objective: Verify the command-line contract of `pysweb ssebop-prepare` (pysweb.ssebop.cli_prepare).
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-04-17
-Last updated: 2026-09-12
-Inputs: Workflow module imports and CLI arguments supplied by pytest.
+Last updated: 2026-12-28
+Inputs: Command-line arguments supplied by pytest.
 Outputs: Test assertions.
-Usage: python -m pytest tests/workflows/test_1_ssebop_prepare_inputs.py
+Usage: python -m pytest tests/cli/test_ssebop_prepare.py
 Dependencies: pytest; pysweb
 """
-from importlib import util
+from importlib import import_module
 from pathlib import Path
 import sys
 
@@ -23,11 +23,7 @@ if str(ROOT) not in sys.path:
 
 
 def test_unified_first_step_cli_exposes_met_source():
-    workflow_path = Path(__file__).resolve().parents[2] / "workflows" / "1_ssebop_prepare_inputs.py"
-    spec = util.spec_from_file_location("ssebop_prepare_inputs_workflow", workflow_path)
-    module = util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(module)
+    module = import_module("pysweb.ssebop.cli_prepare")
 
     parser = module.build_parser()
     args = parser.parse_args(
@@ -49,11 +45,7 @@ def test_unified_first_step_cli_exposes_met_source():
 
 
 def test_unified_first_step_cli_rejects_unwired_met_source():
-    workflow_path = Path(__file__).resolve().parents[2] / "workflows" / "1_ssebop_prepare_inputs.py"
-    spec = util.spec_from_file_location("ssebop_prepare_inputs_workflow", workflow_path)
-    module = util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(module)
+    module = import_module("pysweb.ssebop.cli_prepare")
 
     parser = module.build_parser()
 
@@ -70,11 +62,7 @@ def test_unified_first_step_cli_rejects_unwired_met_source():
 
 
 def test_unified_first_step_cli_calls_package_api(monkeypatch, tmp_path: Path):
-    workflow_path = Path(__file__).resolve().parents[2] / "workflows" / "1_ssebop_prepare_inputs.py"
-    spec = util.spec_from_file_location("ssebop_prepare_inputs_workflow", workflow_path)
-    module = util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(module)
+    module = import_module("pysweb.ssebop.cli_prepare")
 
     recorded = {}
     from pysweb.ssebop import cli_prepare
@@ -103,11 +91,7 @@ def test_unified_first_step_cli_calls_package_api(monkeypatch, tmp_path: Path):
 
 
 def test_unified_first_step_cli_requires_gee_project():
-    workflow_path = Path(__file__).resolve().parents[2] / "workflows" / "1_ssebop_prepare_inputs.py"
-    spec = util.spec_from_file_location("ssebop_prepare_inputs_workflow", workflow_path)
-    module = util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(module)
+    module = import_module("pysweb.ssebop.cli_prepare")
 
     parser = module.build_parser()
 
@@ -123,11 +107,7 @@ def test_unified_first_step_cli_requires_gee_project():
 
 
 def test_unified_first_step_cli_rejects_blank_gee_project(monkeypatch, tmp_path: Path):
-    workflow_path = Path(__file__).resolve().parents[2] / "workflows" / "1_ssebop_prepare_inputs.py"
-    spec = util.spec_from_file_location("ssebop_prepare_inputs_workflow", workflow_path)
-    module = util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(module)
+    module = import_module("pysweb.ssebop.cli_prepare")
 
     recorded = {}
     from pysweb.ssebop import cli_prepare

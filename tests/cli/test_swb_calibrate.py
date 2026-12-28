@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """
-Script: test_4_sweb_calib_domain.py
-Objective: Verify Workflow 4 remains a thin wrapper around the package-owned SWB calibration entry points.
-Author: Yi Yu (with assistance from Codex)
+Script: test_swb_calibrate.py
+Objective: Verify the command-line contract of `pysweb swb-calibrate` (pysweb.swb.calibrate).
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-04-19
-Last updated: 2026-09-12
-Inputs: Workflow module loading and monkeypatched calibration dispatch under pytest.
+Last updated: 2026-12-28
+Inputs: Command-line arguments and a monkeypatched calibration under pytest.
 Outputs: Test assertions.
-Usage: python -m pytest tests/workflows/test_4_sweb_calib_domain.py
+Usage: python -m pytest tests/cli/test_swb_calibrate.py
 Dependencies: pytest; pysweb
 """
-from importlib import util
+from importlib import import_module
 from pathlib import Path
 import sys
 
@@ -22,12 +22,7 @@ if str(ROOT) not in sys.path:
 
 
 def _load_workflow_module():
-    workflow_path = ROOT / "workflows" / "4_sweb_calib_domain.py"
-    spec = util.spec_from_file_location("sweb_calibrate_workflow", workflow_path)
-    module = util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(module)
-    return module
+    return import_module("pysweb.swb.calibrate")
 
 
 def test_workflow_main_forwards_reference_ssm_args(monkeypatch):
@@ -42,7 +37,7 @@ def test_workflow_main_forwards_reference_ssm_args(monkeypatch):
         sys,
         "argv",
         [
-            "4_sweb_calib_domain.py",
+            "pysweb swb-calibrate",
             "--effective-precip", "/tmp/effective.nc",
             "--et", "/tmp/et.nc",
             "--t", "/tmp/t.nc",

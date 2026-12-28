@@ -1,24 +1,28 @@
-# Paths resolve relative to this file. Edit for your study before online execution.
+# Configuration of a SWEB run for one place: pysweb workflow --config workflow.toml
+# Copy this file, set the place, the period and your Earth Engine project, and
+# check it first with --dry-run. Paths resolve from the folder of this file.
+
 [run]
-name = "north_wagga"
-root = "outputs"
+name = "narrabri"            # Folder of the run, below root.
+root = "outputs"             # Git ignores every outputs/ folder.
 start = "2024-01-01"
 end = "2024-01-31"
-center = [147.25, -35.05] # Default 5100 m square: 170 x 170 native 30 m pixels.
-# chip_size_m = 5100      # Override with another positive multiple of 30 m.
+center = [149.88, -30.26]    # Longitude and latitude: the Narrabri University Farm, New South Wales.
+# The run covers a square of 5100 m around the centre: 170 x 170 squares of 30 m.
+# chip_size_m = 5100         # Another positive multiple of 30 m.
 # For a historical run, select its first supported date in 2013 or later.
 # If start is in 2013, calibration starts on 2014-01-01 unless explicitly set.
 # One daily SWB update; physical FC start; available 2013 is warm-up only.
 # Repeated spin-up is disabled by default; enable it with [spinup] enabled = true.
 grid_mode = "native"
-sensors = ["LC08", "LC09"] # Add "LT05", "LE07" explicitly when needed.
-processing_buffer_m = 14400 # FANO regional neighbourhood; verify padding sensitivity.
+sensors = ["LC08", "LC09"]   # Add "LT05", "LE07" explicitly when needed.
+processing_buffer_m = 14400  # FANO regional neighbourhood; verify padding sensitivity.
 workers = 1
 gee_project = "your-gee-project"
 state_timing = "start"
 
 [soil]
-source = "openlandmap"
+source = "openlandmap"       # Or "custom" with your own soil: see custom-soil.toml.
 
 [calibration]
 enabled = false
