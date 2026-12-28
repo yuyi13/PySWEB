@@ -17,6 +17,7 @@ import sys
 from types import SimpleNamespace
 
 import numpy as np
+import pandas as pd
 import pytest
 from rasterio import Affine
 
@@ -101,6 +102,9 @@ def test_a_request_takes_the_squares_that_touch_the_place_and_one_more_on_every_
         ([0., 0., float("nan"), 1.], STAND_IN_BAND, "west, south, east, north"),
         ([0., 0., 1., 1.], dict(STAND_IN_BAND, crs="EPSG:3857"), "not the one that this module reads"),
         ([0., 0., 1., 1.], dict(STAND_IN_BAND, crs_transform=[STEP, 0, -180, 0, STEP, -90]), "not the one that this module reads"),
+        ([0., 0., 1., 1.], dict(STAND_IN_BAND, crs_transform=[-STEP, 0, 180, 0, -STEP, 90]), "not the one that this module reads"),
+        ([0., 0., 1., 1.], dict(STAND_IN_BAND, crs_transform=[STEP, 1e-4, -180, 0, -STEP, 90]), "not the one that this module reads"),
+        ([0., 0., 1., 1.], dict(STAND_IN_BAND, crs_transform=[STEP, 0, -180, 1e-4, -STEP, 90]), "not the one that this module reads"),
     ],
 )
 def test_a_place_outside_the_product_or_another_grid_is_refused(extent, band, message):
@@ -111,8 +115,9 @@ def test_a_place_outside_the_product_or_another_grid_is_refused(extent, band, me
 class Service:
     """Earth Engine as far as the module asks it: the description of the image and its numbers on a grid."""
 
-    def __init__(self, stored=stored_numbers, band=STAND_IN_BAND, faults=0, fault=None, shape=None):
+    def __init__(self, stored=stored_numbers, band=STAND_IN_BAND, faults=0, fault=None, shape=None, description_faults=0):
         self.stored, self.band, self.faults, self.shape = stored, band, faults, shape
+        self.description_faults = description_faults
         self.fault = fault if fault is not None else RuntimeError("503 Service Unavailable")
         self.assets, self.requests, self.descriptions, self.filled, self.named = [], [], 0, [], []
         self.data = SimpleNamespace(computePixels=self.pixels)
@@ -139,6 +144,9 @@ class Service:
 
             def getInfo(self):
                 service.descriptions += 1
+                if service.description_faults > 0:
+                    service.description_faults -= 1
+                    raise service.fault
                 return dict(bands=[dict(service.band)])
 
         return Image()
@@ -193,27 +201,43 @@ def test_the_read_asks_the_squares_of_the_product_itself_and_a_square_without_a_
     # The coordinates are the centres of the squares.
     np.testing.assert_allclose(squares.x.values, -180 + (column - 1 + np.arange(3) + .5) * STEP, rtol=0, atol=1e-12)
     np.testing.assert_allclose(squares.y.values, 90 - (row - 1 + np.arange(3) + .5) * STEP, rtol=0, atol=1e-12)
+    # A stored 0 is an index of 0, the driest place, and no missing value.
+    earth_engine.install(stored=lambda rows, columns: np.where((rows == row) & (columns == column), 0, stored_numbers(rows, columns)))
+    driest = read_from_earth_engine([149.88, -30.26, 149.88, -30.26], "test-project")
+    assert float(driest.values[1, 1]) == 0. and np.isfinite(driest.values).all()
+    assert index_at(driest, point=[149.88, -30.26])[0] == 0.
     # The largest stored number stands for an index of 6.5535 and more.
     assert float(read_from_earth_engine([9., 55., 9., 55.], "test-project").max()) < 6.5535
     earth_engine.install(stored=lambda rows, columns: np.full(np.shape(rows), 65535))
     assert float(read_from_earth_engine([9., 55., 9., 55.], "test-project").max()) == 6.5535
 
 
-def test_a_request_is_asked_again_after_a_fault_of_the_service_and_no_more_than_4_times(earth_engine):
-    service = earth_engine.install(faults=3)
+class ServiceRefusal(Exception):
+    """A fault as Earth Engine raises it: a class of its own, and no ValueError."""
+
+
+@pytest.mark.parametrize("fault", [RuntimeError("503 Service Unavailable"), ConnectionError("connection reset"),
+                                   ServiceRefusal("Too many concurrent aggregations")])
+def test_a_request_is_asked_again_after_a_fault_and_no_more_than_4_times(earth_engine, fault):
+    """Earth Engine does not tell a fault of the service from one of the request, so every fault is asked again."""
+    service = earth_engine.install(faults=3, fault=fault)
     assert read_from_earth_engine([9., 55., 9., 55.], "test-project").shape == (3, 3)
     assert len(service.requests) == 4 and earth_engine.pauses == [20, 40, 60]
     earth_engine.pauses.clear()
-    service = earth_engine.install(faults=4)
-    with pytest.raises(RuntimeError, match="503 Service Unavailable"):
+    service = earth_engine.install(faults=4, fault=fault)
+    with pytest.raises(type(fault), match=str(fault)):
         read_from_earth_engine([9., 55., 9., 55.], "test-project")
     assert len(service.requests) == 4 and earth_engine.pauses == [20, 40, 60]
-    # A refusal that asking again cannot mend is passed on at once.
+    # The description of the image is a request as well.
     earth_engine.pauses.clear()
-    service = earth_engine.install(faults=1, fault=ValueError("Image.load: asset not found"))
-    with pytest.raises(ValueError, match="asset not found"):
+    service = earth_engine.install(description_faults=2, fault=fault)
+    assert read_from_earth_engine([9., 55., 9., 55.], "test-project").shape == (3, 3)
+    assert service.descriptions == 3 and len(service.requests) == 1 and earth_engine.pauses == [20, 40]
+    earth_engine.pauses.clear()
+    service = earth_engine.install(description_faults=4, fault=fault)
+    with pytest.raises(type(fault), match=str(fault)):
         read_from_earth_engine([9., 55., 9., 55.], "test-project")
-    assert len(service.requests) == 1 and earth_engine.pauses == []
+    assert service.descriptions == 4 and service.requests == [] and earth_engine.pauses == [20, 40, 60]
 
 
 def test_an_answer_on_another_grid_than_was_asked_for_is_refused(earth_engine):
@@ -269,13 +293,19 @@ def test_the_index_over_an_area_is_the_mean_of_the_squares_that_the_area_touches
     row, column = square_of(squares.x.values[0], squares.y.values[0])
     numbers = np.array([stored_numbers(row + r, column + c) for r, c in touched]) / 10000.
     index, support = index_at(squares, grid=grid)
-    assert index == pytest.approx(numbers.mean(), abs=1e-12)
+    # The mean is rounded to 6 decimals, so that it is one number on every machine.
+    assert index == round(float(numbers.mean()), 6) and index == pytest.approx(numbers.mean(), abs=5e-7)
     assert support == dict(squares=len(touched), squares_with_a_value=len(touched), lowest_index=numbers.min(), highest_index=numbers.max())
     # Squares without a value are left out of the mean and counted.
     first = touched[0]
     lost = field(lambda rows, columns: np.where((rows == row + first[0]) & (columns == column + first[1]), -1, stored_numbers(rows, columns)))(extent, None)
     index, support = index_at(lost, grid=grid)
-    assert index == pytest.approx(numbers[1:].mean(), abs=1e-12) and (support["squares"], support["squares_with_a_value"]) == (len(touched), len(touched) - 1)
+    assert index == round(float(numbers[1:].mean()), 6) and (support["squares"], support["squares_with_a_value"]) == (len(touched), len(touched) - 1)
+    # A point on that square has no index: the squares beside it are no answer for it.
+    centre = [-180 + (column + first[1] + .5) * STEP, 90 - (row + first[0] + .5) * STEP]
+    with pytest.raises(ValueError, match="has no value there, as over the sea"):
+        index_at(lost, point=centre)
+    assert index_at(squares, point=centre)[0] == numbers[0]
     sea = field(lambda rows, columns: np.full(np.shape(rows), -1))(extent, None)
     for place in (dict(grid=grid), dict(point=[float(sea.x[2]), float(sea.y[2])])):
         with pytest.raises(ValueError, match="has no value there, as over the sea"):
@@ -317,6 +347,12 @@ def test_a_stated_index_gives_the_record_without_a_request(tmp_path, product):
         with pytest.raises(ValueError, match="number of 0 or more"):
             derive(tmp_path / "refused", name="farm", aridity_index=index)
     assert not (tmp_path / "refused").exists()
+    # An index of 0 is a stated index as any other: the driest place, and no reason to read the map.
+    driest = derive(tmp_path / "driest", name="farm", aridity_index=0, point=[9.05, 55.03], gee_project="test-project")
+    assert product == [] and driest["aridity"]["index"] == 0. and driest["dry_reference_factor"] == .5
+    made = json.loads((tmp_path / "driest/derivation.json").read_text())
+    assert made["stated"] is True and made["request"] == dict(bound="aridity", name="farm", stated_index=0., point=[9.05, 55.03])
+    assert derive(tmp_path / "driest", name="farm", aridity_index=0., point=[9.05, 55.03]) == driest and product == []
 
 
 def test_the_record_at_a_point_takes_the_square_that_holds_the_point(tmp_path, product):
@@ -344,7 +380,7 @@ def test_the_record_over_an_area_takes_the_mean_of_the_squares_that_the_area_tou
     squares = field()(extent, None)
     row, column = square_of(squares.x.values[0], squares.y.values[0])
     numbers = np.array([stored_numbers(row + r, column + c) for r, c in squares_touched(bounds, str(grid.rio.crs), squares)]) / 10000.
-    assert project == "test-project" and record["aridity"]["index"] == pytest.approx(numbers.mean(), abs=1e-12)
+    assert project == "test-project" and record["aridity"]["index"] == round(float(numbers.mean()), 6)
     source = record["sources"][0]
     assert source["support"] == "the mean of the squares of the product that the area of the run touches"
     assert (source["squares"], source["lowest_index"], source["highest_index"]) == (len(numbers), numbers.min(), numbers.max())
@@ -371,6 +407,29 @@ def test_a_folder_with_the_record_of_the_same_request_is_left_as_it_is(tmp_path,
     path.write_text(path.read_text().replace('"other"', '"another"'))
     assert derive(folder, **dict(place, name="other", point=[9.0431, 54.9987])) == moved and len(product) == 5
     assert load_reference(path) == moved
+    # Nor is a record that was changed and sealed again, which the package would take: the account knows its checksum.
+    resealed_record = dict(json.loads(path.read_text()), site="another")
+    from pysweb.swb.formulation import canonical_id as sealed
+    resealed_record["artifact_id"] = sealed(resealed_record)
+    path.write_text(json.dumps(resealed_record))
+    assert load_reference(path)["site"] == "another"
+    assert derive(folder, **dict(place, name="other", point=[9.0431, 54.9987])) == moved and load_reference(path) == moved
+    product.pop()
+    # A record of another rule under an account that still fits it is refused by the package, and written anew.
+    from pysweb.swb.formulation import canonical_id
+    other_rule = json.loads(path.read_text())
+    other_rule["aridity"]["dry_end"] = .3
+    other_rule["artifact_id"] = canonical_id(other_rule)
+    path.write_text(json.dumps(other_rule))
+    account = json.loads((folder / "derivation.json").read_text())
+    (folder / "derivation.json").write_text(json.dumps(dict(account, reference_sha256=sha256(path))))
+    with pytest.raises(ValueError, match="another aridity rule"):
+        load_reference(path)
+    assert derive(folder, **dict(place, name="other", point=[9.0431, 54.9987])) == moved and len(product) == 6
+    # A damaged account is no reason to stop either.
+    (folder / "derivation.json").write_text("{")
+    assert derive(folder, **dict(place, name="other", point=[9.0431, 54.9987])) == moved and len(product) == 7
+    assert json.loads((folder / "derivation.json").read_text())["artifact_id"] == moved["artifact_id"]
 
 
 def test_a_place_without_an_index_names_the_reason_and_the_way_out(tmp_path, monkeypatch):
@@ -385,6 +444,17 @@ def test_a_place_without_an_index_names_the_reason_and_the_way_out(tmp_path, mon
     assert not (tmp_path / "sea").exists()
     with pytest.raises(ValueError, match="Give the aridity index, the point of a run at a point, or the grid of a run over an area"):
         derive(tmp_path / "sea", name="sea", gee_project="test-project")
+    # No answer of Earth Engine, as without an account: the same way out, and one full stop.
+    def no_service(extent, gee_project):
+        raise RuntimeError("Failed to initialize Earth Engine with project ''.")
+    monkeypatch.setattr(aridity_bound, "read_squares", no_service)
+    with pytest.raises(RuntimeError, match=r"^The aridity index cannot be read at \[9.0, 55.0\]: Failed to initialize Earth Engine with "
+                                           r"project ''\. " + way_out):
+        derive(tmp_path / "sea", name="sea", gee_project="", point=[9., 55.])
+    monkeypatch.setattr(aridity_bound, "read_squares", lambda extent, gee_project: (_ for _ in ()).throw(ServiceRefusal("Image.load: not found")))
+    with pytest.raises(RuntimeError, match=r"^The aridity index cannot be read for the area of the run: Image.load: not found\. " + way_out):
+        derive(tmp_path / "sea", name="sea", gee_project="test-project", grid=landsat_grid())
+    assert not (tmp_path / "sea").exists()
     with pytest.raises(ValueError, match="Give the point of a run at a point, or the grid of a run over an area"):
         derive(tmp_path / "sea", name="sea", gee_project="test-project", point=[9., 55.], grid=landsat_grid())
 
@@ -410,6 +480,17 @@ def test_the_command_writes_the_record_of_a_stated_index_or_of_a_point(tmp_path,
             cli.main(["dry-bound", *arguments, "--output-dir", str(tmp_path / "refused")])
         assert stopped.value.code == 2 and message in capsys.readouterr().err
     assert not (tmp_path / "refused").exists()
+
+
+def test_the_command_ends_with_the_message_where_earth_engine_gives_no_answer(tmp_path, monkeypatch, capsys):
+    def no_service(extent, gee_project):
+        raise ServiceRefusal("Not signed up for Earth Engine")
+    monkeypatch.setattr(aridity_bound, "read_squares", no_service)
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(["dry-bound", "--name", "probe", "--point", "9", "55", "--gee-project", "test-project", "--output-dir", str(tmp_path / "out")])
+    printed = capsys.readouterr().err
+    assert stopped.value.code == 2 and "The aridity index cannot be read at [9.0, 55.0]: Not signed up for Earth Engine. State the index" in printed
+    assert "--aridity-index on the command line" in printed and not (tmp_path / "out").exists()
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -452,7 +533,7 @@ def test_an_area_takes_the_mean_index_of_the_squares_that_it_touches(tmp_path, m
     numbers = np.array([stored_numbers(row + r, column + c) for r, c in squares_touched(bounds, "EPSG:32632", squares)]) / 10000.
     # 300 m lie in 1 to 4 squares of the product.
     assert 1 <= len(numbers) <= 4 == max(4, len(numbers)) and made["squares"] == len(numbers)
-    assert made["aridity_index"] == pytest.approx(numbers.mean(), abs=1e-12)
+    assert made["aridity_index"] == round(float(numbers.mean()), 6)
     assert bound_of(base)[:2] == (made["dry_reference_factor"], made["artifact_id"])
 
 
@@ -469,6 +550,24 @@ def test_a_stated_index_needs_no_request_and_is_the_bound_of_the_run(tmp_path, a
     # The word of the default may be written out, with or without the index.
     named = configuration(tmp_path, base, f"point = [{longitude!r}, {latitude!r}]", '[model]\ndry_bound = "aridity"\naridity_index = 0.45\n')
     assert chosen_dry_bound(named) == "aridity" and run_config(named, ["run"])["run_settings"] == plan["run_settings"]
+    # An index of 0 is stated as any other: nothing is read, and the plan says so.
+    for written in ("0", "0.0"):
+        driest = configuration(tmp_path, base, f"point = [{longitude!r}, {latitude!r}]", f"[model]\naridity_index = {written}\n")
+        assert run_config(driest, ["preprocess", "run"])["run_settings"]["dry_bound"] == (
+            f"aridity rule, from the stated aridity index of 0 (dry factor 0.5); record in {base / 'dry_bound/reference.json'}")
+        record = json.loads((base / "dry_bound/reference.json").read_text())
+        assert aridity_stand_in == [] and record["aridity"]["index"] == 0. and bound_of(base) == (.5, record["artifact_id"], None)
+    # The record of a stated 0 is no record of the map, and the other way round.
+    from_the_map = configuration(tmp_path, base, f"point = [{longitude!r}, {latitude!r}]")
+    with pytest.raises(ValueError, match="was written for another dry bound, another place or another run"):
+        run_config(from_the_map, ["run"])
+    run_config(from_the_map, ["preprocess"])
+    with pytest.raises(ValueError, match="was written for another dry bound, another place or another run"):
+        run_config(driest, ["run"])
+
+
+REFUSED = (r"dry_bound/reference.json was written for another dry bound, another place or another run than this configuration "
+           r"names; run the preprocess stage again")
 
 
 def test_a_record_of_another_setting_is_not_taken_by_a_later_stage(tmp_path, aridity_stand_in):
@@ -482,16 +581,15 @@ def test_a_record_of_another_setting_is_not_taken_by_a_later_stage(tmp_path, ari
     path = base / "dry_bound/reference.json"
     written = json.loads(path.read_text())
     assert written["aridity"]["index"] == .3 and len(aridity_stand_in) == 1 and bound_of(base)[:2] == (.5, written["artifact_id"])
-    refused = r"dry_bound/reference.json was written for another dry bound than this configuration names; run the preprocess stage again"
     # A stated index is another request than the index of the map, also where the 2 numbers agree.
     for settings, soil in (("[model]\naridity_index = 0.3\n", None), ("[model]\naridity_index = 0.47\n", None),
                            ('[model]\ndry_bound = "gssm1km"\n', OPENLANDMAP)):
-        with pytest.raises(ValueError, match=refused):
+        with pytest.raises(ValueError, match=REFUSED):
             run_config(configuration(tmp_path, base, place, settings, soil), ["run"])
     # A record that was changed by hand is not taken either.
     original = path.read_text()
     path.write_text(original.replace('"native"', '"elsewhere"'))
-    with pytest.raises(ValueError, match=refused):
+    with pytest.raises(ValueError, match=REFUSED):
         run_config(from_the_map, ["run"])
     path.write_text(original)
     run_config(from_the_map, ["run"])
@@ -501,13 +599,123 @@ def test_a_record_of_another_setting_is_not_taken_by_a_later_stage(tmp_path, ari
     replaced = json.loads(path.read_text())
     assert replaced["aridity"]["index"] == .47 and len(aridity_stand_in) == 1
     assert bound_of(base) == (pytest.approx(.85, abs=1e-12), replaced["artifact_id"], None)
-    with pytest.raises(ValueError, match=refused):
+    with pytest.raises(ValueError, match=REFUSED):
         run_config(from_the_map, ["run"])
     # A bound that needs no record leaves the record aside.
     run_config(configuration(tmp_path, base, place, '[model]\ndry_bound = "half-wilting-point"\n'), ["run"])
     assert bound_of(base) == (.5, "half-wilting-point-v1", None)
     run_config(configuration(tmp_path, base, place, '[model]\ndry_bound = "wilting-point"\n'), ["run"])
     assert bound_of(base) == (1., "half-wilting-point-v1", "wilting-point") and json.loads(path.read_text()) == replaced
+
+
+def test_a_record_of_another_place_or_another_run_is_not_taken_by_a_later_stage(tmp_path, aridity_stand_in):
+    """The record in the folder of a run has to be the one that this run wrote for its place."""
+    base, (longitude, latitude) = workflow_inputs(tmp_path)
+    place = f"point = [{longitude!r}, {latitude!r}]\ngee_project = \"test-project\""
+    config = configuration(tmp_path, base, place)
+    run_config(config, ["preprocess", "run"])
+    folder = base / "dry_bound"
+    kept = {name: (folder / name).read_text() for name in ("reference.json", "derivation.json")}
+
+    def restored():
+        for name, text in kept.items():
+            (folder / name).write_text(text)
+        run_config(config, ["run"])
+
+    # A record that the command wrote for another place, into the folder of this run.
+    derive(folder, name="native", gee_project="test-project", point=[longitude + .2, latitude + .1])
+    with pytest.raises(ValueError, match=REFUSED):
+        run_config(config, ["run"])
+    restored()
+    # A record of the same place under another name.
+    derive(folder, name="elsewhere", gee_project="test-project", point=[longitude, latitude])
+    with pytest.raises(ValueError, match=REFUSED):
+        run_config(config, ["run"])
+    restored()
+    # A record of the rule for a wetter place, valid in itself and under the name of this run, in the place of the
+    # record that the stage wrote: the account holds the checksum of the record that belongs to it.
+    from pysweb.swb.references import aridity_reference
+    (folder / "reference.json").write_text(json.dumps(aridity_reference(.8, site="native", source=dict(name="Aridity index stated by the user"))))
+    assert load_reference(folder / "reference.json")["dry_reference_factor"] == 1.
+    with pytest.raises(ValueError, match=REFUSED):
+        run_config(config, ["run"])
+    restored()
+    # An account without the word of its bound, as an earlier form wrote it, or one that cannot be read.
+    account = json.loads(kept["derivation.json"])
+    (folder / "derivation.json").write_text(json.dumps({key: value for key, value in account.items() if key != "bound"}))
+    with pytest.raises(ValueError, match=REFUSED):
+        run_config(config, ["run"])
+    (folder / "derivation.json").write_text("{")
+    with pytest.raises(ValueError, match=REFUSED):
+        run_config(config, ["run"])
+    # Without the account, the record alone is no record of this run.
+    (folder / "derivation.json").unlink()
+    with pytest.raises(FileNotFoundError, match="the preprocess stage writes the dry bound of the run"):
+        run_config(config, ["run"])
+    restored()
+
+    # Over an area, the area of the record has to be the area of the run.
+    area_base, _ = workflow_inputs(tmp_path / "area")
+    area = configuration(tmp_path / "area", area_base, f"center = [{longitude!r}, {latitude!r}]\nchip_size_m = 300")
+    run_config(area, ["preprocess", "run"])
+    made = area_base / "dry_bound/derivation.json"
+    account = json.loads(made.read_text())
+    run_config(area, ["run"])
+    for changed in (dict(area_bounds=[value + 30. for value in account["area_bounds"]]), dict(area_crs="EPSG:32633"),
+                    dict(area_bounds=None), dict(point=account["area_bounds"][:2], area_bounds=None)):
+        made.write_text(json.dumps({**account, **changed}))
+        with pytest.raises(ValueError, match=REFUSED):
+            run_config(area, ["run"])
+    # A coordinate that differs in a digit beyond the millimetre is the same area.
+    made.write_text(json.dumps(dict(account, area_bounds=[value + 1e-8 for value in account["area_bounds"]])))
+    run_config(area, ["run"])
+
+
+def test_the_stages_of_a_fit_take_the_record_of_the_run(tmp_path, aridity_stand_in, monkeypatch):
+    """The benchmark, the fit and the run each receive the record that the preprocess stage wrote."""
+    import pysweb.swb
+
+    base, (longitude, latitude) = workflow_inputs(tmp_path)
+    config = configuration(tmp_path, base, f"center = [{longitude!r}, {latitude!r}]\nchip_size_m = 300\ngee_project = \"test-project\"",
+                           '[calibration]\nenabled = true\nstart = "2020-01-02"\nend = "2020-01-04"\n[model]\naridity_index = 0.45\n')
+    # The reference soil moisture of the fit is present, so nothing is fetched for it.
+    squares = raster(np.ones((8, 12)), Affine(.008983152841195215, 0, 8.95, 0, -.008983152841195215, 55.07), "EPSG:4326")
+    reference = (squares * .25).expand_dims(time=pd.date_range("2020-01-01", "2020-01-06")).rename("reference_ssm")
+    reference.attrs["units"] = "m3 m-3"
+    reference.to_netcdf(base / "inputs/reference_ssm_native.nc")
+    order, fitted = [], []
+    monkeypatch.setattr(pysweb.swb, "preprocess", lambda **settings: order.append(("preprocess", (base / "dry_bound/reference.json").exists())))
+    monkeypatch.setattr(pysweb.swb, "calibrate", lambda **settings: fitted.append((settings.get("reference_file"), "benchmark_output" in settings)))
+    run_config(config, ["preprocess"])
+    # The record is written before the work of the stage begins.
+    assert order == [("preprocess", True), ("preprocess", True)]
+    record = str(base / "dry_bound/reference.json")
+    run_config(config, ["benchmark"])
+    run_config(config, ["calibrate"])
+    assert fitted == [(record, True), (record, False)]
+    assert json.loads((base / "dry_bound/reference.json").read_text())["dry_reference_factor"] == pytest.approx(.75, abs=1e-12)
+
+
+def test_a_run_without_an_answer_of_earth_engine_stops_before_the_work_of_the_stage(tmp_path, monkeypatch):
+    """With soil, rain and ET of one's own and no account, the stage names the way out at once."""
+    import pysweb.swb
+
+    def no_service(extent, gee_project):
+        raise RuntimeError("Failed to initialize Earth Engine with project ''.")
+
+    monkeypatch.setattr(aridity_bound, "read_squares", no_service)
+    worked = []
+    monkeypatch.setattr(pysweb.swb, "preprocess", lambda **settings: worked.append(settings))
+    base, (longitude, latitude) = workflow_inputs(tmp_path)
+    config = configuration(tmp_path, base, f"point = [{longitude!r}, {latitude!r}]")
+    with pytest.raises(RuntimeError, match=r"The aridity index cannot be read at .*Failed to initialize Earth Engine with project ''\. "
+                                           r"State the index \(model.aridity_index in a configuration"):
+        run_config(config, ["preprocess"])
+    assert worked == [] and not (base / "dry_bound").exists() and not (base / "run_inputs").exists()
+    # The stated index is the way out, and so is a bound that needs no record.
+    for settings in ("[model]\naridity_index = 0.3\n", '[model]\ndry_bound = "half-wilting-point"\n'):
+        run_config(configuration(tmp_path, base, f"point = [{longitude!r}, {latitude!r}]", settings), ["preprocess"])
+    assert len(worked) == 2
 
 
 def test_the_workflow_hands_the_place_and_the_stated_index_to_the_derivation(tmp_path, monkeypatch):
@@ -532,9 +740,12 @@ def test_the_workflow_hands_the_place_and_the_stated_index_to_the_derivation(tmp
     [
         ('[model]\ndry_bound = "gssm1km"\naridity_index = 0.3\n', OPENLANDMAP, "model.aridity_index belongs to the aridity rule"),
         ('[model]\ndry_bound = "half-wilting-point"\naridity_index = 0.3\n', None, "model.aridity_index belongs to the aridity rule"),
+        # An index of 0 is a stated index as well.
+        ('[model]\ndry_bound = "half-wilting-point"\naridity_index = 0\n', None, "model.aridity_index belongs to the aridity rule"),
+        ('[model]\nreference_file = "record.json"\naridity_index = 0.0\n', None, "model.aridity_index belongs to the aridity rule"),
         ('[model]\ndry_bound = "wilting-point"\naridity_index = 0.3\n', None, "model.aridity_index belongs to the aridity rule"),
         ('[model]\nreference_file = "record.json"\naridity_index = 0.3\n', None, "model.aridity_index belongs to the aridity rule"),
-        ('[model]\nextraction_threshold = "reference"\naridity_index = 0.3\n', None, "model.aridity_index belongs to the aridity rule"),
+        ('[model]\nextraction_threshold = "wilting-point"\naridity_index = 0.3\n', None, "model.aridity_index belongs to the aridity rule"),
         ("[model]\naridity_index = -0.1\n", None, "model.aridity_index is a number of 0 or more"),
         ('[model]\naridity_index = "0.3"\n', None, "model.aridity_index is a number of 0 or more"),
         ("[model]\naridity_index = true\n", None, "model.aridity_index is a number of 0 or more"),
@@ -567,7 +778,14 @@ def test_a_stated_index_belongs_to_the_rule_and_is_a_number_of_0_or_more(tmp_pat
         # A record or a threshold of its own states the bound of a run.
         ({"model": {"reference_file": "record.json"}}, None, False),
         ({"model": {"extraction_threshold": "wilting-point"}}, None, False),
-        ({"model": {"extraction_threshold": "reference"}}, None, False),
+        # The threshold of the reference is the threshold of every bound but the wilting point: the rule stays.
+        ({"model": {"extraction_threshold": "reference"}}, "aridity", False),
+        ({"model": {"extraction_threshold": "reference", "aridity_index": .3}}, "aridity", False),
+        # An empty name is no record.
+        ({"model": {"reference_file": ""}}, "aridity", False),
+        # The legacy grid has no stage for a record, whatever the configuration names.
+        ({"run": {"name": "run", "extent": [9., 55., 9.1, 55.1], "grid_mode": "legacy", "resolution": .01}}, None, False),
+        ({"run": {"name": "run", "extent": [9., 55., 9.1, 55.1], "grid_mode": "legacy"}, "model": {"dry_bound": "aridity"}}, None, False),
         # A configured study states its bound by a record, and its compute stages ask nothing.
         ({"forcing": {"retrieval": {"meteorology_files": {"tmax": "tmax.nc"}}}}, None, True),
         ({"forcing": {"retrieval": {"meteorology_files": {"precipitation": "rain.nc"}}}}, None, True),
@@ -584,6 +802,75 @@ def test_a_run_takes_the_rule_unless_it_states_its_bound_or_belongs_to_a_configu
     config = {"run": {"name": "run", "point": [9., 55.]}, "model": {}, **changes}
     assert chosen_dry_bound(config) == bound and configured_study(config) == study
     assert derives_dry_bound(config) == (bound in ("aridity", "gssm1km"))
+
+
+LEGACY = '''[run]
+name = "legacy"
+root = "{root}"
+start = "2020-01-01"
+end = "2020-01-06"
+extent = [9.0, 55.0, 9.1, 55.1]
+resolution = 0.01
+
+[soil]
+source = "custom"
+
+[model]
+{model}
+'''
+
+
+def test_the_legacy_grid_takes_no_word_of_a_dry_bound(tmp_path):
+    """That grid has no stage that writes a record: the 2 settings are refused when the configuration is read."""
+    path = tmp_path / "legacy.toml"
+    for model in ('dry_bound = "aridity"', 'dry_bound = "half-wilting-point"', 'dry_bound = "wilting-point"', "aridity_index = 0.3",
+                  'dry_bound = "aridity"\naridity_index = 0.3'):
+        path.write_text(LEGACY.format(root=tmp_path, model=model))
+        with pytest.raises(ValueError, match=r"model.dry_bound and model.aridity_index belong to the native grid of Landsat\. A run on the "
+                                             r"legacy grid \(run.resolution\) takes a reference record as model.reference_file"):
+            load_config(path)
+    # Without them the configuration loads, and the run takes the factor of the package or its record.
+    for model in ("", 'reference_file = "record.json"'):
+        path.write_text(LEGACY.format(root=tmp_path, model=model))
+        config = load_config(path)
+        assert config["run"]["grid_mode"] == "legacy" and chosen_dry_bound(config) is None and not derives_dry_bound(config)
+        assert "run_settings" not in run_config(config, dry_run=True)
+
+
+def test_a_study_takes_the_rule_by_its_own_word_only(tmp_path):
+    from tests.workflows.test_site_calibration_workflow import write_toml
+
+    # A forcing table beyond the rain marks the study.
+    mark = "[forcing]\npeer_runs = []"
+    plain = load_config(write_toml(tmp_path, "", forcing=mark))
+    assert configured_study(plain) and chosen_dry_bound(plain) is None and not derives_dry_bound(plain)
+    # A stated index without the word would be read and never used.
+    with pytest.raises(ValueError, match=r'model.aridity_index belongs to the aridity rule\. .*a configured study that takes the rule '
+                                         r'writes model.dry_bound = "aridity" beside it'):
+        load_config(write_toml(tmp_path, "aridity_index = 0.3", forcing=mark))
+    named = load_config(write_toml(tmp_path, 'dry_bound = "aridity"\naridity_index = 0.3', forcing=mark))
+    assert configured_study(named) and chosen_dry_bound(named) == "aridity" and derives_dry_bound(named)
+    # The wilting point is refused with a repeated spin-up under either of its names.
+    spinup = "\n[spinup]\nenabled = true\nsource_years = [2020]\nrepeats = 2\ntolerance = 0.01\nminimum_fraction = 0.9\n"
+    for model in ('dry_bound = "wilting-point"', 'extraction_threshold = "wilting-point"'):
+        path = write_toml(tmp_path, model)
+        path.write_text(path.read_text() + spinup)
+        with pytest.raises(ValueError, match="cannot be combined with an enabled spin-up"):
+            load_config(path)
+
+
+def test_the_threshold_of_the_reference_written_out_keeps_the_rule(tmp_path, aridity_stand_in):
+    """`extraction_threshold = "reference"` is the threshold of every bound but the wilting point."""
+    base, (longitude, latitude) = workflow_inputs(tmp_path)
+    place = f"point = [{longitude!r}, {latitude!r}]"
+    written_out = configuration(tmp_path, base, place, '[model]\nextraction_threshold = "reference"\n')
+    assert chosen_dry_bound(written_out) == "aridity"
+    assert run_config(written_out, ["preprocess", "run"])["run_settings"]["dry_bound"] == aridity_words(base)
+    record = json.loads((base / "dry_bound/reference.json").read_text())
+    assert bound_of(base) == (.5, record["artifact_id"], None) and len(aridity_stand_in) == 1
+    stated = configuration(tmp_path, base, place, '[model]\nextraction_threshold = "reference"\naridity_index = 0.45\n')
+    assert run_config(stated, ["preprocess", "run"])["run_settings"]["dry_bound"].startswith("aridity rule, from the stated aridity index of 0.45")
+    assert bound_of(base)[0] == pytest.approx(.75, abs=1e-12) and len(aridity_stand_in) == 1
 
 
 def test_a_configured_study_asks_nothing_in_its_compute_stages(tmp_path, aridity_stand_in, monkeypatch):

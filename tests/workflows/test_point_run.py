@@ -626,6 +626,10 @@ def test_a_run_at_a_point_equals_its_square_in_a_run_over_a_larger_area(tmp_path
             # Rain and soil are resampled to the squares of each run, which moves the last digits of single precision.
             np.testing.assert_allclose(from_wide[name].to_numpy(float), at_point[name].to_numpy(float), rtol=1e-6, atol=1e-9, err_msg=name)
     assert np.abs(from_wide["rzsm_default_layer_1"] - at_point["rzsm_default_layer_1"]).max() < 2e-7
+    # Both runs took one dry factor: the stand-in gives one aridity index everywhere. Where the index changes over
+    # an area, a run at a point takes that of its square and a run over the area the mean, and their bounds differ.
+    with xr.open_dataset(base / "products/SWEB_RZSM.nc") as one, xr.open_dataset(wide_base / "products/SWEB_RZSM.nc") as wide:
+        assert one.attrs["dry_reference_factor"] == wide.attrs["dry_reference_factor"] == .5
 
 
 @pytest.mark.parametrize(

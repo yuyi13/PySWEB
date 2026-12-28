@@ -1,12 +1,12 @@
 """
 Script: aridity_bound.py
-Objective: Write the dry bound of a run from the aridity of its place, the default of the workflows. The dry reference factor is half the wilting point up to an aridity index of 0.4, rises in a straight line to the wilting point at an index of 0.5 and stays there. The index is read from the Global Aridity Index, version 3, at the point of a run or over its area, or it is stated by the user.
+Objective: Write the dry bound of a run from the aridity of its place, the default of a workflow on the native grid. The dry reference factor is half the wilting point up to an aridity index of 0.4, rises in a straight line to the wilting point at an index of 0.5 and stays there. The index is read from the Global Aridity Index, version 3, at the point of a run or over its area, or it is stated by the user.
 Author: Yi Yu (with assistance from Claude)
 Created: 2026-12-28
 Last updated: 2026-12-28
 Inputs: An aridity index stated by the user; or the point (longitude, latitude) of a run at a point, or the grid of a run over an area, with an Earth Engine project, which serves the Global Aridity Index.
 Outputs: A folder with reference.json (the reference record that the run stage reads) and derivation.json (the place, the squares of the index and the result in short).
-Usage: Called by the workflow (pysweb workflow) for every run that names no other dry bound; from the shell, pysweb dry-bound --name my_site --aridity-index 0.32 --output-dir dry_bound, or with --point LONGITUDE LATITUDE --gee-project PROJECT; from Python, pysweb.aridity_bound.derive(directory, name=..., aridity_index=...), or with point=[lon, lat] or grid=... and gee_project=...
+Usage: Called by the workflow (pysweb workflow) at the start of the preprocess stage, for every run on the native grid that names no other dry bound and is no configured study; from the shell, pysweb dry-bound --name my_site --aridity-index 0.32 --output-dir dry_bound, or with --point LONGITUDE LATITUDE --gee-project PROJECT; from Python, pysweb.aridity_bound.derive(directory, name=..., aridity_index=...), or with point=[lon, lat] or grid=... and gee_project=...
 Dependencies: numpy, xarray, rioxarray, rasterio, affine, earthengine-api; pysweb
 """
 
@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import time
 from pathlib import Path
 
@@ -49,13 +50,15 @@ WAY_OUT = ('State the index (model.aridity_index in a configuration, --aridity-i
 
 
 def _asked_again(request):
-    """Ask Earth Engine; after a fault of the service or the connection, ask again."""
+    """Ask Earth Engine; after a fault, ask again.
+
+    Earth Engine reports a fault of the service, of the connection and of the request itself as exceptions of
+    its own, which do not tell the 3 apart. Every fault is therefore asked again, and the last one is passed on.
+    """
     for attempt in range(ATTEMPTS):
         try:
             return request()
-        except ValueError:
-            raise
-        except Exception:  # Earth Engine reports quota and transport faults as plain exceptions
+        except Exception:
             if attempt == ATTEMPTS - 1:
                 raise
             time.sleep(RETRY_PAUSE_SECONDS * (attempt + 1))
@@ -126,7 +129,8 @@ def index_at(squares, *, point=None, grid=None):
     """The aridity index of a place, with the squares behind it.
 
     At a point, the square that holds the point. Over an area, the mean of the squares that the area of the run
-    touches; squares without a value are left out.
+    touches; squares without a value are left out. The mean is rounded to 6 decimals, 2 more than the product
+    gives, so that it is the same number on every machine.
     """
     if (point is None) == (grid is None):
         raise ValueError("Give the point of a run at a point, or the grid of a run over an area")
@@ -143,8 +147,9 @@ def index_at(squares, *, point=None, grid=None):
     known = values[np.isfinite(values)]
     if not known.size:
         raise ValueError("the Global Aridity Index has no value there, as over the sea")
-    return float(known.mean()), dict(squares=int(values.size), squares_with_a_value=int(known.size),
-                                     lowest_index=float(known.min()), highest_index=float(known.max()))
+    index = float(known[0]) if point is not None else round(math.fsum(known.tolist()) / known.size, 6)
+    return index, dict(squares=int(values.size), squares_with_a_value=int(known.size),
+                       lowest_index=float(known.min()), highest_index=float(known.max()))
 
 
 def derive(directory, *, name, gee_project=None, point=None, grid=None, aridity_index=None):
@@ -178,9 +183,13 @@ def derive(directory, *, name, gee_project=None, point=None, grid=None, aridity_
     directory = Path(directory)
     output, made = directory / "reference.json", directory / "derivation.json"
     if output.exists() and made.exists():
-        earlier = json.loads(made.read_text())
-        if earlier.get("request") == request and earlier.get("reference_sha256") == sha256(output):
-            return load_reference(output)
+        try:
+            earlier = json.loads(made.read_text())
+            if earlier.get("request") == request and earlier.get("reference_sha256") == sha256(output):
+                return load_reference(output)
+        except ValueError:
+            # A record that this package refuses, or a damaged account of it: both are written anew.
+            pass
     if stated:
         index, support, source = float(aridity_index), {}, dict(STATED)
     else:
@@ -188,10 +197,11 @@ def derive(directory, *, name, gee_project=None, point=None, grid=None, aridity_
                   list(transform_bounds(grid.rio.crs, "EPSG:4326", *grid.rio.bounds(), densify_pts=21)))
         try:
             index, support = index_at(read_squares(extent, gee_project), point=point, grid=grid)
-        except ValueError as error:
-            # The product has no index here; the message names the reason and the way out.
+        except Exception as error:
+            # No index at this place, or no answer of Earth Engine: the message names the reason and the way out.
             where = f"at {point}" if point is not None else "for the area of the run"
-            raise ValueError(f"The aridity index cannot be read {where}: {error}. {WAY_OUT}") from error
+            kind = ValueError if isinstance(error, ValueError) else RuntimeError
+            raise kind(f"The aridity index cannot be read {where}: {str(error).rstrip('.')}. {WAY_OUT}") from error
         source = dict(PRODUCT, support="the square of the product that holds the point" if point is not None else
                       "the mean of the squares of the product that the area of the run touches", **support)
     record = aridity_reference(index, site=name, source=source)
@@ -232,7 +242,7 @@ def main(argv=None):
     try:
         record = derive(args.output_dir, name=args.name, gee_project=args.gee_project, point=args.point,
                         aridity_index=args.aridity_index)
-    except ValueError as error:
+    except (ValueError, RuntimeError) as error:
         parser.error(str(error))
     print(f"Aridity index {record['aridity']['index']:.4f}: the upper soil dries to "
           f"{record['dry_reference_factor']:.4f} of its wilting point")

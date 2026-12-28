@@ -116,15 +116,18 @@ def configured_study(config):
 def chosen_dry_bound(config):
     """The dry bound of a run, in the words of model.dry_bound.
 
-    A run that names none takes the aridity rule. Two kinds of run state their bound in another way and have no
-    such word: a run with a reference record or a threshold of its own, and a run of a configured study, whose
-    record the study makes. Without a record, such a run takes the dry factor of the package
-    (pysweb.swb.formulation.DEFAULT_DRY_FACTOR).
+    A run on the native grid that names none takes the aridity rule. Three kinds of run state their bound in
+    another way and have no such word: a run with a reference record or with the wilting point as its threshold,
+    a run of a configured study, whose record the study makes, and a run on the legacy grid. Without a record,
+    such a run takes the dry factor of the package (pysweb.swb.formulation.DEFAULT_DRY_FACTOR).
     """
     model = config.get('model', {})
+    if config['run'].get('grid_mode', 'native') != 'native':
+        return None
     if model.get('dry_bound'):
         return model['dry_bound']
-    if model.get('reference_file') or 'extraction_threshold' in model or configured_study(config):
+    if (model.get('reference_file') or model.get('extraction_threshold', 'reference') != 'reference'
+            or configured_study(config)):
         return None
     return DRY_BOUNDS[0]
 
@@ -134,23 +137,39 @@ def derives_dry_bound(config):
     return chosen_dry_bound(config) in ('aridity', 'gssm1km')
 
 
-def recorded_dry_bound(record, config):
-    """The record of the dry bound that the preprocess stage wrote, if it belongs to this configuration."""
+def recorded_dry_bound(record, config, grid=None):
+    """The record of the dry bound that the preprocess stage wrote, if it belongs to this configuration.
+
+    The record has to be of the bound that the configuration names, unchanged since it was written, and made for
+    this run: its name and its place, the point of a run at a point or the area of `grid`, and for the aridity
+    rule the stated index or the read of the map.
+    """
     from pysweb.io.provenance import sha256
-    chosen, made = chosen_dry_bound(config), Path(record).parent/'derivation.json'
+    chosen, made, run = chosen_dry_bound(config), Path(record).parent/'derivation.json', config['run']
     if not Path(record).exists() or not made.exists():
         raise FileNotFoundError(f'{record}: the preprocess stage writes the dry bound of the run. Run that stage '
                                 f'first, or name a bound that needs no record: model.dry_bound = "half-wilting-point" '
                                 f'or "wilting-point"')
-    derivation = json.loads(made.read_text())
+    try:
+        derivation, written = json.loads(made.read_text()), json.loads(Path(record).read_text())
+    except ValueError:
+        derivation, written = {}, {}
+    if 'point' in run:
+        same_place = derivation.get('point') == [float(value) for value in run['point']]
+    else:
+        # The area as the stage wrote it and as the product holds it, up to the rounding of a stored coordinate.
+        bounds = derivation.get('area_bounds')
+        same_place = (derivation.get('area_crs') == str(grid.rio.crs) and isinstance(bounds, list) and len(bounds) == 4
+                      and all(abs(float(a) - float(b)) <= 1e-6 for a, b in zip(bounds, grid.rio.bounds())))
     stated = config.get('model', {}).get('aridity_index')
-    same = derivation.get('bound') == chosen and derivation.get('reference_sha256') == sha256(record)
+    same = (derivation.get('bound') == chosen and derivation.get('reference_sha256') == sha256(record)
+            and written.get('site') == run['name'] and same_place)
     if same and chosen == 'aridity':
         # A stated index and an index read from the map are 2 requests, as are 2 stated indices.
         same = derivation.get('request', {}).get('stated_index') == (None if stated is None else float(stated))
     if not same:
-        raise ValueError(f'{record} was written for another dry bound than this configuration names; '
-                         f'run the preprocess stage again')
+        raise ValueError(f'{record} was written for another dry bound, another place or another run than this '
+                         f'configuration names; run the preprocess stage again')
     return Path(record)
 
 
@@ -462,6 +481,19 @@ def run_native(config, stages, dry_run=False):
             raise ValueError('SSEBop source must be on a native 30 m Landsat UTM grid')
         crop_product(seb_internal,seb_final,template)
     if 'preprocess' in stages:
+        if dry_bound is not None:
+            # The dry bound comes first: a run without a connection or without an index stops here, before the
+            # work of the stage. A run at a point takes the square of the source that holds the point, a run
+            # over an area the squares that its grid touches.
+            place = dict(point=run['point']) if 'point' in run else dict(grid=template)
+            if chosen_dry_bound(config) == 'gssm1km':
+                from pysweb.gssm_bound import derive
+                derive(dry_bound.parent, gee_project=run.get('gee_project', ''), name=run['name'], **place,
+                       maximum_organic_matter_percent=soil.get('maximum_organic_matter_percent', 8.0))
+            else:
+                from pysweb.aridity_bound import derive
+                derive(dry_bound.parent, gee_project=run.get('gee_project', ''), name=run['name'], **place,
+                       aridity_index=config.get('model', {}).get('aridity_index'))
         first,last = month_bounds(start,end)
         soil_args = {'soil_source':soil.get('source','openlandmap')}
         for key in ('file','input_dir','mlcons_dir','layer_bottoms_mm'):
@@ -523,18 +555,6 @@ def run_native(config, stages, dry_run=False):
                     from pysweb.swb.references import freeze_prepared_support
                     freeze_prepared_support(coarse, config['model']['reference_file'])
             write_support(fine, start, end, boundary)
-        if dry_bound is not None:
-            # A run at a point takes the square of the source that holds the point, a run over an area the
-            # squares that its grid touches.
-            place = dict(point=run['point']) if 'point' in run else dict(grid=template)
-            if chosen_dry_bound(config) == 'gssm1km':
-                from pysweb.gssm_bound import derive
-                derive(dry_bound.parent, gee_project=run.get('gee_project', ''), name=run['name'], **place,
-                       maximum_organic_matter_percent=soil.get('maximum_organic_matter_percent', 8.0))
-            else:
-                from pysweb.aridity_bound import derive
-                derive(dry_bound.parent, gee_project=run.get('gee_project', ''), name=run['name'], **place,
-                       aridity_index=config.get('model', {}).get('aridity_index'))
 
     def forcing(directory,last,projected=False):
         tag = f'{start.replace("-","")}_{last.replace("-","")}'
@@ -564,8 +584,17 @@ def run_native(config, stages, dry_run=False):
     model.pop('aridity_index', None)
     if chosen_bound == 'wilting-point':
         model['extraction_threshold'] = 'wilting-point'
+    # The acceptance of a fit is bound to the reference of the run, also where the workflow wrote that record.
+    identity_config = config
     if dry_bound is not None and {'calibrate', 'benchmark', 'run'} & set(stages):
-        model['reference_file'] = str(recorded_dry_bound(dry_bound, config))
+        grid = None
+        if 'point' not in run and dry_bound.exists() and seb_final.exists():
+            # The area of the run, as the product of the ET stage holds it on its grid.
+            grid = open_template(seb_final, 'ET')
+        elif 'point' not in run and dry_bound.exists():
+            raise FileNotFoundError(f'{seb_final}: the preprocess stage writes the ET product on the grid of the run')
+        model['reference_file'] = str(recorded_dry_bound(dry_bound, config, grid))
+        identity_config = {**config, 'model': {**config.get('model', {}), 'reference_file': model['reference_file']}}
     if boundary:
         model['ndvi_reference_end'] = boundary
     if ('calibrate' in stages or 'benchmark' in stages) and enabled:
@@ -607,7 +636,7 @@ def run_native(config, stages, dry_run=False):
                 from pysweb.workflow_protocol import reproduce_calibration, calibration_identity
                 reproduction = reproduce_calibration(coarse,record,mask,args,model,calibration_file,
                     surface_depth=calibration.get('surface_depth',50.))
-                reproduction['accepted_input_identity'] = calibration_identity(config, coarse)
+                reproduction['accepted_input_identity'] = calibration_identity(identity_config, coarse)
                 atomic_json(base/'calibration-acceptance.json',reproduction)
     if 'run' in stages:
         if protocol and enabled:
@@ -616,7 +645,7 @@ def run_native(config, stages, dry_run=False):
             acceptance = json.loads((base/'calibration-acceptance.json').read_text())
             if not acceptance['passed'] or acceptance['calibration_sha256'] != sha256(calibration_file):
                 raise ValueError('Calibration acceptance missing or stale')
-            current = calibration_identity(config, coarse)
+            current = calibration_identity(identity_config, coarse)
             if acceptance['accepted_input_identity']['fingerprint'] != current['fingerprint']:
                 raise ValueError('Calibration inputs, paired support, settings or software changed since acceptance')
         tag = f'{start.replace("-","")}_{end.replace("-","")}'

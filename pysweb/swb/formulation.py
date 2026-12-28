@@ -58,6 +58,10 @@ DEFAULT_REFERENCE_ID = "half-wilting-point-v1"
 ARIDITY_DRY_END = 0.4
 ARIDITY_WET_START = 0.5
 ARIDITY_REFERENCE_VERSION = "aridity-rule-v1"
+# The factor of the rule is rounded to this many decimals, and a record may differ from it by the tolerance: the
+# last digits of a product and a sum depend on the processor, and a record has to pass from one machine to another.
+ARIDITY_FACTOR_DECIMALS = 10
+ARIDITY_FACTOR_TOLERANCE = 1e-9
 # Diffusivity scale: "fixed" is the scalar diff_factor; "retention-curve" takes the length of each column from
 # its own retention curve (retention_length).
 DIFFUSIVITY_SCALE_OPTIONS = ("fixed", "retention-curve")
@@ -105,7 +109,10 @@ def aridity_dry_factor(aridity_index):
     index = float(aridity_index)
     if not np.isfinite(index) or index < 0:
         raise ValueError("The aridity index is a number of 0 or more")
-    return float(np.interp(index, [ARIDITY_DRY_END, ARIDITY_WET_START], [DEFAULT_DRY_FACTOR, 1.]))
+    # Two plain steps and a rounding give the same factor on every machine.
+    slope = (1. - DEFAULT_DRY_FACTOR) / (ARIDITY_WET_START - ARIDITY_DRY_END)
+    factor = round(DEFAULT_DRY_FACTOR + slope * (index - ARIDITY_DRY_END), ARIDITY_FACTOR_DECIMALS)
+    return float(min(1., max(DEFAULT_DRY_FACTOR, factor)))
 
 
 def _checked_aridity_reference(record):
@@ -118,7 +125,9 @@ def _checked_aridity_reference(record):
     rule = (aridity.get("dry_end"), aridity.get("wet_start"), aridity.get("dry_factor"))
     if rule != (ARIDITY_DRY_END, ARIDITY_WET_START, DEFAULT_DRY_FACTOR):
         raise ValueError("The record follows another aridity rule than this package holds; write a new record")
-    if (record.get("dry_reference_factor") != aridity_dry_factor(aridity.get("index"))
+    stored = record.get("dry_reference_factor")
+    if (isinstance(stored, bool) or not isinstance(stored, (int, float))
+            or abs(stored - aridity_dry_factor(aridity.get("index"))) > ARIDITY_FACTOR_TOLERANCE
             or record.get("wet_reference_factor") != 1.):
         raise ValueError("The factors of the record do not follow from its aridity index")
     if not record.get("sources"):

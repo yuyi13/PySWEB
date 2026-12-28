@@ -179,11 +179,16 @@ def load_config(path):
                              'model.dry_bound out for the aridity rule, or name a reference record as '
                              'model.reference_file')
     stated_index = config.get("model", {}).get("aridity_index")
+    if run["grid_mode"] != "native" and (chosen_bound is not None or stated_index is not None):
+        # The legacy grid has no stage that writes the record of a dry bound.
+        raise ValueError("model.dry_bound and model.aridity_index belong to the native grid of Landsat. A run on the "
+                         "legacy grid (run.resolution) takes a reference record as model.reference_file; without "
+                         "one, the upper soil dries to half its wilting point")
     if stated_index is not None:
         if chosen_dry_bound(config) != "aridity":
-            raise ValueError('model.aridity_index belongs to the aridity rule, the default dry bound: leave '
-                             'model.dry_bound, model.reference_file and model.extraction_threshold out, or set '
-                             'model.dry_bound = "aridity"')
+            raise ValueError('model.aridity_index belongs to the aridity rule. It does not go with another '
+                             'model.dry_bound, with model.reference_file or with the wilting point as the threshold; '
+                             'a configured study that takes the rule writes model.dry_bound = "aridity" beside it')
         from pysweb.swb.formulation import aridity_dry_factor
         try:
             aridity_dry_factor(stated_index)
@@ -288,7 +293,8 @@ def load_config(path):
         retrieval['meteorology_files'][key] = str(value if value.is_absolute() else (path.parent/value).resolve())
     from pysweb.swb.spinup import enabled_spinup
     site_options = bool(config.get('model', {}).get('site_calibration_file')
-                        or config.get('model', {}).get('extraction_threshold', 'reference') != 'reference')
+                        or config.get('model', {}).get('extraction_threshold', 'reference') != 'reference'
+                        or config.get('model', {}).get('dry_bound') == 'wilting-point')
     if site_options and enabled_spinup(config.get('spinup')):
         # The convergence gate of a repeated spin-up runs the column with the reference thresholds.
         raise ValueError('A site calibration record or the wilting-point threshold cannot be combined with an enabled spin-up')

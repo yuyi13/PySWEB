@@ -1041,12 +1041,13 @@ def test_screened_scene_workflow_offline(tmp_path):
     assert limited_manifest['fingerprint'] != plain_manifest['fingerprint']
 
 
-@pytest.mark.parametrize("spinup_enabled, rule_record", [(True, False), (False, False), (False, True)])
+@pytest.mark.parametrize("spinup_enabled, rule_record", [(True, None), (False, None), (False, "named"), (False, "written")])
 def test_configured_spinup_products_and_endpoint_operator(tmp_path, monkeypatch, spinup_enabled, rule_record):
     """Run real orchestration, convergence, fitting, reproduction and extraction.
 
-    The third case names a reference record of the aridity rule: the fit takes the cells of its own support,
-    and the products carry the factor and the identity of the record.
+    The last 2 cases run under a reference record of the aridity rule: one that the configuration names, and one
+    that the workflow wrote for a run that is no configured study. The fit takes the cells of its own support,
+    the products carry the factor and the identity of the record, and the acceptance of the fit is bound to it.
     """
     from tests.io.test_native_grids import raster
     from rasterio import Affine
@@ -1081,6 +1082,10 @@ def test_configured_spinup_products_and_endpoint_operator(tmp_path, monkeypatch,
             array.to_netcdf(folder/SOIL_FILE_STEMS[name])
         if folder==coarse:
             reference=(grid*.12).expand_dims(time=calendar).rename('reference_ssm')
+            if rule_record:
+                # One cell lacks the reference on 2 days: it is still a cell of the fit.
+                reference=reference.copy()
+                reference.values[40:42,0,1]=np.nan
             reference.attrs['units']='m3 m-3'
             reference.to_netcdf(folder/f'reference_ssm_daily_{tag}.nc')
         write_support(folder,'2014-01-01',str(calendar[-1].date()),'2014-12-31')
@@ -1095,11 +1100,22 @@ def test_configured_spinup_products_and_endpoint_operator(tmp_path, monkeypatch,
         model=dict(solver_backend=SOLVER_BACKEND),forcing=dict(peer_runs=[]),
         spinup=dict(enabled=spinup_enabled,source_year=2014,repeats=2,tolerance=.005,
                     minimum_fraction=.99,solver_backend=SOLVER_BACKEND))
-    if rule_record:
+    if rule_record == 'named':
         from pysweb.swb.references import aridity_reference
         rule = aridity_reference(.45, site='spinup', source=dict(name='Aridity index stated by the user'))
         atomic_json(tmp_path/'rule.json', rule)
         config['model']['reference_file'] = str(tmp_path/'rule.json')
+    if rule_record == 'written':
+        # A rain table with a development boundary follows the protocol and is no configured study: the
+        # workflow wrote the record of the rule in the preprocess stage, which this test stands in for.
+        from pysweb import aridity_bound
+        from pysweb.io.grids import open_template
+        from pysweb.workflow_native import configured_study, derives_dry_bound
+        config['forcing'] = dict(precipitation=dict(effective_rainfall='smith1992'))
+        config['model']['aridity_index'] = .45
+        assert derives_dry_bound(config) and not configured_study(config)
+        rule = aridity_bound.derive(base/'dry_bound', name='spinup', aridity_index=.45,
+                                    grid=open_template(base/'products/SSEBop_ET.nc', 'ET'))
     # The fit hands its record and its cells to the check of the frozen cells.
     import pysweb.swb.references as reference_module
     checked, check = [], reference_module.check_frozen_support
@@ -1114,6 +1130,12 @@ def test_configured_spinup_products_and_endpoint_operator(tmp_path, monkeypatch,
     run_native(config,['calibrate','run'])
     acceptance=json.loads((base/'calibration-acceptance.json').read_text())
     assert acceptance['passed'] and acceptance['same_pair_count']
+    # The acceptance names the reference of the run among its settings and its inputs.
+    identity=acceptance['accepted_input_identity']
+    accepted_reference=identity['config']['formulation']['reference_artifact_id']
+    assert accepted_reference == (rule['artifact_id'] if rule_record else 'half-wilting-point-v1')
+    record_files=[entry for entry in identity['inputs'] if str(entry['path']).endswith(('rule.json', 'dry_bound/reference.json'))]
+    assert len(record_files) == (1 if rule_record else 0)
     for folder in (coarse,fine):
         for label in ('default','calibrated'):
             path=folder/'initialized'/f'{label}_convergence.json'
