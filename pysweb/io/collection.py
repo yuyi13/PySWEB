@@ -272,13 +272,13 @@ class NewFile:
 
     Every variable is copied except those named in `fresh`, whose stored numbers `write` receives for one part of
     the grid after the other. The file carries the ending `.part` until `publish`; `verify` reads it again first and
-    compares every part with what was written.
+    compares every variable with what was written.
     """
 
     def __init__(self, template, path, header, fresh):
         self.path = Path(path)
         self.part = self.path.with_name(self.path.name + ".part")
-        self.fresh, self.digests = tuple(fresh), {}
+        self.fresh, self.digests, self.copied = tuple(fresh), {}, {}
         self.data = netCDF4.Dataset(self.part, "w", format="NETCDF4")
         try:
             self.data.setncatts(header)
@@ -296,7 +296,8 @@ class NewFile:
                 new.set_auto_maskandscale(False)
                 new.setncatts(described)
                 if name not in fresh:
-                    new[...] = old[...]
+                    self.copied[name] = old[...]
+                    new[...] = self.copied[name]
         except BaseException:
             self.abandon()
             raise
@@ -309,10 +310,14 @@ class NewFile:
             self.digests[name, rows.start, rows.stop, columns.start, columns.stop] = hashlib.blake2b(whole).digest()
 
     def verify(self):
-        """Close the file, read it again and compare every part with what was written."""
+        """Close the file, read it again and compare every variable with what was written."""
         self.data.close()
         with netCDF4.Dataset(self.part) as data:
             data.set_auto_maskandscale(False)
+            for name, written in self.copied.items():
+                stored = data[name][...]
+                if not np.array_equal(stored, written, equal_nan=np.asarray(written).dtype.kind == "f"):
+                    raise OSError(f"{self.part} does not hold what was written into {name}")
             for (name, top, bottom, left, right), digest in self.digests.items():
                 stored = hashlib.blake2b()
                 for start in range(0, len(data[name]), READ_BACK):

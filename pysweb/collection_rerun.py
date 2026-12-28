@@ -16,10 +16,13 @@ import argparse
 import importlib.util
 import json
 import multiprocessing
+import os
+import signal
+import threading
 import time
 from collections import deque
 from concurrent.futures import ProcessPoolExecutor
-from contextlib import nullcontext
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -44,7 +47,7 @@ MEAN_STEPS = 0.05
 BLOCK_DAYS = 256
 BLOCK_SQUARES = 16
 # Attributes that follow from the run and are not for the user to state.
-FIXED = ("Conventions", "site", "mode", "variant", "run_start", "analysis_start", "history", "date_created", "grid_crs")
+FIXED = ("Conventions", "site", "mode", "variant", "dry_bound", "run_start", "analysis_start", "history", "date_created", "grid_crs")
 FIXED_BEGINNINGS = ("sweb_", "sha256_", "time_coverage", "geospatial_", "station_")
 
 
@@ -209,6 +212,17 @@ def balance_limit(files):
     return 1.01 * (float(files.layer_bottoms[-1]) / files.scales["rzsm"].steps + fluxes)
 
 
+def read_object(path):
+    """The JSON object in a file that the user gives."""
+    try:
+        content = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise ValueError(f"{path} cannot be read as JSON: {error}") from error
+    if not isinstance(content, dict):
+        raise ValueError(f"{path} does not hold a JSON object")
+    return content
+
+
 def new_settings(files, reference_file=None, site_calibration_file=None):
     """Settings of the new run, the attributes that record where they come from, and the reference record.
 
@@ -219,6 +233,7 @@ def new_settings(files, reference_file=None, site_calibration_file=None):
     settings, header, record = dict(files.settings), {}, None
     present_id = files.header.get("sweb_reference_artifact_id")
     if reference_file is not None:
+        read_object(reference_file)
         record = load_reference(reference_file)
         if record.get("site") != files.site:
             raise ValueError(f"The reference record belongs to {record.get('site')} and the files to {files.site}")
@@ -236,19 +251,26 @@ def new_settings(files, reference_file=None, site_calibration_file=None):
     if site_calibration_file is not None:
         if files.mode != "calibrated":
             raise ValueError(f"A site calibration record goes with files of the calibrated mode; these hold the mode {files.mode}")
+        account = read_object(site_calibration_file)
         fit = load_site_calibration(site_calibration_file)
-        account = json.loads(Path(site_calibration_file).read_text())
+        rain, reference = account.get("precipitation"), account.get("reference")
+        if not all(part is None or isinstance(part, dict) for part in (rain, reference)):
+            raise ValueError("The parts precipitation and reference of a site calibration record are JSON objects")
         if fit["site"] != files.site:
             raise ValueError(f"The site calibration record belongs to {fit['site']} and the files to {files.site}")
         if fit["extraction_threshold_base"] != files.threshold_base:
             raise ValueError(f"The site was fitted on the {fit['extraction_threshold_base']} base and the files start from "
                              f"the {files.threshold_base} base")
-        rainfall = (fit["precipitation"] or {}).get("effective_rainfall", "none")
+        # As in the station workflow, a record that names its rain without a rule was fitted with the rule of the USDA.
+        rainfall = "none" if rain is None else rain.get("effective_rainfall", "smith1992")
         if rainfall != "none":
             raise ValueError(f"The site was fitted with the rain rule {rainfall}; the files take the daily rain as it is")
-        fitted = (account.get("reference") or {}).get("artifact_id")
-        if files.threshold_base == "reference" and fitted not in (None, record["artifact_id"] if record else present_id):
-            raise ValueError("The site was fitted under another reference record than the one of this run")
+        if files.threshold_base == "reference":
+            fitted = (reference or {}).get("artifact_id")
+            if fitted is None:
+                raise ValueError("The site calibration record does not name the reference record under which the site was fitted")
+            if fitted != (record["artifact_id"] if record else present_id):
+                raise ValueError("The site was fitted under another reference record than the one of this run")
         settings.update({key: fit[key] for key in ADJUSTMENTS})
         period, targets = account.get("fitted_on"), account.get("observations")
         header.update({ADJUSTMENTS[key][0]: fit[key] for key in ADJUSTMENTS},
@@ -261,22 +283,37 @@ def new_settings(files, reference_file=None, site_calibration_file=None):
 
 def read_texts(path):
     """Attributes that the user states for the new files; what follows from the run is refused."""
-    texts = json.loads(Path(path).read_text(encoding="utf-8"))
-    if (not isinstance(texts, dict) or any(isinstance(value, bool) for value in texts.values())
-            or not all(isinstance(value, (str, int, float, type(None))) for value in texts.values())):
-        raise ValueError("The file of --attributes holds one JSON object: a text, a number or null for every attribute")
+    texts = read_object(path)
+    for key, value in texts.items():
+        number = isinstance(value, (int, float)) and not isinstance(value, bool) and abs(value) < 2 ** 63
+        if not (value is None or isinstance(value, str) or number):
+            raise ValueError(f"--attributes takes a text, a number or null for an attribute, and {key} holds something else")
+        if not (key.isascii() and key.isidentifier()):
+            raise ValueError(f"--attributes takes names of letters, digits and underscores, and one is {key!r}")
     fixed = [key for key in texts if key in FIXED or key.startswith(FIXED_BEGINNINGS)]
     if fixed:
         raise ValueError(f"--attributes cannot set {', '.join(fixed)}: these follow from the run")
     return texts
 
 
+def former_words(header, changes, *, new_bound, new_fit):
+    """Words, in small letters, by which a text of the present header tells of what the new run leaves: {meaning: words}."""
+    words = {}
+    if new_bound:
+        words.update({"GSSM1km": ("gssm",)} if changes["sweb_aridity_index"] is not None else {"the aridity index": ("aridity",)})
+    period, targets = "sweb_site_calibration_period", "sweb_site_calibration_targets"
+    if new_fit and any(header.get(key) != changes[key] for key in (period, targets)):
+        first, last = ([day[:4] for day in str(header.get(period)).split(" to ")] * 2)[:2]
+        words["the former fit of the site"] = ("fitted", *(f"{first}{sign}{last}" for sign in ("-", "\u2013", " to ")))
+    return words
+
+
 def new_header(present, changes, *, variant=None, texts=None, former=None):
     """Header of a new file: the present one with what the new run changes.
 
     `changes` and then `texts` replace attributes, and remove them where they hold None. The label of a new variant
-    replaces the old one in the texts. `former` is a word for the product of the dry bound that was left; a text
-    that still holds it would be wrong, so it is refused.
+    replaces the old one in the texts. A text that still has one of the words of `former_words` would be wrong in the
+    new file, so it is refused unless the user stated it.
     """
     header = {key: value for key, value in present.items() if not key.startswith("sha256_of_source_")}
     if variant is not None:
@@ -289,23 +326,95 @@ def new_header(present, changes, *, variant=None, texts=None, former=None):
     families = {key.split("_")[0]: place for place, key in enumerate(present)}
     places = {key: place for place, key in enumerate(present)}
     header = dict(sorted(header.items(), key=lambda item: places.get(item[0], families.get(item[0].split("_")[0], len(present)))))
-    stale = [key for key, value in header.items() if former and isinstance(value, str) and former in value and key != "history"]
-    if stale:
-        raise ValueError(f"The new files would still name {former} in {', '.join(stale)}: give the new texts of these "
-                         "attributes with --attributes")
+    for meaning, words in (former or {}).items():
+        stale = [key for key, value in header.items() if isinstance(value, str) and any(word in value.casefold() for word in words)
+                 and key not in (texts or {}) and key != "history" and not key.startswith("sweb_")]
+        if stale:
+            raise ValueError(f"The new files would still name {meaning} in {', '.join(stale)}: give the new texts of these "
+                             "attributes with --attributes")
     return header
 
 
-def _finished(report_path, fingerprint, outputs):
-    """The report of an earlier run of the same request, if it passed and its files are unchanged; None otherwise."""
-    if not report_path.exists():
-        return None
-    report = json.loads(report_path.read_text())
+def names_of_outputs(files, folder, variant, new_bound):
+    """Where the new files go: under the names of the present ones, in which the label of a new dry bound replaces the old one."""
+    names = {kind: files.paths[kind].name for kind in ("soil_moisture", "water_fluxes")}
+    if new_bound and files.variant is not None:
+        # The label names the dry bound, in the header and in the names of the files.
+        if variant is None or not (variant.isascii() and variant.isidentifier()) or variant.casefold() == files.variant.casefold():
+            raise ValueError(f"These files carry the label {files.variant} of their dry bound: give the label of the new one "
+                             "with --variant, in letters, digits and underscores")
+        names = {kind: name.replace(f"_{files.variant}_", f"_{variant}_") for kind, name in names.items()}
+    elif variant is not None:
+        raise ValueError("--variant goes with a new dry bound for files that carry the label of their dry bound")
+    if len({name.casefold() for name in names.values()}) < 2:
+        raise ValueError(f"The soil moisture and the water fluxes both have the file name {names['soil_moisture']}, and so would "
+                         "the new files: rename one of them")
+    return {kind: folder / name for kind, name in names.items()}
+
+
+def report_of_an_earlier_run(path):
+    """The report that stands under the name of the new one; empty without one. A file of another kind is left alone."""
+    if not os.path.lexists(path):
+        return {}
+    report = read_object(path)
+    if report.get("schema_version") != REPORT_VERSION:
+        raise ValueError(f"{path} is no report of this command; choose another folder")
+    return report
+
+
+def refuse_to_replace(files, outputs, earlier):
+    """A new file may replace one that an earlier run of this command wrote, as the report beside it tells, and no other."""
+    ours = {row["name"] for row in earlier.get("outputs", [])} | set(earlier.get("files_of_an_earlier_run", []))
+    present = [path.stat() for path in files.paths.values()]
+    for path in outputs.values():
+        # The same file can have several names: on a disk that ignores the case of letters, and through links.
+        if path.exists() and any(os.path.samestat(path.stat(), other) for other in present):
+            raise ValueError("The new files would replace the present ones; choose another folder")
+        if os.path.lexists(path) and path.name not in ours:
+            raise ValueError(f"{path} exists, and no report beside it says that this command wrote it; choose another folder")
+
+
+def finished(report, fingerprint, outputs):
+    """Whether an earlier run of the same request passed and its files are unchanged. A report of another request is refused."""
+    if not report:
+        return False
     if report.get("fingerprint") != fingerprint:
-        raise ValueError(f"{report_path} belongs to a run with other inputs, settings or software; choose another folder")
+        raise ValueError("The folder holds the report of a run with other inputs, settings or software; choose another folder")
     stated = {row["name"]: row["sha256"] for row in report.get("outputs", [])}
-    complete = report.get("passed") and set(stated) == {path.name for path in outputs}
-    return report if complete and all(path.exists() and sha256(path) == stated[path.name] for path in outputs) else None
+    return (bool(report.get("passed")) and set(stated) == {path.name for path in outputs}
+            and all(path.exists() and sha256(path) == stated[path.name] for path in outputs))
+
+
+@contextmanager
+def processes(number):
+    """Processes that solve squares at the same time, or None with one worker. An error drops what still waits."""
+    if number == 1:
+        yield None
+        return
+    # Workers start afresh: a copy of this process would share its open files.
+    pool = ProcessPoolExecutor(number, mp_context=multiprocessing.get_context("spawn"))
+    try:
+        yield pool
+    finally:
+        pool.shutdown(cancel_futures=True)
+
+
+@contextmanager
+def orderly_end():
+    """The signal by which a batch system or `kill` ends a program (SIGTERM) works as Ctrl-C does: workers stop, unfinished files go."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def leave(number, frame):
+        signal.signal(number, signal.SIG_IGN)
+        raise SystemExit(128 + number)
+
+    before = signal.signal(signal.SIGTERM, leave)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, signal.SIG_DFL if before is None else before)
 
 
 def rerun(*, soil_moisture, water_fluxes, forcing, soil_layers, output_dir, reference_file=None, site_calibration_file=None,
@@ -316,16 +425,20 @@ def rerun(*, soil_moisture, water_fluxes, forcing, soil_layers, output_dir, refe
     With the settings of the files, the new values have to be the present ones. With another dry bound or site
     calibration, the settings of the files are tried first, on `check_squares` squares in every part of the grid
     (85 x 85 squares in a collection of 30 m), and have to give back the values there. `passed` in the report tells
-    the outcome; without it no file is written. `check_only` stops after this trial.
+    the outcome; without it no file is written. `check_only` stops after this trial. A request that does not fit the
+    files raises ValueError before anything is computed; an error during the computation raises another exception.
     """
     began, now = time.monotonic(), datetime.now(timezone.utc)
     if workers < 1 or check_squares < 1:
         raise ValueError("The numbers of workers and of squares to check start at 1")
     if check_only and any((reference_file, site_calibration_file, variant, attributes_file)):
         raise ValueError("--check-only tries the settings of the files and takes no other dry bound, calibration, variant or texts")
+    compiled = importlib.util.find_spec("numba") is not None
+    if solver_backend not in (None, "reference", "numba") or (solver_backend == "numba" and not compiled):
+        raise ValueError("The solver is reference (interpreted) or numba (compiled), and numba needs pip install 'pysweb[speed]'")
     if solver_backend is None:
-        solver_backend = "numba" if importlib.util.find_spec("numba") else "reference"
-        if solver_backend == "reference":
+        solver_backend = "numba" if compiled else "reference"
+        if not compiled:
             print("numba is not installed. The interpreted solver is about 100 times slower: pip install 'pysweb[speed]'", flush=True)
     records = [Path(path) for path in (reference_file, site_calibration_file, attributes_file) if path is not None]
     for path in records:
@@ -336,28 +449,19 @@ def rerun(*, soil_moisture, water_fluxes, forcing, soil_layers, output_dir, refe
         settings, changes, record = new_settings(files, reference_file, site_calibration_file)
         same = settings == files.settings
         new_bound = record is not None and record["artifact_id"] != files.header.get("sweb_reference_artifact_id")
-        outputs = {kind: folder / files.paths[kind].name for kind in ("soil_moisture", "water_fluxes")}
-        if new_bound and files.variant is not None:
-            # The label names the dry bound, in the header and in the names of the files.
-            if variant is None or not variant.isidentifier() or variant == files.variant:
-                raise ValueError(f"These files carry the label {files.variant} of their dry bound: give the label of the new one "
-                                 "with --variant, in letters, digits and underscores")
-            outputs = {kind: path.with_name(path.name.replace(f"_{files.variant}_", f"_{variant}_")) for kind, path in outputs.items()}
-        elif variant is not None:
-            raise ValueError("--variant goes with a new dry bound for files that carry the label of their dry bound")
-        if {path.resolve() for path in files.paths.values()} & {path.resolve() for path in outputs.values()}:
-            raise ValueError("The new files would replace the present ones; choose another folder")
+        outputs = names_of_outputs(files, folder, variant, new_bound)
+        stem = outputs["soil_moisture"].name.removesuffix(".nc").removesuffix("_soil_moisture")
+        report_path = folder / f"{stem}_{'check' if check_only else 'rerun'}.json"
+        earlier = report_of_an_earlier_run(report_path)
+        if not check_only:
+            refuse_to_replace(files, outputs, earlier)
         texts = read_texts(attributes_file) if attributes_file is not None else None
         tried = check_squares if check_only or not same else None
         manifest = input_manifest(dict(settings=settings, variant=variant, texts=texts, check_only=check_only, check_squares=tried,
                                        solver_backend=solver_backend), [*files.paths.values(), *records])
-        stem = outputs["soil_moisture"].name.removesuffix(".nc").removesuffix("_soil_moisture")
-        report_path = folder / f"{stem}_{'check' if check_only else 'rerun'}.json"
-        if skip_existing:
-            earlier = _finished(report_path, manifest["fingerprint"], [] if check_only else outputs.values())
-            if earlier is not None:
-                print(f"Finished before: {report_path}", flush=True)
-                return earlier
+        if skip_existing and finished(earlier, manifest["fingerprint"], [] if check_only else outputs.values()):
+            print(f"Finished before: {report_path}", flush=True)
+            return earlier
         checksums = {row["path"]: row["sha256"] for row in manifest["inputs"]}
         changes.update({f"sha256_of_source_{kind}": checksums[str(files.paths[kind].resolve())] for kind in KINDS},
                        sweb_code_sha256=manifest["software"]["code_sha256"], date_created=f"{now:%Y-%m-%d}")
@@ -368,7 +472,7 @@ def rerun(*, soil_moisture, water_fluxes, forcing, soil_layers, output_dir, refe
             told.append("new site calibration")
         done = (f"{now:%Y-%m-%dT%H:%M:%SZ}: soil water balance computed again from the files of the run with pysweb collection-rerun, "
                 + (", ".join(told) or "settings unchanged"))
-        former = None if not new_bound else "GSSM" if changes["sweb_aridity_index"] is not None else "Aridity Index"
+        former = former_words(files.header, changes, new_bound=new_bound, new_fit=site_calibration_file is not None)
         headers = {}
         for kind in outputs:
             present = attributes(files.data[kind])
@@ -377,43 +481,53 @@ def rerun(*, soil_moisture, water_fluxes, forcing, soil_layers, output_dir, refe
         report = dict(
             schema_version=REPORT_VERSION, fingerprint=manifest["fingerprint"], site=files.site, mode=files.mode,
             variant=variant or files.variant, created=f"{now:%Y-%m-%dT%H:%M:%SZ}", solver_backend=solver_backend,
-            settings=dict(present=files.settings, new=settings), settings_unchanged=same, grid=list(files.shape),
+            settings=dict(present=files.settings, new=settings), settings_unchanged=same,
+            records={when: {name: held.get(f"sweb_{name}_id") for name in ("reference_artifact", "site_calibration")}
+                     for when, held in (("present", files.header), ("new", {**files.header, **changes}))},
+            rain_of_the_site_calibration=None if site_calibration_file is None else read_object(site_calibration_file).get("precipitation"),
+            grid=list(files.shape),
             first_day=str(files.days[0].date()), first_written_day=str(files.days[files.written][0].date()),
             last_day=str(files.days[-1].date()), software=manifest["software"], inputs=manifest["inputs"],
             limits=dict(within_steps=WITHIN_STEPS, share_beyond=SHARE_BEYOND, mean_steps=MEAN_STEPS))
-        folder.mkdir(parents=True, exist_ok=True)
-        # Workers start afresh: a copy of this process would share its open files.
-        with (nullcontext() if workers == 1 else
-              ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn"))) as pool:
-            def solve(chosen, forcing, soil, groups):
-                """Solve groups of squares, each given by row and column numbers; one result for every group, in order."""
-                shared = dict(backend=solver_backend, scales=files.scales, settings=chosen, bottoms=files.layer_bottoms,
-                              days=files.days, written=files.written)
-                tasks = (dict(shared, forcing={name: values[:, rows, columns] for name, values in forcing.items()},
-                              soil={name: values[:, rows, columns] for name, values in soil.items()}) for rows, columns in groups)
-                return map(solve_squares, tasks) if pool is None else in_order(pool, tasks, 2 * workers)
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            raise ValueError(f"The folder {folder} cannot be made: {error}") from error
+        new_files = {}
+        try:
+            with processes(workers) as pool:
+                def solve(chosen, forcing, soil, groups):
+                    """Solve groups of squares, each given by row and column numbers; one result for every group, in order."""
+                    shared = dict(backend=solver_backend, scales=files.scales, settings=chosen, bottoms=files.layer_bottoms,
+                                  days=files.days, written=files.written)
+                    tasks = (dict(shared, forcing={name: values[:, rows, columns] for name, values in forcing.items()},
+                                  soil={name: values[:, rows, columns] for name, values in soil.items()}) for rows, columns in groups)
+                    return map(solve_squares, tasks) if pool is None else in_order(pool, tasks, 2 * workers)
 
-            new_files = {}
-            try:
                 if not check_only:
                     for kind, path in outputs.items():
                         fresh = STATES if kind == "soil_moisture" else FLUXES
                         new_files[kind] = NewFile(files.data[kind], path, headers[kind], fresh)
                 problems = _go_through(files, solve, settings, tried, new_files, report)
-                if not problems and new_files:
-                    for new in new_files.values():
-                        new.verify()
-                    for new in new_files.values():
-                        new.publish()
-                    report["outputs"] = [dict(name=path.name, sha256=sha256(path), size_bytes=path.stat().st_size)
-                                         for path in outputs.values()]
-            finally:
+            if not problems and new_files:
                 for new in new_files.values():
-                    new.abandon()
-        report.update(problems=problems, passed=not problems, seconds=round(time.monotonic() - began, 1))
-        if problems and not check_only:
-            report["files_of_an_earlier_run"] = [path.name for path in outputs.values() if path.exists()]
-        atomic_json(report_path, report)
+                    new.verify()
+                report["outputs"] = [dict(name=new.path.name, sha256=sha256(new.part), size_bytes=new.part.stat().st_size)
+                                     for new in new_files.values()]
+            elif new_files:
+                report["files_of_an_earlier_run"] = [path.name for path in outputs.values() if path.exists()]
+            report.update(problems=problems, passed=not problems, seconds=round(time.monotonic() - began, 1))
+            # The report goes ahead of the final names. A run that is stopped in between leaves a report whose files are
+            # missing or have other checksums, and the next run may replace them.
+            atomic_json(report_path, report)
+            if not problems:
+                for new in new_files.values():
+                    new.publish()
+        except ValueError as error:
+            raise RuntimeError(f"The run stopped: {error}") from error
+        finally:
+            for new in new_files.values():
+                new.abandon()
     print(f"Wrote {report_path}", flush=True)
     return report
 
@@ -471,7 +585,8 @@ def _go_through(files, solve, settings, tried, new_files, report):
         print(f"Part {number} of {len(parts)}: {time.monotonic() - began:.0f} s", flush=True)
     if not new_files:
         return trial.verdict()
-    report.update(squares_solved=solved, squares_without_solution=len(failures), examples_without_solution=failures[:20],
+    report.update(squares_solved=solved, squares_without_soil_or_forcing=complete.size - solved - len(failures),
+                  squares_refused_by_the_solver=len(failures), examples_of_refusals=failures[:20],
                   water_balance=dict(largest_daily_error_mm=error if np.isfinite(error) else None, limit_mm=limit),
                   change=change.summary())
     # With the settings of the files the whole grid has to agree, otherwise the squares that were tried. Other settings
@@ -493,6 +608,8 @@ def describe(report):
     where = f"{report['trial']['squares']} squares" if "trial" in report else "all squares"
     lines = [f"The settings of the files give back the files on {where}: soil moisture differs by more than one step at "
              f"{max(row['share_beyond_one_step'] for row in states):.3%} of the values at most, by {max(row['largest_difference'] for row in states):.4f} m3 m-3 at most"]
+    if report["records"]["new"] != report["records"]["present"] and report["settings_unchanged"]:
+        lines.append("The new record holds the same factors: the values stay as they were and the headers name the new record")
     if not report["settings_unchanged"]:
         lines += [f"{name}: mean {row['present_mean']:.4f} before, {row['new_mean']:.4f} now" for name, row in report["change"].items()
                   if name != "valid_forcing"]
@@ -530,7 +647,8 @@ def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
-        report = rerun(**vars(args))
+        with orderly_end():
+            report = rerun(**vars(args))
     except ValueError as error:
         parser.error(str(error))
     print("\n".join(describe(report)))

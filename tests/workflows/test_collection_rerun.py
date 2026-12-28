@@ -11,9 +11,14 @@ Dependencies: numpy, pandas, xarray, rioxarray, netCDF4, pytest; numba for one t
 """
 
 import hashlib
+import importlib.util
 import json
+import multiprocessing
+import os
 from pathlib import Path
 import shutil
+import signal
+import threading
 
 import netCDF4
 import numpy as np
@@ -45,6 +50,7 @@ FLUXES = ("actual_et", "actual_transpiration", "drainage", "overflow")
 SOIL = ("porosity", "wilting_point", "available_water_capacity", "b_coefficient", "conductivity_sat")
 KINDS = ("soil_moisture", "water_fluxes", "forcing", "soil_layers")
 TEXTS = dict(source="PySWEB; inputs: Landsat; an aridity map", acknowledgement="The dry bound uses an aridity map.")
+FIT_TEXT = "The site factors were fitted to station records of 2016-2020; the later years are independent of the fit."
 
 
 def whole_forcing():
@@ -134,7 +140,7 @@ def header_of(record, *, mode="default", variant=None, base=None, fit=None):
     if fit:
         header.update({f"sweb_{key}": fit[key] for key in ("porosity_factor", "extraction_threshold_factor", "diffusivity_scale")},
                       sweb_site_calibration_id=fit["artifact_id"], sweb_site_calibration_period="2016-01-01 to 2020-12-31",
-                      sweb_site_calibration_targets="station")
+                      sweb_site_calibration_targets="station", comment=FIT_TEXT)
     return header
 
 
@@ -203,7 +209,9 @@ def site_fit(path, reference=None, **changes):
     content = dict(schema_version="site-storage-bounds-v2", formulation_version=FORMULATION_VERSION, site=SITE, porosity_factor=.97,
                    extraction_threshold_factor=.8, diffusivity_scale="retention-curve", extraction_threshold_base="reference",
                    fitted_on=["2016-01-01", "2020-12-31"], observations=["station", "network"],
-                   precipitation=dict(product="GSMaP", effective_rainfall="none"), reference=dict(artifact_id=reference))
+                   precipitation=dict(product="GSMaP", effective_rainfall="none"))
+    if reference is not None:
+        content["reference"] = dict(artifact_id=reference)
     content.update(changes)
     content["artifact_id"] = canonical_id(content)
     path.write_text(json.dumps(content))
@@ -312,8 +320,10 @@ def test_the_settings_of_the_files_give_back_the_files(runs, tmp_path, kind):
     assert_output(tmp_path / "new", files, output)
     report = report_of(tmp_path / "new")
     assert report["passed"] and report["problems"] == [] and report["settings_unchanged"] and "trial" not in report
-    assert report["squares_solved"] == 39 and report["squares_without_solution"] == 1
-    assert report["examples_without_solution"][0].startswith("row 5, column 1: Invalid physical hydraulic inputs")
+    # Of the 42 squares, one has no forcing, one a gap in its soil, and the solver refuses the soil of a third.
+    assert report["squares_solved"] == 39 and report["squares_without_soil_or_forcing"] == 2 and report["squares_refused_by_the_solver"] == 1
+    assert len(report["examples_of_refusals"]) == 1
+    assert report["examples_of_refusals"][0].startswith("row 5, column 1: Invalid physical hydraulic inputs")
     assert (report["first_day"], report["first_written_day"], report["last_day"]) == ("2019-12-20", "2020-01-09", "2020-03-28")
     assert set(report["change"]) == {*(f"rzsm_layer_{k}" for k in range(1, 6)), "valid_forcing", *FLUXES}
     for name, row in report["change"].items():
@@ -419,13 +429,17 @@ def test_a_record_with_the_present_factor_changes_the_header_alone(runs, tmp_pat
     """Many places keep their dry factor under the rule. Their whole grid is compared, and the header names the rule."""
     files, reference = runs["default"]["files"], dry_bound(tmp_path / "bound", .43)
     assert call(files, tmp_path / "new", "--reference-file", reference) == 2
-    assert "would still name GSSM in source, acknowledgement" in " ".join(capsys.readouterr().err.split())
+    assert "would still name GSSM1km in source, acknowledgement" in " ".join(capsys.readouterr().err.split())
     assert call(files, tmp_path / "new", "--reference-file", reference, "--attributes", texts_file(tmp_path)) == 0
+    assert "The new record holds the same factors" in capsys.readouterr().out
     assert_output(tmp_path / "new", files, runs["default"]["output"])
     report, header = report_of(tmp_path / "new"), stored(tmp_path / "new" / files["soil_moisture"].name)[0]
     assert report["passed"] and report["settings_unchanged"] and "trial" not in report
     assert report["change"]["rzsm_layer_1"]["values"] == 81 * 39
-    assert header["sweb_reference_artifact_id"] == json.loads(reference.read_text())["artifact_id"] and header["sweb_aridity_index"] == .43
+    record = json.loads(reference.read_text())["artifact_id"]
+    assert header["sweb_reference_artifact_id"] == record and header["sweb_aridity_index"] == .43
+    assert report["records"] == dict(present=dict(reference_artifact="a" * 64, site_calibration=None),
+                                     new=dict(reference_artifact=record, site_calibration=None))
     assert header["dry_bound"] == "aridity rule in the upper 30 cm (aridity index 0.43)" and header["source"] == TEXTS["source"]
     assert header["history"].endswith("collection-rerun, dry factor 0.65 (before: 0.65)")
     # One value that differs anywhere on the grid stops the run.
@@ -446,8 +460,10 @@ def test_a_record_of_gssm1km_takes_the_place_of_the_rule(runs, tmp_path, capsys)
     reference = tmp_path / "gssm.json"
     reference.write_text(json.dumps(record))
     assert call(under_rule, tmp_path / "back", "--reference-file", reference) == 2
-    assert "would still name Aridity Index in source: give the new texts" in " ".join(capsys.readouterr().err.split())
-    texts.write_text(json.dumps(dict(source="PySWEB; inputs: Landsat; GSSM1km surface soil moisture")))
+    assert "would still name the aridity index in source, acknowledgement: give the new texts" in " ".join(capsys.readouterr().err.split())
+    # A text that the user states is taken as it is, also where it names the former product.
+    texts.write_text(json.dumps(dict(source="PySWEB; inputs: Landsat; GSSM1km surface soil moisture",
+                                     acknowledgement="The aridity rule gave way to GSSM1km.")))
     assert call(under_rule, tmp_path / "back", "--reference-file", reference, "--attributes", texts) == 0
     assert_output(tmp_path / "back", files, runs["default"]["output"])
     header = stored(tmp_path / "back" / files["water_fluxes"].name)[0]
@@ -455,7 +471,7 @@ def test_a_record_of_gssm1km_takes_the_place_of_the_rule(runs, tmp_path, capsys)
     assert header["sweb_reference_artifact_id"] == record["artifact_id"] and header["sweb_wet_reference_factor"] == 1.07
 
 
-def test_files_with_a_label_take_the_label_of_the_new_bound(runs, tmp_path):
+def test_files_with_a_label_take_the_label_of_the_new_bound(runs, tmp_path, capsys):
     files, texts = runs["labelled"]["files"], texts_file(tmp_path, product_version="2.0.0", comment="new", keywords=None)
     options = ("--reference-file", dry_bound(tmp_path / "bound", .8), "--attributes", texts)
     assert call(files, tmp_path / "new", *options, "--variant", "ARIDITY") == 0
@@ -471,21 +487,30 @@ def test_files_with_a_label_take_the_label_of_the_new_bound(runs, tmp_path):
     for name in STATES:
         found = stored(tmp_path / "new" / f"SWEB_{SITE}_ARIDITY_default_soil_moisture.nc")[1][name][-1]
         np.testing.assert_array_equal(found, expected[name], err_msg=name)
-    for wrong in ((), ("--variant", "GSSM"), ("--variant", "ARIDITY RULE")):
+    for wrong in ((), ("--variant", "GSSM"), ("--variant", "gssm"), ("--variant", "ARIDITY RULE"), ("--variant", "ARIDIT\u00c9")):
         assert call(files, tmp_path / "wrong", *options, *wrong) == 2
+        assert "give the label of the new one with --variant" in " ".join(capsys.readouterr().err.split())
     assert not (tmp_path / "wrong").exists()
 
 
-def test_a_new_site_calibration_goes_in_with_its_dry_bound(runs, tmp_path):
+def test_a_new_site_calibration_goes_in_with_its_dry_bound(runs, tmp_path, capsys):
     files, texts = runs["calibrated"]["files"], texts_file(tmp_path)
     reference = dry_bound(tmp_path / "bound", .47)
     fit = site_fit(tmp_path / "fit.json", json.loads(reference.read_text())["artifact_id"], porosity_factor=1.1,
                    extraction_threshold_factor=.9, fitted_on=["2017-01-01", "2021-12-31"])
     expected = simulate(tmp_path / "independent", runs["forcing"], runs["soil"], reference_file=str(reference), site_calibration_file=str(fit))
-    assert call(files, tmp_path / "new", "--reference-file", reference, "--site-calibration-file", fit, "--variant", "ARIDITY",
-                "--attributes", texts) == 0
+    options = ("--reference-file", reference, "--variant", "ARIDITY", "--attributes", texts)
+    # The present comment tells of a fit to 2016-2020.
+    assert call(files, tmp_path / "new", *options, "--site-calibration-file", fit) == 2
+    assert "would still name the former fit of the site in comment: give the new texts" in " ".join(capsys.readouterr().err.split())
+    texts_file(tmp_path, comment="The site factors were fitted to station records of 2017-2021.")
+    assert call(files, tmp_path / "new", *options, "--site-calibration-file", fit) == 0
     assert_output(tmp_path / "new", files, expected)
     header = stored(next((tmp_path / "new").glob("*_soil_moisture.nc")))[0]
+    assert header["comment"] == "The site factors were fitted to station records of 2017-2021."
+    report = report_of(tmp_path / "new")
+    assert report["records"]["new"]["site_calibration"] == header["sweb_site_calibration_id"] != report["records"]["present"]["site_calibration"]
+    assert report["rain_of_the_site_calibration"] == dict(product="GSMaP", effective_rainfall="none")
     assert (header["sweb_porosity_factor"], header["sweb_extraction_threshold_factor"], header["sweb_diffusivity_scale"]) == (1.1, .9, "retention-curve")
     assert header["sweb_site_calibration_id"] == json.loads(fit.read_text())["artifact_id"]
     assert header["sweb_site_calibration_period"] == "2017-01-01 to 2021-12-31"
@@ -497,6 +522,44 @@ def test_a_new_site_calibration_goes_in_with_its_dry_bound(runs, tmp_path):
         changes = collection_rerun.new_settings(opened, reference, bare)[1]
         assert "sweb_site_calibration_period" in opened.header and "sweb_site_calibration_targets" in opened.header
         assert not {"sweb_site_calibration_period", "sweb_site_calibration_targets"} & set(collection_rerun.new_header(opened.header, changes))
+        # The texts on the fit stay true where the new fit has the period and the targets of the former one.
+        changes = collection_rerun.new_settings(opened, reference, site_fit(
+            tmp_path / "same.json", json.loads(reference.read_text())["artifact_id"], observations=["station"]))[1]
+        assert collection_rerun.former_words(opened.header, changes, new_bound=False, new_fit=True) == {}
+
+
+def test_a_new_site_calibration_from_the_wilting_point_needs_no_reference_record(runs, tmp_path):
+    """Thresholds from the wilting point have no dry factor, so the fit names no record of one. The label stays."""
+    files = runs["wilting"]["files"]
+    fit = site_fit(tmp_path / "fit.json", extraction_threshold_base="wilting-point", porosity_factor=1.03, observations=["station"])
+    expected = simulate(tmp_path / "independent", runs["forcing"], runs["soil"], site_calibration_file=str(fit))
+    assert (expected["rzsm"] != runs["wilting"]["output"]["rzsm"]).mean() > .2
+    assert call(files, tmp_path / "new", "--site-calibration-file", fit) == 0
+    assert_output(tmp_path / "new", files, expected)
+    header = stored(tmp_path / "new" / files["soil_moisture"].name)[0]
+    assert header["dry_bound"] == "wilting point" and header["comment"] == FIT_TEXT and "sweb_reference_artifact_id" not in header
+    assert header["history"].endswith("collection-rerun, dry factor 1 (before: 1), new site calibration")
+
+
+@pytest.mark.parametrize("text,stale", [
+    ("Fitted to the records of the tower.", True), ("Calibration period 2016-2020.", True), ("Calibration period 2016\u20132020.", True),
+    ("Records of 2016 to 2020.", True), ("Water balance of 2016-2025.", False), ("From GSSM1km.", False), (np.float64(2016.), False)])
+def test_texts_on_a_former_fit_are_found(text, stale):
+    present = dict(comment=text, history="fitted before", sweb_site_calibration_period="2016-01-01 to 2020-12-31")
+    changes = dict(sweb_site_calibration_period="2016-01-01 to 2025-12-31", sweb_site_calibration_targets=None)
+    words = collection_rerun.former_words(present, changes, new_bound=False, new_fit=True)
+    if stale:
+        with pytest.raises(ValueError, match="the former fit of the site in comment: give"):
+            collection_rerun.new_header(present, changes, former=words)
+    assert collection_rerun.new_header(present, changes, former=words, texts=dict(comment="fitted again"))["comment"] == "fitted again"
+    assert stale or collection_rerun.new_header(present, changes, former=words)["comment"] == text
+
+
+def test_the_former_product_is_found_in_every_spelling(runs, tmp_path, capsys):
+    files = both("summary", "Soil water with a dry bound from gssm1km.")(tmp_path, runs["default"]["files"])
+    options = ("--reference-file", dry_bound(tmp_path / "bound", .47), "--attributes", texts_file(tmp_path))
+    assert call(files, tmp_path / "new", *options) == 2
+    assert "would still name GSSM1km in summary: give the new texts" in " ".join(capsys.readouterr().err.split())
 
 
 # Files that the settings do not give back are found, and nothing is written.
@@ -655,6 +718,9 @@ def test_a_square_that_loses_its_solution_stops_the_run(runs, tmp_path, monkeypa
     assert {path.name: path.read_bytes() for path in folder.glob("*.nc")} == finished and "outputs" not in report
     assert report["files_of_an_earlier_run"] == [files["soil_moisture"].name, files["water_fluxes"].name]
     assert "The folder still holds files of an earlier run" in capsys.readouterr().out
+    # These files may be replaced once the fault is gone.
+    monkeypatch.setattr(collection_rerun, "solve_squares", solve)
+    assert call(files, folder, *options) == 0 and "files_of_an_earlier_run" not in report_of(folder)
 
 
 # Requests that do not fit the files are refused before any work.
@@ -738,14 +804,18 @@ def test_files_that_do_not_belong_together_are_refused(runs, tmp_path, capsys, c
 @pytest.mark.parametrize("kind,options,message", [
     ("default", ("--reference-file", "other site"), "belongs to TEST_Other and the files to TEST_Site"),
     ("default", ("--reference-file", "none.json"), "none.json does not exist"),
-    ("default", ("--reference-file", "rule"), "would still name GSSM in source, acknowledgement"),
+    ("default", ("--reference-file", "rule"), "would still name GSSM1km in source, acknowledgement"),
+    ("default", ("--reference-file", "list"), "list.json does not hold a JSON object"),
+    ("default", ("--reference-file", "no JSON"), "no.json cannot be read as JSON"),
     ("default", ("--reference-file", "rule", "--variant", "ARIDITY"), "--variant goes with a new dry bound"),
     ("default", ("--variant", "ARIDITY"), "--variant goes with a new dry bound"),
     ("default", ("--site-calibration-file", "fit"), "these hold the mode default"),
     ("default", ("--check-only", "--reference-file", "rule"), "--check-only tries the settings of the files"),
-    ("default", ("--attributes", "forbidden"), "--attributes cannot set sweb_root_beta, site"),
-    ("default", ("--attributes", "list"), "holds one JSON object"),
-    ("default", ("--attributes", "truth"), "holds one JSON object"),
+    ("default", ("--attributes", "forbidden"), "--attributes cannot set sweb_root_beta, site, dry_bound"),
+    ("default", ("--attributes", "list"), "list.json does not hold a JSON object"),
+    ("default", ("--attributes", "truth"), "a text, a number or null for an attribute, and source holds something else"),
+    ("default", ("--attributes", "large number"), "a text, a number or null for an attribute, and version holds something else"),
+    ("default", ("--attributes", "path in a name"), "names of letters, digits and underscores, and one is 'a/b'"),
     ("default", ("--workers", "0"), "start at 1"),
     ("wilting", ("--reference-file", "rule"), "take no dry bound"),
     ("wilting", ("--site-calibration-file", "fit"), "fitted on the reference base and the files start from the wilting-point base"),
@@ -754,6 +824,10 @@ def test_files_that_do_not_belong_together_are_refused(runs, tmp_path, capsys, c
     ("calibrated", ("--site-calibration-file", "fit for the rule"), "under another reference record"),
     ("calibrated", ("--site-calibration-file", "fit of another site"), "belongs to TEST_Other"),
     ("calibrated", ("--site-calibration-file", "fit with another rain"), "fitted with the rain rule usda-scs"),
+    ("calibrated", ("--site-calibration-file", "fit with a rain product alone"), "fitted with the rain rule smith1992"),
+    ("calibrated", ("--site-calibration-file", "fit with a rain text"), "precipitation and reference of a site calibration record are JSON objects"),
+    ("calibrated", ("--site-calibration-file", "fit without a reference"), "does not name the reference record under which the site was fitted"),
+    ("calibrated", ("--site-calibration-file", "list"), "list.json does not hold a JSON object"),
 ])
 def test_requests_that_do_not_fit_the_files_are_refused(runs, tmp_path, capsys, kind, options, message):
     rule = dry_bound(tmp_path / "bound", .47)
@@ -764,10 +838,16 @@ def test_requests_that_do_not_fit_the_files_are_refused(runs, tmp_path, capsys, 
         "fit for the rule": site_fit(tmp_path / "rule_fit.json", json.loads(rule.read_text())["artifact_id"]),
         "fit of another site": site_fit(tmp_path / "other_fit.json", present, site="TEST_Other"),
         "fit with another rain": site_fit(tmp_path / "rain_fit.json", present, precipitation=dict(effective_rainfall="usda-scs")),
-        "forbidden": tmp_path / "forbidden.json", "list": tmp_path / "list.json", "truth": tmp_path / "truth.json"}
-    given["forbidden"].write_text(json.dumps(dict(sweb_root_beta=.95, site="other", source="fine")))
-    given["list"].write_text(json.dumps(["source"]))
-    given["truth"].write_text(json.dumps(dict(source=True)))
+        "fit with a rain product alone": site_fit(tmp_path / "product_fit.json", present, precipitation=dict(product="GSMaP")),
+        "fit with a rain text": site_fit(tmp_path / "text_fit.json", present, precipitation="GSMaP"),
+        "fit without a reference": site_fit(tmp_path / "bare_fit.json")}
+    contents = {"forbidden": dict(sweb_root_beta=.95, site="other", source="fine", dry_bound="mine"), "list": ["source"],
+                "truth": dict(source=True), "large number": dict(version=2 ** 70), "path in a name": {"a/b": "text"}}
+    for name, content in contents.items():
+        given[name] = tmp_path / f"{name.split()[0]}.json"
+        given[name].write_text(json.dumps(content))
+    given["no JSON"] = tmp_path / "no.json"
+    given["no JSON"].write_text("source: Landsat")
     capsys.readouterr()
     assert call(runs[kind]["files"], tmp_path / "new", *(given.get(option, option) for option in options)) == 2
     assert message in " ".join(capsys.readouterr().err.split())
@@ -785,6 +865,84 @@ def test_the_present_files_are_never_replaced(runs, tmp_path, capsys, monkeypatc
         assert {kind: path.read_bytes() for kind, path in files.items()} == before and len(list((tmp_path / "files").iterdir())) == 4
 
 
+    # A check replaces nothing, so its report may stand beside them.
+    assert call(files, tmp_path / "files", "--check-only") == 0
+    assert {kind: path.read_bytes() for kind, path in files.items()} == before
+    assert {path.name for path in (tmp_path / "files").iterdir()} == {path.name for path in files.values()} | {f"SWEB_{SITE}_check.json"}
+
+
+def test_a_released_file_under_another_name_is_not_replaced(runs, tmp_path, capsys):
+    """On a disk that ignores the case of letters a folder has several spellings, and a file can have several names."""
+    files = changed(runs["default"]["files"], tmp_path / "files", "forcing", lambda data: None)
+    before = {kind: path.read_bytes() for kind, path in files.items()}
+    (tmp_path / "linked").mkdir()
+    os.link(files["water_fluxes"], tmp_path / "linked" / files["water_fluxes"].name)
+    folders = [tmp_path / "linked"] + [folder for folder in (tmp_path / "FILES",) if folder.exists()]
+    for folder in folders:
+        assert call(files, folder) == 2
+        assert "would replace the present ones" in " ".join(capsys.readouterr().err.split())
+        assert {kind: path.read_bytes() for kind, path in files.items()} == before and not list(folder.glob("*.json"))
+
+
+def test_only_files_of_an_earlier_run_are_replaced(runs, tmp_path, capsys):
+    """Files of another variant, a folder and a broken link under the name of a new file stay, and so does another JSON file."""
+    files, name = runs["labelled"]["files"], f"SWEB_{SITE}_ARIDITY_default_water_fluxes.nc"
+    options = ("--reference-file", dry_bound(tmp_path / "bound", .47), "--variant", "ARIDITY", "--attributes", texts_file(tmp_path))
+
+    def refused(folder, message):
+        found = {path.name: path.read_bytes() if path.is_file() else None for path in folder.iterdir()}
+        assert call(files, folder, *options) == 2 and message in " ".join(capsys.readouterr().err.split())
+        assert {path.name: path.read_bytes() if path.is_file() else None for path in folder.iterdir()} == found
+
+    places = {kind: tmp_path / kind for kind in ("file", "folder", "link", "report")}
+    for place in places.values():
+        place.mkdir()
+    (places["file"] / name).write_bytes(b"released")
+    (places["folder"] / name).mkdir()
+    (places["link"] / name).symlink_to(tmp_path / "nowhere.nc")
+    for kind in ("file", "folder", "link"):
+        refused(places[kind], "no report beside it says that this command wrote it")
+    report = places["report"] / f"SWEB_{SITE}_ARIDITY_default_rerun.json"
+    for content, message in ((dict(site=SITE), "is no report of this command"), ("notes", "does not hold a JSON object")):
+        report.write_text(json.dumps(content))
+        refused(places["report"], message)
+    # What this command wrote it may write again, also for another request.
+    report.unlink()
+    assert call(files, places["report"], *options) == 0
+    other = ("--reference-file", dry_bound(tmp_path / "other", .44), *options[2:])
+    assert call(files, places["report"], *other) == 0
+    assert stored(places["report"] / name)[0]["sweb_aridity_index"] == .44
+
+
+def test_places_and_names_that_cannot_hold_the_new_files_are_refused(runs, tmp_path, capsys):
+    files, place = runs["default"]["files"], tmp_path / "place"
+    place.write_text("a file")
+    for folder in (place, place / "below"):
+        assert call(files, folder) == 2
+        assert "cannot be made" in " ".join(capsys.readouterr().err.split())
+    assert place.read_text() == "a file"
+    # Soil moisture and water fluxes of one name in 2 folders.
+    copies = dict(files)
+    for kind in ("soil_moisture", "water_fluxes"):
+        (tmp_path / kind).mkdir()
+        copies[kind] = Path(shutil.copy(files[kind], tmp_path / kind / ("run.nc" if kind == "soil_moisture" else "RUN.nc")))
+    assert call(copies, tmp_path / "new") == 2
+    assert "both have the file name run.nc" in " ".join(capsys.readouterr().err.split())
+    assert not (tmp_path / "new").exists()
+
+
+def test_the_compiled_solver_is_refused_without_numba(runs, tmp_path, monkeypatch, capsys):
+    find = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *more: None if name == "numba" else find(name, *more))
+    files = runs["default"]["files"]
+    assert call(files, tmp_path / "new", "--solver-backend", "numba") == 2
+    assert "numba needs pip install" in " ".join(capsys.readouterr().err.split()) and not (tmp_path / "new").exists()
+    with pytest.raises(ValueError, match="The solver is reference"):
+        collection_rerun.rerun(**files, output_dir=tmp_path / "new", solver_backend="fortran")
+    assert collection_rerun.rerun(**files, output_dir=tmp_path / "new", check_only=True, check_squares=1)["solver_backend"] == "reference"
+    assert "about 100 times slower" in capsys.readouterr().out
+
+
 # Finished work is kept, and unfinished work leaves nothing behind.
 
 def test_a_finished_run_is_left_as_it_is(runs, tmp_path, capsys, monkeypatch):
@@ -799,7 +957,7 @@ def test_a_finished_run_is_left_as_it_is(runs, tmp_path, capsys, monkeypatch):
     # Another request does not take the finished run for its own.
     assert call(files, folder, "--skip-existing", "--reference-file", dry_bound(tmp_path / "bound", .47),
                 "--attributes", texts_file(tmp_path)) == 2
-    assert "belongs to a run with other inputs, settings or software" in " ".join(capsys.readouterr().err.split())
+    assert "the report of a run with other inputs, settings or software" in " ".join(capsys.readouterr().err.split())
     # A file that was changed or lost is computed again.
     monkeypatch.setattr(collection_rerun, "solve_squares", solve)
     with netCDF4.Dataset(folder / files["soil_moisture"].name, "a") as data:
@@ -835,13 +993,83 @@ def test_an_interrupted_run_leaves_no_file(runs, tmp_path, monkeypatch):
     assert list(folder.iterdir()) == []
 
 
-@pytest.mark.parametrize("name", ["rzsm", "rzsm_end", "overflow"])
+@pytest.mark.parametrize("workers", [1, 2])
+def test_the_signal_of_a_batch_system_ends_a_run_in_order(runs, tmp_path, monkeypatch, workers):
+    """After SIGTERM no worker goes on and no unfinished file stays, and the program has its former answer to the signal."""
+    files, folder, seen = runs["default"]["files"], tmp_path / "new", []
+
+    def signalled(self, rows, columns, values):
+        seen.append((len(list(folder.glob("*.nc.part"))), len(multiprocessing.active_children())))
+        signal.raise_signal(signal.SIGTERM)
+
+    def signalled_again(self, abandon=collection.NewFile.abandon):
+        signal.raise_signal(signal.SIGTERM)
+        abandon(self)
+
+    monkeypatch.setattr(collection.NewFile, "write", signalled)
+    # A second signal does not disturb the end.
+    monkeypatch.setattr(collection.NewFile, "abandon", signalled_again)
+    before = signal.getsignal(signal.SIGTERM)
+    assert call(files, folder, "--workers", workers) == 143
+    assert seen == [(2, 0 if workers == 1 else 2)]
+    assert list(folder.iterdir()) == [] and not multiprocessing.active_children()
+    assert signal.getsignal(signal.SIGTERM) == before
+
+
+def test_the_command_runs_outside_the_main_thread(runs, tmp_path):
+    """Only the main thread of a program can answer signals."""
+    status = []
+    thread = threading.Thread(target=lambda: status.append(call(runs["default"]["files"], tmp_path / "new", "--check-only", "--check-squares", 1)))
+    thread.start()
+    thread.join()
+    assert status == [0]
+
+
+@pytest.mark.parametrize("renamed", [0, 1])
+def test_a_run_that_stops_before_its_files_have_their_names_is_repeated(runs, tmp_path, monkeypatch, capsys, renamed):
+    """The report comes first. It names files that are missing, so the run counts as unfinished, and the next one may go on."""
+    files, folder, publish, done = runs["default"]["files"], tmp_path / "new", collection.NewFile.publish, []
+
+    def stopped(self):
+        if len(done) == renamed:
+            raise KeyboardInterrupt
+        done.append(publish(self))
+
+    monkeypatch.setattr(collection.NewFile, "publish", stopped)
+    with pytest.raises(KeyboardInterrupt):
+        call(files, folder)
+    names = [files[kind].name for kind in ("soil_moisture", "water_fluxes")]
+    assert sorted(path.name for path in folder.iterdir()) == sorted([f"SWEB_{SITE}_rerun.json", *names[:renamed]])
+    assert [row["name"] for row in report_of(folder)["outputs"]] == names
+    monkeypatch.setattr(collection.NewFile, "publish", publish)
+    assert call(files, folder, "--skip-existing") == 0
+    assert "Finished before" not in capsys.readouterr().out
+    assert_output(folder, files, runs["default"]["output"])
+    for row in report_of(folder)["outputs"]:
+        content = (folder / row["name"]).read_bytes()
+        assert (hashlib.sha256(content).hexdigest(), len(content)) == (row["sha256"], row["size_bytes"])
+
+
+def test_an_error_of_the_computation_is_no_refused_request(runs, tmp_path, monkeypatch):
+    """Status 2 is for requests. A value that the files cannot store stops the run with an error, and no file stays."""
+    def outside(task):
+        raise ValueError("a value lies outside the range that int16 can store")
+
+    monkeypatch.setattr(collection_rerun, "solve_squares", outside)
+    with pytest.raises(RuntimeError, match="The run stopped: a value lies outside"):
+        call(runs["default"]["files"], tmp_path / "new")
+    assert list((tmp_path / "new").iterdir()) == []
+
+
+@pytest.mark.parametrize("name", ["rzsm", "rzsm_end", "overflow", "time", "cold_season", "y", "layer_bottom", "time_bnds"])
 def test_a_file_that_does_not_hold_what_was_written_is_not_published(runs, tmp_path, monkeypatch, name):
     files, folder, verify = runs["default"]["files"], tmp_path / "new", collection.NewFile.verify
 
     def damaged(self):
         if name in self.fresh:
             self.data[name][-1, ..., 6, 3] += 1
+        elif name in self.data.variables and name not in (*STATES, *FLUXES):
+            self.data[name][-1] = self.data[name][-1] + 1
         verify(self)
 
     monkeypatch.setattr(collection.NewFile, "verify", damaged)
