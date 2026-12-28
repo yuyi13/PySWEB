@@ -55,8 +55,8 @@ The command writes `probes/west_probe.csv` and `probes/east_probe.csv`. It finds
 
 | Probe | Soil | Realised ET (mm) | Mean soil moisture, 5–15 cm (m³ m⁻³) | Driest day, 5–15 cm (m³ m⁻³) |
 |---|---|---|---|---|
-| `west_probe` | Loam | 496.4 | 0.250 | 0.136 |
-| `east_probe` | Sandy loam | 473.1 | 0.171 | 0.069 |
+| `west_probe` | Loam | 506.4 | 0.239 | 0.071 |
+| `east_probe` | Sandy loam | 483.5 | 0.164 | 0.036 |
 
 <p align="center">
   <img src="../docs/assets/figures/tutorial06_time_series_at_a_point.png" width="100%" alt="Daily soil moisture at 2 probes of a synthetic field, at 5 to 15 cm and at 30 to 60 cm: the probe on the loam stays wetter than the probe on the sandy loam">
@@ -80,11 +80,11 @@ Area of the run: 1 x 1 square of 30 m around the point
 Product: SSEBop_ET.nc
 Product: SWEB_RZSM.nc
 Product: point_series.csv
-Rain: all of it enters the soil
-Dry bound: GSSM1km of 2011 to 2020 over the square of 5.1 km around the point
+Rain: GSMaP, all of it enters the soil
+Dry bound: aridity rule, from the Global Aridity Index in the square that holds the point
 ```
 
-The last 2 lines are settings that a run at a point takes from the station collections of the SWEB studies. All rain enters the soil, where a run over an area reduces the monthly rain. The dry bound of the upper soil is the wilting point times a factor of at most 1, which the run derives from the surface soil moisture of GSSM1km around the point, where a run over an area takes the wilting point. The last lines of the template change either setting, and soil of your own needs the dry bound named.
+The last 2 lines are the settings of the run. The rain is that of GSMaP, and at a point all of it enters the soil, where a run over an area reduces the monthly rain. The dry bound of the upper soil follows the aridity of the place: the run reads the Global Aridity Index in the square of that product that holds the point. Up to an aridity index of 0.4 the upper soil dries to half its wilting point, from an index of 0.5 to its wilting point, with a straight line between. The marked lines of the template change the rain rule, the rain product and the dry bound: `aridity_index = 0.32` states your own index, and `dry_bound = "gssm1km"` takes the bound from the surface soil moisture of GSSM1km in the square of that product that holds the point.
 
 A run at a point saves the soil water balance, the product files and the disk space of all other squares. It does not shorten the ET stage: that stage reads the Landsat scenes over a margin of 14.4 km around the point, as for a square, because the cold reference of each scene comes from the neighbourhood. [`pipeline/global/README.md`](../pipeline/global/README.md#a-run-at-a-point) states what has been tested with real data.
 
@@ -95,4 +95,4 @@ A run at a point saves the soil water balance, the product files and the disk sp
 | Product files of a run over an area, and one or several probes inside it | `pysweb point` on the product files |
 | One station or probe, and no need for maps | `point` in the configuration of the run |
 
-A square gives the same series in a run at a point and in a run over a larger area, up to the last digits of single precision: rain and soil are resampled to the squares of each run, and columns exchange no water.
+Under one dry bound, a square gives the same series in a run at a point and in a run over a larger area, up to the last digits of single precision: rain and soil are resampled to the squares of each run, and columns exchange no water. The aridity rule takes the index of the one square at a point and the mean index over an area, so the 2 bounds can differ where the index lies between 0.4 and 0.5; `aridity_index` states one index for both runs.

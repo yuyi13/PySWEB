@@ -1,9 +1,9 @@
 """
 Script: test_defaults.py
 Objective: Verify sensor opt-in, 2013 initialisation and exact metric point chips.
-Author: Yi Yu (with assistance from Codex)
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-18
-Last updated: 2026-10-18
+Last updated: 2026-12-28
 Inputs: Temporary TOML configurations and synthetic native Landsat rasters.
 Outputs: Offline workflow policy, pixel identity and footprint assertions.
 Usage: python -m pytest tests/workflows/test_defaults.py
@@ -45,11 +45,18 @@ def test_defaults_use_single_modern_sensor_path_and_2013_initialisation(tmp_path
     assert plan['calibration_scoring_window'] == ['2014-01-01', '2020-12-31']
     assert plan['initialization_window'] == ['2013-05-17', '2013-12-31']
     import pysweb
-    calls = []
+    import pysweb.met.gsmap
+    calls, rain = [], []
     monkeypatch.setattr(pysweb.ssebop, 'prepare_inputs', lambda **kwargs: calls.append(kwargs))
+    # The rain of GSMaP is a download of its own: a stand-in takes the request in its place.
+    monkeypatch.setattr(pysweb.met.gsmap, 'daily_precipitation', lambda *arguments: rain.append(arguments))
     config['calibration']['enabled'] = False
     run_config(config, stages=['prepare'])
     assert len(calls) == 1 and calls[0]['sensors'] == ['LC08', 'LC09']
+    # One request for whole months, over the extent of the other downloads.
+    (extent, first, last, folder, project), = rain
+    assert extent == calls[0]['extent'] and (str(first.date()), str(last.date())) == ('2013-05-01', '2020-12-31')
+    assert folder == tmp_path / 'outputs/study/inputs/met/gsmap' and project == ''
 
 
 @pytest.mark.parametrize('enabled', ['true', 'false'])

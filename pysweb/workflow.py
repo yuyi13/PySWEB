@@ -154,16 +154,47 @@ def load_config(path):
     if (config.get("forcing", {}).get("reconstruction") or {}).get("partition", "development") not in ("development", "none"):
         # Refused here, before any scene is retrieved or any package is unpacked.
         raise ValueError("forcing.reconstruction.partition must be development or none")
-    if "point" in run:
-        # A run at a point takes the settings of the station collections unless the configuration names
-        # others: all rain enters the soil (pysweb.workflow_native.rain_rule), and the dry bound comes from
-        # GSSM1km (pysweb.point_reference).
-        from pysweb.workflow_native import derives_dry_bound
-        if derives_dry_bound(config) and soil.get("source", "openlandmap") != "openlandmap":
+    # The dry bound of the upper soil. Without a word, a run takes the aridity rule: half the wilting point in dry
+    # places and the wilting point in wetter ones (pysweb.swb.formulation.aridity_dry_factor). model.dry_bound
+    # names another one in plain words.
+    from pysweb.workflow_native import DRY_BOUNDS, chosen_dry_bound
+    chosen_bound = config.get("model", {}).get("dry_bound")
+    if chosen_bound is not None:
+        if chosen_bound not in DRY_BOUNDS:
+            raise ValueError(f"model.dry_bound must be one of {DRY_BOUNDS}")
+        if config["model"].get("reference_file") or "extraction_threshold" in config["model"]:
+            raise ValueError("Name the dry bound once: model.dry_bound, or model.reference_file with "
+                             "model.extraction_threshold")
+        if chosen_bound == "wilting-point" and config.get("calibration", {}).get("enabled"):
+            raise ValueError("An enabled calibration cannot be combined with the wilting point as the dry bound")
+        if chosen_bound == "gssm1km" and soil.get("source", "openlandmap") != "openlandmap":
             # The factor is a ratio to the wilting point of OpenLandMap, so it belongs to that soil.
-            raise ValueError('A run at a point derives its dry bound from GSSM1km with the OpenLandMap soil. '
-                             'With another soil source, set model.extraction_threshold = "wilting-point" '
-                             'or name a reference record as model.reference_file')
+            raise ValueError('The dry bound from GSSM1km is derived with the OpenLandMap soil. With another soil '
+                             'source, leave model.dry_bound out or set it to "wilting-point", or name a reference '
+                             'record as model.reference_file')
+        if chosen_bound == "gssm1km" and config.get("calibration", {}).get("enabled"):
+            # The record names the squares of GSSM1km behind its factor, and a fit takes the cells of its own
+            # support; the 2 sets were not brought together for a run of this workflow.
+            raise ValueError('The dry bound from GSSM1km is not available with an enabled calibration. Leave '
+                             'model.dry_bound out for the aridity rule, or name a reference record as '
+                             'model.reference_file')
+    stated_index = config.get("model", {}).get("aridity_index")
+    if run["grid_mode"] != "native" and (chosen_bound is not None or stated_index is not None):
+        # The legacy grid has no stage that writes the record of a dry bound.
+        raise ValueError("model.dry_bound and model.aridity_index belong to the native grid of Landsat. A run on the "
+                         "legacy grid (run.resolution) takes a reference record as model.reference_file; without "
+                         "one, the upper soil dries to half its wilting point")
+    if stated_index is not None:
+        if chosen_dry_bound(config) != "aridity":
+            raise ValueError('model.aridity_index belongs to the aridity rule. It does not go with another '
+                             'model.dry_bound, with model.reference_file or with the wilting point as the threshold; '
+                             'a configured study that takes the rule writes model.dry_bound = "aridity" beside it')
+        from pysweb.swb.formulation import aridity_dry_factor
+        try:
+            aridity_dry_factor(stated_index)
+        except ValueError as error:
+            raise ValueError("model.aridity_index is a number of 0 or more: the mean annual precipitation over "
+                             "the reference evapotranspiration") from error
     rain_settings = config.get("forcing", {}).get("precipitation", {})
     if set(rain_settings) - {"product", "effective_rainfall"}:
         raise ValueError(f"Unknown forcing.precipitation settings: {sorted(set(rain_settings) - {'product', 'effective_rainfall'})}")
@@ -184,6 +215,8 @@ def load_config(path):
         "solver_backend",
         "extraction_threshold",
         "site_calibration_file",
+        "dry_bound",
+        "aridity_index",
     }
     allowed_calibration = {
         "enabled",
@@ -260,7 +293,8 @@ def load_config(path):
         retrieval['meteorology_files'][key] = str(value if value.is_absolute() else (path.parent/value).resolve())
     from pysweb.swb.spinup import enabled_spinup
     site_options = bool(config.get('model', {}).get('site_calibration_file')
-                        or config.get('model', {}).get('extraction_threshold', 'reference') != 'reference')
+                        or config.get('model', {}).get('extraction_threshold', 'reference') != 'reference'
+                        or config.get('model', {}).get('dry_bound') == 'wilting-point')
     if site_options and enabled_spinup(config.get('spinup')):
         # The convergence gate of a repeated spin-up runs the column with the reference thresholds.
         raise ValueError('A site calibration record or the wilting-point threshold cannot be combined with an enabled spin-up')

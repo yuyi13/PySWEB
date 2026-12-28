@@ -245,6 +245,57 @@ def test_acquire_verifies_the_package_and_unpacks_its_sources(tmp_path):
         site_rebuild.acquire(plan)
 
 
+def test_rebuild_takes_a_record_of_the_aridity_rule_in_the_place_of_the_reference_of_its_package(tmp_path):
+    """The dry bound acts after the retrieval: the ET of the package stays, and the record of the rule is named."""
+    from pysweb import aridity_bound
+    from pysweb.site_workflow import references
+
+    package, plan, _ = write_package(tmp_path)
+    base = Path(plan['base'])
+    # The reference of the package, named again: nothing is replaced.
+    site_rebuild.acquire(plan)
+    assert json.loads((base/'acquisition_inputs.json').read_text())['replaced_reference'] is None
+    # A record of the rule for this site.
+    rule = aridity_bound.derive(base/'dry_bound', name='site', aridity_index=.3)
+    named = base/'dry_bound/reference.json'
+    with_rule = copy.deepcopy(plan)
+    with_rule['config_values']['model']['reference_file'] = str(named)
+    assert len(site_rebuild.acquire(with_rule)) == 3
+    record = json.loads((base/'acquisition_inputs.json').read_text())
+    assert record['passed'] and record['replaced_reference'] == dict(
+        schema_version='aridity-rule-v1', artifact_id=rule['artifact_id'], sha256=sha256(named), aridity_index=.3,
+        dry_reference_factor=.5, package_reference_sha256=sha256(tmp_path/'old-reference.json'))
+    # The record enters the identity of the plan through its content; the reference of the package adds nothing to it.
+    assert 'aridity_rule_reference' not in science_identity(plan)
+    assert science_identity(with_rule) == dict(science_identity(plan), aridity_rule_reference=rule['artifact_id'])
+    wetter = aridity_bound.derive(base/'wetter', name='site', aridity_index=.8)
+    in_a_wetter_climate = copy.deepcopy(plan)
+    in_a_wetter_climate['config_values']['model']['reference_file'] = str(base/'wetter/reference.json')
+    assert science_identity(in_a_wetter_climate)['aridity_rule_reference'] == wetter['artifact_id'] != rule['artifact_id']
+    # Its file is among the inputs whose checksums the receipts hold, and the stage references takes it as it is.
+    from pysweb.site_workflow import external_inputs
+    assert named in external_inputs(with_rule)
+    assert record['retained_inputs'][str(named.resolve())]['sha256'] == sha256(named)
+    assert references(with_rule) == [base/'reference-validation.json']
+    assert json.loads((base/'reference-validation.json').read_text()) == dict(
+        passed=True, mode='reuse_fixed', path=str(named), sha256=sha256(named))
+    # A record of the rule for another site is refused, and so is one that was changed.
+    aridity_bound.derive(base/'other', name='another-site', aridity_index=.3)
+    other = copy.deepcopy(plan)
+    other['config_values']['model']['reference_file'] = str(base/'other/reference.json')
+    with pytest.raises(ValueError, match='The record of the aridity rule was written for another site: another-site'):
+        site_rebuild.acquire(other)
+    named.write_text(named.read_text().replace('"site": "site"', '"site": "elsewhere"'))
+    with pytest.raises(ValueError, match='modified reference record of the aridity rule'):
+        site_rebuild.acquire(with_rule)
+    # Any other file still has to be the reference of the package.
+    for content in ('{"schema_version": "gssm-native-p01-p99-v1", "artifact_id": "another"}', '{"artifact_id": "another"}',
+                    'no record', '[1, 2]'):
+        named.write_text(content)
+        with pytest.raises(ValueError, match='The physical reference differs from the one of the package'):
+            site_rebuild.acquire(with_rule)
+
+
 @pytest.mark.parametrize('key', ['derive_physical_reference', 'acquire_missing_sources', 'reuse_pilot'])
 def test_rebuild_refuses_plans_that_make_their_own_sources_or_reference(tmp_path, key):
     package, plan, _ = write_package(tmp_path)

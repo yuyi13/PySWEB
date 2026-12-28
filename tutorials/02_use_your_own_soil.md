@@ -89,8 +89,8 @@ It then runs a sandy loam, given as a second profile table:
 
 | Soil | Realised ET (mm) | Unmet demand (mm) | Drainage (mm) | Soil water on the last day (mm) |
 |---|---|---|---|---|
-| Loam | 496.4 | 153.4 | 139.9 | 198.1 |
-| Sandy loam | 473.1 | 176.7 | 109.1 | 122.6 |
+| Loam | 506.4 | 143.4 | 139.6 | 188.4 |
+| Sandy loam | 483.5 | 166.4 | 105.0 | 116.4 |
 
 The sandy loam holds less water than the loam through the year (b). When the crop requests most, it supplies less, and more of the request stays unmet (a). Both soils are synthetic, so the numbers show the direction of the effect and no measured difference. The 4 runs took 15 s on an Apple M3 Pro (28 December 2026).
 

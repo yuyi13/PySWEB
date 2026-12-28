@@ -92,11 +92,12 @@ def main() -> None:
     print(f"Area of the run: {int(size / 30)} x {int(size / 30)} square of {size:g} m around the point")
     for product in plan["products"]:
         print(f"Product: {Path(product).name}")
-    # A run at a point takes 2 settings of the station collections of the SWEB studies by default.
-    at_a_point = plan["point_settings"]
-    print("Rain: all of it enters the soil" if at_a_point["effective_rainfall"] == "none"
-          else f"Rain: reduced by the rule {at_a_point['effective_rainfall']}")
-    print(f"Dry bound: {at_a_point['dry_bound'].split('; record in')[0]}")
+    # The settings that the plan names: the rain product, the rain rule and the dry bound of the upper soil.
+    chosen = plan["run_settings"]
+    product = "GSMaP" if chosen["rain_product"].startswith("gsmap") else "ERA5-Land"
+    print(f"Rain: {product}, all of it enters the soil" if chosen["effective_rainfall"] == "none"
+          else f"Rain: {product}, reduced by the monthly rule of Smith (1992)")
+    print(f"Dry bound: {chosen['dry_bound'].split('; record in')[0]}")
     assert Path(plan["run_directory"]) == run_directory and run_directory.exists() == existed, "a dry run writes nothing"
 
     if tutorial_figures.matplotlib_is_available():

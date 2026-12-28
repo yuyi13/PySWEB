@@ -38,7 +38,7 @@ Both workflows estimate ET from Landsat with the ET module (SSEBop with a cold r
 The workflows differ in 3 inputs:
 
 - **Scenes.** The global workflow asks Earth Engine for the scenes of its period when it runs. The station workflow first freezes a list of scenes, so that a later run uses the same ones.
-- **Weather.** Both take ERA5-Land. The station workflow can take the rain of GSMaP in its place.
+- **Weather and rain.** Both take the weather of the ET module from ERA5-Land. The global workflow takes its rain from GSMaP unless the configuration names the rain of ERA5-Land; the station workflow reads the precipitation file that its configuration names, which was GSMaP in the station collections.
 - **Network.** The global workflow downloads in `prepare` and in `preprocess`, which fetches the soil and, for a calibration, the reference soil moisture. The station workflow downloads in `acquire` only.
 
 ## The method

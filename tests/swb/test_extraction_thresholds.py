@@ -131,3 +131,21 @@ def test_repeated_and_disabled_initialization_preserve_revised_physics(solve):
     for key, values in compact.attrs['water_balance'].items():
         np.testing.assert_allclose(values, explicit.attrs['water_balance'][key][6570:], atol=1e-10, rtol=0)
         np.testing.assert_array_equal(ordinary.attrs['water_balance'][key], disabled.attrs['water_balance'][key])
+
+
+
+def test_a_run_without_an_artifact_dries_the_upper_soil_to_half_its_wilting_point():
+    """The default: 0.5, 0.5, 0.75, 1 and 1 times the wilting point in the 5 layers of the products."""
+    from pysweb.swb.formulation import (DEFAULT_DRY_FACTOR, DEFAULT_REFERENCE_ID, extraction_thresholds, load_reference,
+                                        reference_properties, settings_identity)
+    assert DEFAULT_DRY_FACTOR == .5
+    assert load_reference(None) == dict(artifact_id="half-wilting-point-v1", dry_reference_factor=.5, wet_reference_factor=1.)
+    assert reference_properties() == dict(dry_reference_factor=.5, wet_reference_factor=1.)
+    assert settings_identity()["reference_artifact_id"] == DEFAULT_REFERENCE_ID == "half-wilting-point-v1"
+    wilting_point = np.array([.20, .22, .24, .26, .28])
+    thresholds = extraction_thresholds(wilting_point, [50., 150., 300., 600., 1000.], reference_properties()["dry_reference_factor"])
+    np.testing.assert_allclose(thresholds / wilting_point, [.5, .5, .75, 1., 1.], rtol=0, atol=1e-15)
+    # Other layers follow the same depths: 100 mm lie above 150 mm; of 100 to 400 mm, 50 mm take the factor in full
+    # and 150 mm by half.
+    two = extraction_thresholds(np.array([.2, .2]), [100., 400.], .5)
+    np.testing.assert_allclose(two / .2, [.5, 1 - .5 * (50 + .5 * 150) / 300], rtol=0, atol=1e-15)

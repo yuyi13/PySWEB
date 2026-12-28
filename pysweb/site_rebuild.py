@@ -1,6 +1,6 @@
 """
 Script: site_rebuild.py
-Objective: Rebuild the daily forcing of a delivered site package from its stored scene fields under the reconstruction rule of a new plan, so that the model stages run again without a new retrieval; the new plan may also name another precipitation input, other model options and a later first day of the run.
+Objective: Rebuild the daily forcing of a delivered site package from its stored scene fields under the reconstruction rule of a new plan, so that the model stages run again without a new retrieval; the new plan may also name another precipitation input, other model options, a reference record of the aridity rule and a later first day of the run.
 Author: Yi Yu (with assistance from Claude)
 Created: 2026-12-18
 Last updated: 2026-12-28
@@ -62,8 +62,9 @@ def _comparable(cfg):
 
     A rebuild may change the reconstruction partition, the precipitation input (its file is among the
     meteorology paths) and the model options that act after the retrieval: the base of the extraction
-    threshold and a site calibration record. It may also start later than its package (run_calendars
-    bounds the first day). The scene retrieval and the reference demand stay as stored.
+    threshold, a site calibration record, and the dry bound where the plan names a reference record of the
+    aridity rule (acquire). It may also start later than its package (run_calendars bounds the first day).
+    The scene retrieval and the reference demand stay as stored.
     """
     cfg = copy.deepcopy(cfg)
     for key in ('root', 'name', 'workers', 'gee_project', 'start'):
@@ -110,8 +111,27 @@ def _package_records(package, manifest):
     return old_plan, old_cfg
 
 
+def rule_record(path, site_key):
+    """What a plan names as its reference, if that is a record of the aridity rule for this site.
+
+    A record of the aridity rule holds one dry factor from the climate of the site and names no cells of
+    GSSM1km. It acts after the retrieval, as the other model options of a rebuild do, so it may take the
+    place of the reference of the package. Any other file gives None.
+    """
+    from pysweb.swb.references import aridity_record
+    # A changed record of the rule is refused here, with the reason.
+    record = aridity_record(path)
+    if record is None:
+        return None
+    if record['site'] != site_key:
+        raise ValueError(f"The record of the aridity rule was written for another site: {record['site']}")
+    return dict(schema_version=record['schema_version'], artifact_id=record['artifact_id'], sha256=sha256(path),
+                aridity_index=record['aridity']['index'], dry_reference_factor=record['dry_reference_factor'])
+
+
 def validate(plan):
-    """A rebuild reuses the sources, the scene retrieval and the physical reference of its package."""
+    """A rebuild reuses the sources and the scene retrieval of its package, and its physical reference unless
+    the plan names a record of the aridity rule."""
     for key in ('derive_physical_reference', 'acquire_missing_sources', 'reuse_pilot'):
         if plan.get(key):
             raise ValueError(f'A rebuild from a package cannot be combined with {key}')
@@ -144,8 +164,13 @@ def acquire(plan):
     # The physical reference depends on the forcing through the support mask only, and a continuous
     # reconstruction fills at least the days that a split one fills, so the artefact of the package stays valid.
     reference = json.loads(_verified(package, manifest, 'provenance/reference-validation.json').read_text())
+    replaced_reference = None
     if sha256(cfg['model']['reference_file']) != reference['sha256']:
-        raise ValueError('The physical reference differs from the one of the package')
+        # Another reference than that of the package is admitted for a record of the aridity rule alone.
+        replaced_reference = rule_record(cfg['model']['reference_file'], plan.get('site_key'))
+        if replaced_reference is None:
+            raise ValueError('The physical reference differs from the one of the package')
+        replaced_reference['package_reference_sha256'] = reference['sha256']
     product = _verified(package, manifest, 'products/SSEBop_ET.nc')
     # A package that was set aside for its replacement leaves its inputs in place; the plan then names
     # the folder that holds the source container.
@@ -176,7 +201,7 @@ def acquire(plan):
         source_implementation_commit=old_plan.get('implementation_commit'), source_run_id=old_plan.get('run_id'),
         retained_inputs=file_records(external_inputs(plan)), source_product=dict(path=str(product),
             sha256=manifest['files']['products/SSEBop_ET.nc']['sha256']),
-        source_container_files=len(unpacked), scenes_downloaded=False))
+        source_container_files=len(unpacked), scenes_downloaded=False, replaced_reference=replaced_reference))
     return [base/'acquisition_inputs.json', *unpacked]
 
 

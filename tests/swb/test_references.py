@@ -344,3 +344,24 @@ def test_tolerance_requires_the_soil_rule():
     with pytest.raises(ValueError, match="requires exclude_cells_without_hydraulics"):
         derive_reference(gssm, mask, hyd, **options, coverage_policy=dict(
             minimum_valid_fraction=.99, minimum_area_fraction=.5, partial_hydraulic_area_tolerance=.9))
+
+
+def test_reference_years_are_those_of_the_station_workflow_unless_named(tmp_path):
+    """The station workflow takes 2011 to 2020; a run may name other years within the record of the product."""
+    from pysweb.swb.references import FULL_CLIMATOLOGY, STATION_CLIMATOLOGY
+    assert STATION_CLIMATOLOGY == ("2011-01-01", "2020-12-31") and FULL_CLIMATOLOGY == ("2000-03-05", "2020-12-31")
+    gssm, mask, hyd = inputs()
+    record = derive_reference(gssm, mask, hyd, site="fixture", sources=["synthetic"], hydraulic_provenance="fixture")
+    assert (record["climatology"]["start"], record["climatology"]["end"], record["climatology"]["expected_days"]) == ("2011-01-01", "2020-12-31", 3653)
+    named = derive_reference(gssm, mask, hyd, site="fixture", sources=["synthetic"], hydraulic_provenance="fixture",
+                             climatology=STATION_CLIMATOLOGY)
+    assert named == record
+    # A value of a day outside the named years is no part of the climatology.
+    with pytest.raises(ValueError, match="outside the reference climatology 2012-01-01 to 2020-12-31"):
+        derive_reference(gssm, mask, hyd, site="fixture", sources=["synthetic"], hydraulic_provenance="fixture",
+                         climatology=("2012-01-01", "2020-12-31"))
+    # Years before the product begins are refused.
+    with pytest.raises(ValueError, match="within the record of GSSM1km, 2000-03-05 to 2020-12-31"):
+        derive_reference(gssm, mask, hyd, site="fixture", sources=["synthetic"], hydraulic_provenance="fixture",
+                         climatology=("1999-01-01", "2020-12-31"))
+

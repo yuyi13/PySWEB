@@ -47,7 +47,7 @@ def test_native_full_offline_workflow(tmp_path):
     config = configuration(tmp_path)
     base = tmp_path/'native'
     (base/'ssebop').mkdir(parents=True)
-    (base/'inputs/met/era5land/stack').mkdir(parents=True)
+    (base/'inputs/met/gsmap').mkdir(parents=True)
     grid = raster(np.ones((120,120)),Affine(30,0,498200,0,-30,6101800))
     final_grid = grid.isel(y=slice(55,65),x=slice(55,65))
     # Slightly inset geographic AOI still selects complete native UTM pixels.
@@ -65,8 +65,9 @@ def test_native_full_offline_workflow(tmp_path):
     reference.to_netcdf(base/'inputs/reference_ssm_native.nc')
     source = geographic.rename({'y':'lat','x':'lon'}).rio.set_spatial_dims(x_dim='lon',y_dim='lat')
     rain = (source*5).expand_dims(time=pd.date_range('2020-01-01','2020-01-31')).rename('precipitation')
-    rain.attrs['units'] = 'mm day-1'
-    rain.to_netcdf(base/'inputs/met/era5land/stack/precipitation_daily_2020-01-01_2020-01-31.nc')
+    # The rain of the workflow is that of GSMaP, and its file states the product.
+    rain.attrs.update(units='mm day-1', product='gsmap-v8-gauge-adjusted')
+    rain.to_netcdf(base/'inputs/met/gsmap/precipitation_daily_2020-01-01_2020-01-31.nc')
     fields = {'porosity':(.45,'m3 m-3'),'wilting_point':(.12,'m3 m-3'),
               'available_water_capacity':(.2,'m3 m-3'),'b_coefficient':(4.5,'1'),
               'conductivity_sat':(8.,'mm day-1')}

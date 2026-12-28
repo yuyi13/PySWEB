@@ -3,7 +3,7 @@ Script: formulation.py
 Objective: Define the versioned two-parameter SWB contract and reject incompatible calibrations.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-18
-Last updated: 2026-12-21
+Last updated: 2026-12-28
 Inputs: Fixed reference artifacts, model settings, calibration CSV files and site calibration records.
 Outputs: Validated fixed settings, artifact identities, fitted coefficients and site adjustments.
 Usage: import pysweb.swb.formulation
@@ -37,9 +37,31 @@ TAU_DAYS = 5.0
 INTERFACE_DIFFUSIVITY = "upstream"
 INTERFACE_DIFFUSIVITY_OPTIONS = ("upstream", "upper-layer")
 # Column options beside the two-parameter contract. Absent or at their defaults, a run is formulation v5 unchanged.
-# Extraction threshold of a run: "reference" scales the wilting point of the upper layers with the dry factor of
-# the reference artifact; "wilting-point" uses the hydraulic wilting point of every layer and needs no reference.
+# Extraction threshold of a run: "reference" scales the wilting point of the upper layers with a dry factor, that
+# of the reference artifact or, without one, DEFAULT_DRY_FACTOR; "wilting-point" uses the hydraulic wilting point
+# of every layer.
 EXTRACTION_THRESHOLD_OPTIONS = ("reference", "wilting-point")
+# Dry factor of a run without a reference artifact: the upper soil dries to half its wilting point. FAO-56 (Allen
+# et al., 1998, Eq. 73) and AquaCrop take half the wilting point as the water content of the air-dry evaporating
+# surface layer of 0.10 to 0.15 m. extraction_thresholds applies the factor in full down to 150 mm, by half from
+# 150 to 300 mm and not below, which gives 0.5, 0.5, 0.75, 1 and 1 times the wilting point in the layers that end
+# at 50, 150, 300, 600 and 1000 mm (Yi Yu, 28 December 2026). Until that day a run without an artifact took the
+# wilting point (factor 1, identity "physical-unadjusted").
+DEFAULT_DRY_FACTOR = 0.5
+DEFAULT_REFERENCE_ID = "half-wilting-point-v1"
+# Dry factor from the aridity of a place, the default dry bound of the workflows (Yi Yu, 28 December 2026). The
+# aridity index is the mean annual precipitation over the reference evapotranspiration. Up to an index of
+# ARIDITY_DRY_END the upper soil dries to half its wilting point (DEFAULT_DRY_FACTOR); from ARIDITY_WET_START the
+# wilting point stands (factor 1); between the two the factor rises in a straight line. Both indices were read
+# from the factors that GSSM1km gives at 322 stations: median 0.45 below an index of 0.4 and 1.00 from 0.5. The
+# rule sets the one dry factor of a run; extraction_thresholds applies it by depth as it applies any factor.
+ARIDITY_DRY_END = 0.4
+ARIDITY_WET_START = 0.5
+ARIDITY_REFERENCE_VERSION = "aridity-rule-v1"
+# The factor of the rule is rounded to this many decimals, and a record may differ from it by the tolerance: the
+# last digits of a product and a sum depend on the processor, and a record has to pass from one machine to another.
+ARIDITY_FACTOR_DECIMALS = 10
+ARIDITY_FACTOR_TOLERANCE = 1e-9
 # Diffusivity scale: "fixed" is the scalar diff_factor; "retention-curve" takes the length of each column from
 # its own retention curve (retention_length).
 DIFFUSIVITY_SCALE_OPTIONS = ("fixed", "retention-curve")
@@ -76,11 +98,51 @@ def canonical_id(record):
                                      allow_nan=False).encode()).hexdigest()
 
 
+def aridity_dry_factor(aridity_index):
+    """Dry factor of the upper soil from the aridity index of a place.
+
+    Half the wilting point (0.5) up to an index of 0.4, a straight line to the wilting point (1) at an index of
+    0.5, and the wilting point above.
+    """
+    if isinstance(aridity_index, bool) or not isinstance(aridity_index, (int, float, np.integer, np.floating)):
+        raise ValueError("The aridity index is a number of 0 or more")
+    index = float(aridity_index)
+    if not np.isfinite(index) or index < 0:
+        raise ValueError("The aridity index is a number of 0 or more")
+    # Two plain steps and a rounding give the same factor on every machine.
+    slope = (1. - DEFAULT_DRY_FACTOR) / (ARIDITY_WET_START - ARIDITY_DRY_END)
+    factor = round(DEFAULT_DRY_FACTOR + slope * (index - ARIDITY_DRY_END), ARIDITY_FACTOR_DECIMALS)
+    return float(min(1., max(DEFAULT_DRY_FACTOR, factor)))
+
+
+def _checked_aridity_reference(record):
+    """A record of the aridity rule: unchanged since it was written, and of the rule that this package holds."""
+    if record.get("artifact_id") != canonical_id(record):
+        raise ValueError("Incompatible or modified reference record of the aridity rule")
+    if record.get("formulation_version") not in REFERENCE_COMPATIBLE_FORMULATIONS:
+        raise ValueError("Reference formulation version differs; derive a new reference")
+    aridity = record.get("aridity") or {}
+    rule = (aridity.get("dry_end"), aridity.get("wet_start"), aridity.get("dry_factor"))
+    if rule != (ARIDITY_DRY_END, ARIDITY_WET_START, DEFAULT_DRY_FACTOR):
+        raise ValueError("The record follows another aridity rule than this package holds; write a new record")
+    stored = record.get("dry_reference_factor")
+    if (isinstance(stored, bool) or not isinstance(stored, (int, float))
+            or abs(stored - aridity_dry_factor(aridity.get("index"))) > ARIDITY_FACTOR_TOLERANCE
+            or record.get("wet_reference_factor") != 1.):
+        raise ValueError("The factors of the record do not follow from its aridity index")
+    if not record.get("sources"):
+        raise ValueError("Reference artifact missing sources")
+    return record
+
+
 def load_reference(path):
     """Load an immutable reference; source support and derivation are part of its hash."""
     if path is None:
-        return dict(artifact_id="physical-unadjusted", dry_reference_factor=1., wet_reference_factor=1.)
+        # No artifact: the default dry factor, under an identity of its own.
+        return dict(artifact_id=DEFAULT_REFERENCE_ID, dry_reference_factor=DEFAULT_DRY_FACTOR, wet_reference_factor=1.)
     record = json.loads(Path(path).read_text())
+    if record.get("schema_version") == ARIDITY_REFERENCE_VERSION:
+        return _checked_aridity_reference(record)
     if (record.get("schema_version") not in {REFERENCE_VERSION, AVAILABLE_REFERENCE_VERSION}
             or record.get("artifact_id") != canonical_id(record)):
         raise ValueError("Incompatible or modified GSSM reference artifact")

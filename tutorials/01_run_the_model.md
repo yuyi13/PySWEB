@@ -99,13 +99,13 @@ Rain keeps the column wet until late June (a), and the soil supplies almost all 
 | Rain | 591.4 |
 | Rain entering the soil | 523.8 |
 | Requested ET | 649.8 |
-| Realised ET | 496.4 |
-| Unmet demand | 153.4 |
-| Drainage below 1 m | 139.9 |
+| Realised ET | 506.4 |
+| Unmet demand | 143.4 |
+| Drainage below 1 m | 139.6 |
 | Overflow of a full column | 0.0 |
-| Change of storage | −112.6 |
+| Change of storage | −122.3 |
 
-The rain that enters the soil equals the realised ET, the drainage, the overflow and the change of storage together. The largest daily residual of this balance is 6 × 10⁻¹⁴ mm. Less rain enters the soil than falls, because the default setting reduces the rain of wet months ([Tutorial 3](03_use_your_own_rain_and_et.md)). The run took 6 s on an Apple M3 Pro (28 December 2026).
+The rain that enters the soil equals the realised ET, the drainage, the overflow and the change of storage together. The largest daily residual of this balance is 4 × 10⁻¹⁴ mm. Less rain enters the soil than falls, because the default setting reduces the rain of wet months ([Tutorial 3](03_use_your_own_rain_and_et.md)). Evaporation and roots can dry the upper soil to half its wilting point, the air-dry limit of FAO-56: in full down to 15 cm, to three quarters of the wilting point between 15 and 30 cm, and to the wilting point below. A run on files takes this bound as it knows no place; a run for a real place sets it by the aridity of the place ([Tutorial 5](05_plan_a_real_place.md)). The run took 6 s on an Apple M3 Pro (28 December 2026).
 
 ## What the output holds
 

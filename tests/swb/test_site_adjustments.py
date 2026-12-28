@@ -344,14 +344,20 @@ def test_wilting_point_base_ignores_the_reference_factor(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "reference_properties", lambda path: dict(dry_reference_factor=1., wet_reference_factor=1.))
     explicit = runner.run_swb_workflow(**arguments, output_dir=str(tmp_path / "explicit"), porosity_factor=1.12,
                                        extraction_threshold_factor=.6, diffusivity_scale="retention-curve")
+    # An artifact with a dry factor of 1 leaves the wilting point as well.
+    unit = runner.run_swb_workflow(**arguments, output_dir=str(tmp_path / "unit"))
     with xr.open_dataset(plain) as plain, xr.open_dataset(scaled) as low, xr.open_dataset(base) as same, \
-            xr.open_dataset(site) as fitted, xr.open_dataset(explicit) as direct:
+            xr.open_dataset(site) as fitted, xr.open_dataset(explicit) as direct, xr.open_dataset(unit) as one:
         assert low.attrs["dry_reference_factor"] == .3 and low.attrs["wet_reference_factor"] == 1.2
         assert same.attrs["dry_reference_factor"] == 1. and same.attrs["wet_reference_factor"] == 1.
         assert same.attrs["extraction_threshold"] == "wilting-point" and "extraction_threshold" not in low.attrs
-        for name in plain.data_vars:
-            np.testing.assert_array_equal(same[name].values, plain[name].values, err_msg=name)
-        assert float(low.actual_transpiration.sum()) > float(plain.actual_transpiration.sum())
+        for name in one.data_vars:
+            np.testing.assert_array_equal(same[name].values, one[name].values, err_msg=name)
+        # Without an artifact, the upper soil dries to half its wilting point: between the 2 other bounds.
+        assert plain.attrs["dry_reference_factor"] == .5 and plain.attrs["wet_reference_factor"] == 1.
+        assert plain.attrs["reference_artifact_id"] == "half-wilting-point-v1" and "extraction_threshold" not in plain.attrs
+        assert (float(low.actual_transpiration.sum()) > float(plain.actual_transpiration.sum())
+                > float(same.actual_transpiration.sum()))
         assert fitted.attrs["dry_reference_factor"] == 1. and fitted.attrs["wet_reference_factor"] == 1.
         for name in direct.data_vars:
             np.testing.assert_array_equal(fitted[name].values, direct[name].values, err_msg=name)
