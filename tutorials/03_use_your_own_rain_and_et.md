@@ -44,7 +44,9 @@ SWEB moves water vertically and has no surface runoff. The option `effective_rai
 ```python
 import pysweb
 
-pysweb.swb.preprocess(..., rain_file="inputs/rain.nc", rain_var="precipitation", effective_rainfall="none")
+pysweb.swb.preprocess(
+    ..., rain_file="inputs/rain.nc", rain_var="precipitation", effective_rainfall="none",
+)
 ```
 
 On the command line the option is `--effective-rainfall none`. The script runs the year of [Tutorial 1](01_run_the_model.md) under both options:

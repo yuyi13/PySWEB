@@ -88,18 +88,18 @@ The run needs 3 inputs on a grid: daily rain, the requested ET with its transpir
 import pysweb
 
 pysweb.swb.preprocess(      # put rain, ET and soil on one grid and one calendar
-    start_date="2024-01-01", end_date="2024-12-31",
+    start_date="2024-01-01", end_date="2024-12-31", output_dir="prepared",
     extent=[149.80, -30.28, 149.82, -30.26], sm_res=0.01,
     rain_file="inputs/rain.nc", rain_var="precipitation",
     et_file="inputs/et.nc", et_var="ET", transpiration_var="E_t",
-    soil_source="custom", soil_file="inputs/soil.nc", skip_reference_ssm=True, output_dir="prepared",
+    soil_source="custom", soil_file="inputs/soil.nc", skip_reference_ssm=True,
 )
 output = pysweb.swb.run(    # one step per day, from field capacity
     precip="prepared/rain_daily_20240101_20241231.nc",
     effective_precip="prepared/effective_precip_daily_20240101_20241231.nc",
     et="prepared/et_daily_20240101_20241231.nc",
     transpiration="prepared/transpiration_daily_20240101_20241231.nc",
-    soil_dir="prepared", output_dir="results", start_date="2024-01-01", end_date="2024-12-31",
+    soil_dir="prepared", output_dir="results",
 )
 ```
 
@@ -120,15 +120,15 @@ SWEB reads global datasets by default, so that it runs anywhere. Where you know 
 
 ## Tutorials
 
-Each tutorial is a page and a Python script. The scripts run from the repository root on synthetic data, without an account or a download, and the tests run them.
+Each tutorial is a page and a Python script. A script runs from the repository root, for example `python tutorials/01_run_the_model.py`, on synthetic data, without an account or a download. The tests run every script.
 
-| Tutorial | What it teaches | Run |
+| Tutorial | What it teaches | Script |
 |---|---|---|
-| [1. Run the model](tutorials/01_run_the_model.md) | Prepare rain, ET and soil, run the soil water balance, and read the water budget | `python tutorials/01_run_the_model.py` |
-| [2. Use your own soil](tutorials/02_use_your_own_soil.md) | Give the model your soil as a NetCDF, as GeoTIFFs or as a profile table | `python tutorials/02_use_your_own_soil.py` |
-| [3. Use your own rain and ET](tutorials/03_use_your_own_rain_and_et.md) | Give the model your daily rain and ET, and choose how much rain enters the soil | `python tutorials/03_use_your_own_rain_and_et.py` |
-| [4. Plot the results](tutorials/04_plot_the_results.md) | Draw a run with `pysweb heatmap` and `pysweb time-series` | `python tutorials/04_plot_the_results.py` |
-| [5. Plan a real place](tutorials/05_plan_a_real_place.md) | Write the configuration of a run for a place on Earth and check it with a dry run | `python tutorials/05_plan_a_real_place.py` |
+| [1. Run the model](tutorials/01_run_the_model.md) | Prepare rain, ET and soil, run the soil water balance, and read the water budget | [`01_run_the_model.py`](tutorials/01_run_the_model.py) |
+| [2. Use your own soil](tutorials/02_use_your_own_soil.md) | Give the model your soil as a NetCDF, as GeoTIFFs or as a profile table | [`02_use_your_own_soil.py`](tutorials/02_use_your_own_soil.py) |
+| [3. Use your own rain and ET](tutorials/03_use_your_own_rain_and_et.md) | Give the model your daily rain and ET, and choose how much rain enters the soil | [`03_use_your_own_rain_and_et.py`](tutorials/03_use_your_own_rain_and_et.py) |
+| [4. Plot the results](tutorials/04_plot_the_results.md) | Draw a run with `pysweb heatmap` and `pysweb time-series` | [`04_plot_the_results.py`](tutorials/04_plot_the_results.py) |
+| [5. Plan a real place](tutorials/05_plan_a_real_place.md) | Write the configuration of a run for a place on Earth and check it with a dry run | [`05_plan_a_real_place.py`](tutorials/05_plan_a_real_place.py) |
 
 [`tutorials/README.md`](tutorials/README.md) describes the synthetic example and maps every task to its command and its function.
 

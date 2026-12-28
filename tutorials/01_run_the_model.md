@@ -40,7 +40,7 @@ pysweb.swb.preprocess(
     transpiration_var="E_t",
     soil_source="custom",
     soil_file="inputs/soil.nc",
-    skip_reference_ssm=True,                   # no reference soil moisture is needed without a calibration
+    skip_reference_ssm=True,                   # no calibration, so no reference soil moisture
     output_dir="prepared",
 )
 ```

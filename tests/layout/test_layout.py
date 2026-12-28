@@ -238,6 +238,22 @@ def test_example_plan_and_execution_settings_hold_the_fields_that_the_code_reads
         assert set(execution["resources"][stage]) == {"queue", "ncpus", "mem_gib", "jobfs_gib", "walltime"}
 
 
+def test_code_lines_of_the_front_page_and_the_new_guides_fit_the_page() -> None:
+    """GitHub shows about 97 characters of a code line beside the About box and scrolls the rest."""
+    limits = {ROOT / "README.md": 96}
+    for page in [*sorted((ROOT / "tutorials").glob("*.md")), *sorted((ROOT / "pipeline").rglob("*.md"))]:
+        limits[page] = 104
+    too_long = []
+    for page, limit in limits.items():
+        inside = False
+        for number, line in enumerate(page.read_text(encoding="utf-8").splitlines(), start=1):
+            if line.startswith("```"):
+                inside = not inside
+            elif inside and len(line) > limit:
+                too_long.append(f"{page.relative_to(ROOT)}:{number} has {len(line)} characters")
+    assert not too_long, too_long
+
+
 def test_readme_cites_every_reference_and_lists_every_citation() -> None:
     text = (ROOT / "README.md").read_text(encoding="utf-8")
     body, references = text.split("\n## References\n", 1)

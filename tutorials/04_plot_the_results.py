@@ -14,6 +14,7 @@ Dependencies: pysweb with matplotlib (python -m pip install ".[plot]" in a clone
 from __future__ import annotations
 
 import argparse
+import textwrap
 from pathlib import Path
 
 import pandas as pd
@@ -71,7 +72,8 @@ def main() -> None:
     # Step 3: the tables hold the plotted values, one row per day.
     for table in (heatmap_table, series_table):
         values = pd.read_csv(table)
-        print(f"{table.name}: {len(values)} rows; columns: {', '.join(values.columns)}")
+        print(f"{table.name}: {len(values)} rows; columns:")
+        print(textwrap.fill(", ".join(values.columns), width=88, initial_indent="  ", subsequent_indent="  "))
     assert heatmap.exists() and series.exists()
 
 

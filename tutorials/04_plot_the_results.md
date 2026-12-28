@@ -47,8 +47,11 @@ pysweb time-series --sweb-path results/SWEB_RZSM_2024-01-01_2024-12-31.nc \
 `--csv-out` saves the plotted values with one row per day, so that a figure can be redrawn elsewhere. The script prints the columns:
 
 ```text
-04_heatmap.csv: 366 rows; columns: time, sweb_rzsm_layer_1, sweb_rzsm_layer_2, sweb_rzsm_layer_3, sweb_rzsm_layer_4, sweb_rzsm_layer_5, flux_Effective rainfall, flux_SWEB ET, soil_water_storage_mm
-04_time_series.csv: 366 rows; columns: time, sweb_rzsm_layer_1, sweb_rzsm_layer_5
+04_heatmap.csv: 366 rows; columns:
+  time, sweb_rzsm_layer_1, sweb_rzsm_layer_2, sweb_rzsm_layer_3, sweb_rzsm_layer_4,
+  sweb_rzsm_layer_5, flux_Effective rainfall, flux_SWEB ET, soil_water_storage_mm
+04_time_series.csv: 366 rows; columns:
+  time, sweb_rzsm_layer_1, sweb_rzsm_layer_5
 ```
 
 ## In Python
@@ -58,8 +61,10 @@ The same figure from your own tables:
 ```python
 from pysweb.visualisation.plot_heatmap import plot_heatmap
 
-# layers: one column per layer in m3 m-3, from the surface downward, with daily dates as the index
+# layers: one column per layer in m3 m-3, from the surface downward, indexed by day
 # fluxes: one column per strip in mm per day
-figure, axes, plotted = plot_heatmap(layers, layer_thickness_mm=[50, 100, 150, 300, 400], fluxes=fluxes)
+figure, axes, plotted = plot_heatmap(
+    layers, layer_thickness_mm=[50, 100, 150, 300, 400], fluxes=fluxes
+)
 figure.savefig("heatmap.png", dpi=300)
 ```

@@ -116,11 +116,18 @@ def test_first_tutorial_output_holds_the_layers_and_the_budget(tmp_path) -> None
 
 
 def test_plot_tutorial_tables_hold_one_row_per_day(tmp_path) -> None:
-    run("04_plot_the_results", tmp_path, "--quick")
+    output = run("04_plot_the_results", tmp_path, "--quick")
 
     heatmap = pd.read_csv(tmp_path / "04_heatmap.csv")
     series = pd.read_csv(tmp_path / "04_time_series.csv")
     assert len(heatmap) == len(series) == 60
+    # The page shows the column lists as the script prints them.
+    page = (TUTORIALS / "04_plot_the_results.md").read_text(encoding="utf-8")
+    block = re.search(r"```text\n(04_heatmap\.csv.*?)```", page, flags=re.DOTALL).group(1)
+    shown = [line for line in block.splitlines() if line.startswith("  ")]
+    assert len(shown) == 3
+    for line in shown:
+        assert line in output.splitlines(), line
     assert "soil_water_storage_mm" in heatmap.columns
     assert list(series.columns) == ["time", "sweb_rzsm_layer_1", "sweb_rzsm_layer_5"]
 
@@ -172,3 +179,48 @@ def test_page_of_tutorial_3_states_the_results_of_both_rain_options(tmp_path) ->
         for stated, value in zip(rows[option], printed.groups()):
             assert number(stated) == pytest.approx(float(value), abs=0.051), option
     assert "Refused, as expected" in output
+
+
+def test_front_page_example_runs_as_written(tmp_path) -> None:
+    """The Python example of the README runs unchanged on the inputs of tutorial 1 and gives its budget."""
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    blocks = re.findall(r"```python\n(import pysweb\n.*?)```", readme, flags=re.DOTALL)
+    assert len(blocks) == 1
+    driver = tmp_path / "front_page_example.py"
+    driver.write_text(
+        "from pathlib import Path\n"
+        "import tutorial_data\n"
+        "import tutorial_figures\n"
+        "tutorial_data.write_forcing(Path('inputs'), '2024-01-01', '2024-12-31')\n"
+        "tutorial_data.write_soil_netcdf(Path('inputs/soil.nc'))\n"
+        + blocks[0]
+        + "daily = tutorial_figures.daily_means(Path(output))\n"
+        "for name in ('infiltration', 'actual_et', 'drainage'):\n"
+        "    print(f'{name} {daily[name].sum():.1f}')\n",
+        encoding="utf-8",
+    )
+    environment = dict(os.environ)
+    environment["PYTHONPATH"] = os.pathsep.join(
+        [str(ROOT), str(TUTORIALS), environment.get("PYTHONPATH", "")]
+    ).rstrip(os.pathsep)
+    environment["MPLBACKEND"] = "Agg"
+    environment["PYTHONUTF8"] = "1"
+    # The example names relative paths, so it runs in an empty folder of its own.
+    completed = subprocess.run(
+        [sys.executable, str(driver)],
+        cwd=tmp_path,
+        env=environment,
+        check=False,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    assert completed.returncode == 0, completed.stderr[-2000:]
+
+    printed = dict(re.findall(r"^(\w+) (-?\d+\.\d)$", completed.stdout, flags=re.MULTILINE))
+    stated = {row[0]: row[1] for row in table_rows("01_run_the_model.md") if len(row) == 2}
+    terms = {"infiltration": "Rain entering the soil", "actual_et": "Realised ET", "drainage": "Drainage below 1 m"}
+    for name, term in terms.items():
+        assert number(stated[term]) == pytest.approx(float(printed[name]), abs=0.051), term
+    assert sorted(path.name for path in tmp_path.iterdir() if path.is_dir()) == ["inputs", "prepared", "results"]
+    assert (tmp_path / "results" / "SWEB_RZSM_2024-01-01_2024-12-31.nc").is_file()

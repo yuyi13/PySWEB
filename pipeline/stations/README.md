@@ -142,9 +142,11 @@ A plan with `rebuild_from_package` runs the model stages again from the scene fi
 The adapter in [`hpc/gadi/`](hpc/gadi/) writes one PBS job per station and stage for the NCI's Gadi and submits them on request. It needs an NCI account with a project to charge and the storage that holds the inputs.
 
 ```bash
-python pipeline/stations/hpc/gadi/submit_sites.py --execution /path/to/execution.json --sites SITE_A SITE_B
+python pipeline/stations/hpc/gadi/submit_sites.py \
+  --execution /path/to/execution.json --sites SITE_A SITE_B
 # Inspect the generated submission_plan.json and PBS files, then execute when authorised:
-python pipeline/stations/hpc/gadi/submit_sites.py --execution /path/to/execution.json --sites SITE_A SITE_B --submit
+python pipeline/stations/hpc/gadi/submit_sites.py \
+  --execution /path/to/execution.json --sites SITE_A SITE_B --submit
 ```
 
 The default is a dry run. Execution JSON specifies the frozen `cohort`, `site_plans` directory, `operations`, `logs`, `ledger`, project, storage mounts, tested interpreter, modules, Gadi resource helper, frozen source archive and SHA-256, implementation commit and separate acquisition/compute resource requests. Requests contain queue, ncpus, mem_gib, jobfs_gib and walltime. [`execution.example.json`](hpc/gadi/execution.example.json) shows the fields. The adapter creates site-specific PBS scripts with explicit resources and verified allocations. It checks active jobs and serialises ledger writes. A pending submission intent requires reconciliation before retry to prevent duplicate jobs after an interrupted qsub transaction.
