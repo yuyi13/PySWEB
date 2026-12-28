@@ -1,0 +1,28 @@
+{
+  "site_key": "AU-Example",
+  "region": "AU",
+  "label": "Example station",
+  "run_id": "example_campaign",
+  "scientific_baseline": "example-settings-v1",
+  "implementation_commit": "<commit of PySWEB that runs this plan>",
+
+  "config": "AU-Example.toml",
+  "destination": "dataset/AU/AU-Example",
+  "retained_soil": "work/AU/AU-Example/inputs/soil_native",
+
+  "acquire_missing_sources": true,
+  "catalogue_start": "2013-03-18",
+  "derive_physical_reference": true,
+  "development_end": "2020-12-31",
+  "map_year": 2025,
+
+  "observation_file": "observations/AU-Example.parquet",
+  "observation_sha256": "<SHA-256 of the observation table>",
+  "observation_manifest": "observations/AU-Example.manifest.json",
+  "observation_manifest_sha256": "<SHA-256 of the manifest of the observation table>",
+  "observation_operator": {
+    "source": "FLUXNET",
+    "location": [149.88, -30.26],
+    "utc_offset_hours": 10.0
+  }
+}

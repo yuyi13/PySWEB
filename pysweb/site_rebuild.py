@@ -3,10 +3,10 @@ Script: site_rebuild.py
 Objective: Rebuild the daily forcing of a delivered site package from its stored scene fields under the reconstruction rule of a new plan, so that the model stages run again without a new retrieval; the new plan may also name another precipitation input, other model options and a later first day of the run.
 Author: Yi Yu (with assistance from Claude)
 Created: 2026-12-18
-Last updated: 2026-12-21
+Last updated: 2026-12-28
 Inputs: A site plan with rebuild_from_package (package folder, the SHA-256 of its output manifest and, where the source container lies elsewhere, source_container); the package's retrieval product, provenance records and source container; the meteorology and template files of the configuration.
 Outputs: In the working folder: the source container unpacked, acquisition_inputs.json, a retrieval product on the chip grid (ssebop/et_daily_ssebop_START_END.nc) with its scene records, and forcing-rebuild.json.
-Usage: python workflows/run_site.py --plan site.json --stages all  (the plan names rebuild_from_package)
+Usage: pysweb site --plan site.json --stages all  (the plan names rebuild_from_package)
 Dependencies: numpy, pandas, xarray, rioxarray, netCDF4, pysweb.
 """
 from pathlib import Path

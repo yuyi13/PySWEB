@@ -1,11 +1,45 @@
 cff-version: 1.2.0
-message: "Please cite the software version or commit used in your analysis."
-title: "PySWEB: Soil Water-Energy Balance"
+message: "Until the model description is published, please cite the conference paper listed under preferred-citation, and give the version or commit of the software that you used."
+title: "PySWEB: the Sydney Soil Water-Energy Balance model in Python"
 type: software
 authors:
   - family-names: Yu
     given-names: Yi
+    orcid: "https://orcid.org/0000-0002-1140-2713"
 version: 0.1.0
 license: MIT
 repository-code: "https://github.com/yuyi13/PySWEB"
 url: "https://github.com/yuyi13/PySWEB"
+keywords:
+  - evapotranspiration
+  - root-zone soil moisture
+  - soil water balance
+  - surface energy balance
+  - SSEBop
+  - Landsat
+  - remote sensing
+  - hydrology
+preferred-citation:
+  type: conference-paper
+  title: "SoilWaterNow: Soil water nowcasting for mapping plant available water (PAW) across paddocks for improved on-farm decision-making"
+  authors:
+    - family-names: Yu
+      given-names: Yi
+      orcid: "https://orcid.org/0000-0002-1140-2713"
+    - family-names: Tilse
+      given-names: "Mikaela J."
+    - family-names: Filippi
+      given-names: Patrick
+    - family-names: Bishop
+      given-names: "Thomas F. A."
+  collection-title: "GRDC Grains Research Update 2026"
+  conference:
+    name: "GRDC Grains Research Update 2026"
+    city: Goondiwindi
+    country: AU
+    date-start: "2026-03-03"
+    date-end: "2026-03-04"
+  start: 149
+  end: 157
+  year: 2026
+  doi: "10.48550/arXiv.2608.19930"

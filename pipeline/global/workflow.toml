@@ -1,0 +1,56 @@
+# Configuration of a SWEB run for one place: pysweb workflow --config workflow.toml
+# Copy this file, set the place, the period and your Earth Engine project, and
+# check it first with --dry-run. Paths resolve from the folder of this file.
+
+[run]
+name = "narrabri"            # Folder of the run, below root.
+root = "outputs"             # Git ignores every outputs/ folder.
+start = "2024-01-01"
+end = "2024-01-31"
+center = [149.88, -30.26]    # Longitude and latitude: the Narrabri University Farm, New South Wales.
+# The run covers a square of 5100 m around the centre: 170 x 170 squares of 30 m.
+# chip_size_m = 5100         # Another positive multiple of 30 m.
+# For a historical run, select its first supported date in 2013 or later.
+# If start is in 2013, calibration starts on 2014-01-01 unless explicitly set.
+# One daily SWB update; physical FC start; available 2013 is warm-up only.
+# Repeated spin-up is disabled by default; enable it with [spinup] enabled = true.
+grid_mode = "native"
+sensors = ["LC08", "LC09"]   # Add "LT05", "LE07" explicitly when needed.
+processing_buffer_m = 14400  # FANO regional neighbourhood; verify padding sensitivity.
+workers = 1
+gee_project = "your-gee-project"
+state_timing = "start"
+
+[soil]
+source = "openlandmap"       # Or "custom" with your own soil: see custom-soil.toml.
+
+[calibration]
+enabled = false
+seed = 0
+max_iter = 100
+spinup_days = 7
+
+[model]
+# reference_file = "site_gssm_reference.json"  # Frozen artifact shared by both scenarios.
+max_root_depth = 1000.0
+diff_factor = 1500.0
+root_beta = 0.96
+
+[ssebop]
+tcold_method = "worldcover_fano"
+# Days between scenes: by default, a cloudy scene between 2 clear ones leaves the days empty.
+# The next 3 lines fill cloudy scenes through time first; they need a run of several months.
+# gapfill_etf = true
+# gapfill_window_days = 32
+# gapfill_min_samples = 5
+# landcover = "inputs/dem/worldcover_v200_2021.tif" # Optional override; prepare downloads it.
+landsat_qa = "required"
+lst_band = "auto"
+red_band = "SR_B4"
+nir_band = "SR_B5"
+ndvi_band = "ndvi"
+
+# Rain: by default the monthly rule after Smith (1992) reduces the rain that enters the soil.
+# The next 2 lines let all rain enter, as in the station collections of the SWEB studies.
+# [forcing.precipitation]
+# effective_rainfall = "none"

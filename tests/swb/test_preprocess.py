@@ -265,7 +265,7 @@ def test_load_reference_ssm_filters_bands_scales_values_and_uses_reference_name(
         extent=(148.0, -35.1, 148.1, -35.0),
         dates=pd.date_range("2000-03-05", "2000-03-06", freq="D"),
         reference_ssm_asset="users/qianrswaterr/GlobalSSM1km0509",
-        gee_project="yiyu-research",
+        gee_project="test-project",
     )
 
     assert result.name == "reference_ssm"
@@ -309,7 +309,7 @@ def test_load_reference_ssm_retains_missing_observation_days(monkeypatch):
         extent=(148.0, -35.1, 148.1, -35.0),
         dates=pd.date_range("2000-03-05", "2000-03-07", freq="D"),
         reference_ssm_asset="users/qianrswaterr/GlobalSSM1km0509",
-        gee_project="yiyu-research",
+        gee_project="test-project",
     )
     assert result.sizes['time'] == 3
     assert np.isnan(result.sel(time='2000-03-06')).all()
@@ -613,7 +613,7 @@ def test_preprocess_inputs_writes_expected_outputs(monkeypatch, tmp_path: Path):
         output_dir=str(tmp_path),
         reference_source="gssm1km",
         reference_ssm_asset="users/qianrswaterr/GlobalSSM1km0509",
-        gee_project="yiyu-research",
+        gee_project="test-project",
         workers=1,
     )
 

@@ -3,10 +3,10 @@ Script: site_workflow.py
 Objective: Compose resumable site stages around the maintained scientific APIs.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-23
-Last updated: 2026-12-21
+Last updated: 2026-12-28
 Inputs: Portable site JSON plan, scientific TOML, immutable inputs and observations.
 Outputs: Stage receipts, validated products, evaluation, figures and site manifests.
-Usage: python workflows/run_site.py --plan site.json --stages compute
+Usage: pysweb site --plan site.json --stages compute
 Dependencies: pysweb, numpy, pandas, xarray, rasterio; POSIX file locks.
 """
 from pathlib import Path
@@ -869,10 +869,11 @@ def run_plan(plan, stages):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--plan',required=True)
-    parser.add_argument('--stages',default='compute')
-    parser.add_argument('--dry-run',action='store_true')
+    parser = argparse.ArgumentParser(description='Run the restartable stages of one station from a site plan.')
+    parser.add_argument('--plan',required=True,help='Site plan (JSON); its paths resolve relative to the file')
+    parser.add_argument('--stages',default='compute',
+                        help='acquire, compute (every stage after acquire; the default), all, or a comma-separated list of '+', '.join(STAGES)+' in this order')
+    parser.add_argument('--dry-run',action='store_true',help='Print the stages, the folders and the science identity; run nothing')
     parser.add_argument('--prepare-gapfill', action='store_true',
                         help='Prepare Landsat 7 products offline before retrieval')
     args = parser.parse_args(argv)

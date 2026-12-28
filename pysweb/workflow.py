@@ -3,10 +3,10 @@ Script: workflow.py
 Objective: Run explicitly configured stages with shared paths and model settings.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-09-12
-Last updated: 2026-12-19
+Last updated: 2026-12-28
 Inputs: Study TOML configuration, requested stages and optional dry-run flag.
 Outputs: Resolved configuration and products from the selected model stages.
-Usage: pysweb workflow --config examples/workflow.toml --dry-run
+Usage: pysweb workflow --config pipeline/global/workflow.toml --dry-run
 Dependencies: pandas; pysweb
 """
 
@@ -34,7 +34,7 @@ def load_config(path):
     required = {"name", "root", "start", "end"}
     if required - set(run):
         raise ValueError(f"Missing run configuration: {sorted(required - set(run))}")
-    allowed = required | {"extent", "center", "chip_size_m", "resolution", "workers", "gee_project", "state_timing", "grid_mode", "sensors", "processing_buffer_m", "holdout_start", "analysis_start", "aoi_bounds", "aoi_crs"}
+    allowed = required | {"point", "extent", "center", "chip_size_m", "resolution", "workers", "gee_project", "state_timing", "grid_mode", "sensors", "processing_buffer_m", "holdout_start", "analysis_start", "aoi_bounds", "aoi_crs"}
     if set(run) - allowed:
         raise ValueError(f"Unknown run settings: {sorted(set(run) - allowed)}")
     if Path(run["name"]).name != run["name"] or run["name"] in {".", ".."}:
@@ -51,8 +51,25 @@ def load_config(path):
         raise ValueError("run.grid_mode must be native or legacy")
     if run["grid_mode"] == "native" and "resolution" in run:
         raise ValueError("Native output uses Landsat's grid; remove run.resolution")
+    if "point" in run:
+        # A run at a point, such as a station or a probe, covers the one 30 m square
+        # of the Landsat grid that holds the point: a centre with a chip of 30 m.
+        if {"center", "extent", "chip_size_m", "aoi_bounds", "aoi_crs", "resolution"} & set(run):
+            raise ValueError('run.point stands alone: it replaces run.center, run.chip_size_m and run.extent')
+        if config.get("calibration", {}).get("enabled"):
+            raise ValueError('A run at a point has no area for the calibration to reference soil moisture: '
+                             'set calibration.enabled = false')
+        from pysweb.io.grids import chip_extent
+        try:
+            chip_extent(run["point"], 30.0)
+        except (ValueError, TypeError) as error:
+            raise ValueError("run.point requires [longitude, latitude] in degrees within the UTM domain, "
+                             "between 80 S and 84 N") from error
+        if run["grid_mode"] != "native":
+            raise ValueError("run.point requires the native grid of Landsat: remove run.grid_mode or set it to native")
+        run["center"], run["chip_size_m"] = run["point"], 30.0
     if ("center" in run) == ("extent" in run):
-        raise ValueError('Provide exactly one of run.center or run.extent')
+        raise ValueError('Provide exactly one of run.point, run.center or run.extent')
     if "center" in run:
         if run['grid_mode'] != 'native' or 'aoi_bounds' in run or 'aoi_crs' in run:
             raise ValueError('run.center requires native mode without explicit aoi_bounds/aoi_crs')
@@ -61,6 +78,8 @@ def load_config(path):
         run['extent'] = chip_extent(run['center'], run['chip_size_m'])
         run['center'] = [float(value) for value in run['center']]
         run['chip_size_m'] = float(run['chip_size_m'])
+        if "point" in run:
+            run["point"] = list(run["center"])
     elif "chip_size_m" in run:
         raise ValueError('chip_size_m requires run.center')
     run["extent"] = _validate_extent(run["extent"])
@@ -135,6 +154,16 @@ def load_config(path):
     if (config.get("forcing", {}).get("reconstruction") or {}).get("partition", "development") not in ("development", "none"):
         # Refused here, before any scene is retrieved or any package is unpacked.
         raise ValueError("forcing.reconstruction.partition must be development or none")
+    if "point" in run:
+        # A run at a point takes the settings of the station collections unless the configuration names
+        # others: all rain enters the soil (pysweb.workflow_native.rain_rule), and the dry bound comes from
+        # GSSM1km (pysweb.point_reference).
+        from pysweb.workflow_native import derives_dry_bound
+        if derives_dry_bound(config) and soil.get("source", "openlandmap") != "openlandmap":
+            # The factor is a ratio to the wilting point of OpenLandMap, so it belongs to that soil.
+            raise ValueError('A run at a point derives its dry bound from GSSM1km with the OpenLandMap soil. '
+                             'With another soil source, set model.extraction_threshold = "wilting-point" '
+                             'or name a reference record as model.reference_file')
     rain_settings = config.get("forcing", {}).get("precipitation", {})
     if set(rain_settings) - {"product", "effective_rainfall"}:
         raise ValueError(f"Unknown forcing.precipitation settings: {sorted(set(rain_settings) - {'product', 'effective_rainfall'})}")

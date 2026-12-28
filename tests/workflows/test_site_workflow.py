@@ -3,7 +3,7 @@ Script: test_site_workflow.py
 Objective: Verify explicit scoring, portable operators, restart integrity and site isolation.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-23
-Last updated: 2026-12-13
+Last updated: 2026-12-28
 Inputs: Small synthetic fixtures and mocked stage calls; no external data or downloads.
 Outputs: Assertions for the portable site workflow contracts.
 Usage: python -m pytest tests/workflows/test_site_workflow.py
@@ -66,7 +66,7 @@ def test_defaults_preserved(tmp_path):
 
 def test_cross_sensor_plan_validation(tmp_path):
     from pysweb.workflow import load_config
-    source = (Path(__file__).resolve().parents[2] / 'examples/workflow.toml').read_text()
+    source = (Path(__file__).resolve().parents[2] / 'tests/fixtures/workflow.toml').read_text()
     path = tmp_path / 'site.toml'
     source += '\n[landsat]\nmanifest_file = "catalogue.json"\n'
     path.write_text(source)
@@ -94,7 +94,7 @@ def test_thermal_screen_plan_validation(tmp_path):
     from pysweb.workflow import load_config
     from tests.ssebop.test_thermal_screen import LIMITS
     path = tmp_path/'site.toml'
-    source = (Path(__file__).resolve().parents[2]/'examples/workflow.toml').read_text()
+    source = (Path(__file__).resolve().parents[2]/'tests/fixtures/workflow.toml').read_text()
     path.write_text(source + '\n[landsat.thermal_screen]\n' +
                     ''.join(f'{key} = {value}\n' for key, value in LIMITS.items()))
     cfg = load_config(path)
@@ -370,7 +370,7 @@ def test_resume_after_failure_and_corruption(tmp_path,monkeypatch):
 
 
 def test_scheduler_scripts_and_frozen_scope(tmp_path):
-    path=Path(__file__).resolve().parents[2]/'workflows/hpc/gadi/submit_sites.py'
+    path=Path(__file__).resolve().parents[2]/'pipeline/stations/hpc/gadi/submit_sites.py'
     spec=importlib.util.spec_from_file_location('gadi_submit',path);module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
     plan=tmp_path/'site.json';plan.write_text(json.dumps(dict(site_key='AU_site',region='AU',config='config.toml',destination=str(tmp_path/'dataset'))))
     execution=dict(resources={'compute':dict(queue='normalsr',ncpus=4,mem_gib=192,jobfs_gib=128,walltime='06:00:00')},
@@ -379,6 +379,10 @@ def test_scheduler_scripts_and_frozen_scope(tmp_path):
     text=module.pbs_script(execution,plan,'compute')
     assert 'ncpus=4,mem=192GB,jobfs=128GB' in text
     assert '--stages compute' in text and 'depend=' not in text
+    # The job runs the checker and the station command of the frozen source archive.
+    assert '"$SWEB_PYTHON" pipeline/stations/hpc/gadi/verify_allocation.py --helper' in text
+    assert '"$SWEB_PYTHON" -P -m pysweb site --plan "$SWEB_PLAN" --stages compute' in text
+    assert 'workflows/' not in text.replace('workflows/hpc/gadi/submit_sites.py', '')
     assert '#PBS -l storage=gdata/project+scratch/project' in text
     assert '--storage gdata/project scratch/project' in text
     cohort=tmp_path/'cohort.json';cohort.write_text(json.dumps({'sites':[dict(name='AU_site',region='AU')]}))
@@ -456,7 +460,7 @@ def test_resume_updates_only_affected_exports(tmp_path, monkeypatch, change, exp
 
 
 def test_scheduler_rejects_mixed_implementation_before_generating_jobs(tmp_path):
-    path=Path(__file__).resolve().parents[2]/'workflows/hpc/gadi/submit_sites.py'
+    path=Path(__file__).resolve().parents[2]/'pipeline/stations/hpc/gadi/submit_sites.py'
     spec=importlib.util.spec_from_file_location('gadi_submit_versions',path)
     module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
     cohort=tmp_path/'cohort.json';cohort.write_text(json.dumps({'sites':[dict(name='site',region='NA')]}))

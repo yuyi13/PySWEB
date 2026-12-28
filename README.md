@@ -1,131 +1,230 @@
-<p align="center"><img src="docs/assets/pysweb-logo.png" alt="PySWEB — Soil Water-Energy Balance" width="700"></p>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/recap/readme-banner-dark.svg">
+    <img alt="PySWEB · Sydney Soil Water-Energy Balance model" src="docs/assets/recap/readme-banner-light.svg" width="100%">
+  </picture>
+</p>
 
-# PySWEB · Soil Water-Energy Balance
+<p align="center">
+  <a href="https://github.com/yuyi13"><img alt="RECAP: Model" src="docs/assets/recap/recap-model.svg"></a>
+  <a href="https://github.com/yuyi13"><img alt="RECAP: Pipeline" src="docs/assets/recap/recap-pipeline.svg"></a>
+  <a href="https://github.com/yuyi13/PySWEB/actions/workflows/tests.yml"><img alt="Tests" src="https://github.com/yuyi13/PySWEB/actions/workflows/tests.yml/badge.svg"></a>
+  <a href="LICENSE"><img alt="Licence: MIT" src="https://img.shields.io/badge/licence-MIT-yellow"></a>
+</p>
 
-[![Tests](https://github.com/yuyi13/PySWEB/actions/workflows/tests.yml/badge.svg)](https://github.com/yuyi13/PySWEB/actions/workflows/tests.yml)
-[![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB)](https://www.python.org/)
-[![MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+# PySWEB · Sydney Soil Water-Energy Balance model
 
-PySWEB estimates daily, layered soil moisture from precipitation, evapotranspiration and soil hydraulic properties. It links satellite-based SSEBop evapotranspiration with a one-dimensional soil water balance, including root uptake, vertical redistribution and bottom drainage. It continues development of the Sydney Soil Water-Energy Balance model.
+The Sydney Soil Water-Energy Balance model (SWEB) estimates daily evapotranspiration (ET) and the soil moisture of the root zone together, on the 30 m grid of Landsat. It takes the ET that thermal satellite images indicate as the demand on a soil column of 1 m, supplies this demand as far as the water in the soil allows, and reports the part that stays unmet. PySWEB is the Python package of the model, and this repository is its home.
 
-**Research software under active development.** The offline example is runnable immediately. Regional applications require external data, appropriate calibration and independent validation. The energy connection enters through the evapotranspiration estimate; the soil solver does not integrate a prognostic soil heat balance.
+The package holds the 2 modules of the model, the readers of its inputs, and a command line. The repository adds 6 tutorials that run on synthetic data, and a pipeline that makes the product for any place from public archives, over an area or at the point of a station or a probe. [Yu et al. (2026)](https://doi.org/10.48550/arXiv.2608.19930) use SWEB for soil water nowcasting across paddocks. A full description of the model is in preparation; the scores that the records of changes of this repository quote are checks made during development.
 
-[Quick start](#quick-start) · [Workflow](#configured-workflow) · [Your soil data](#using-your-own-soil-data) · [Methods](docs/methods.md) · [Migration](docs/migration.md)
+## Scientific background
+
+Crop water status depends on ET and on the root-zone soil moisture that sustains it. Thermal satellites resolve ET at the scale of single fields, whereas the root zone lies below the reach of any satellite, and estimates of both at this scale are rare. SWEB joins a surface energy balance, which reads the satellite, with a soil water balance, which keeps account of the water below.
+
+The model works in 2 modules:
+
+1. **Surface energy balance.** For every usable Landsat scene, SSEBop (Senay et al., 2013) places the land surface temperature between a cold and a hot reference and reads the ET fraction from its position. The cold reference follows the forcing and normalising operation of Senay et al. (2023), which SWEB applies by land cover class. The ET fraction is filled for the days between scenes and multiplied by a reference ET from weather data (ASCE-EWRI, 2005). The product is the requested ET, and the greenness of the surface (NDVI) divides it into soil evaporation and plant transpiration.
+2. **Soil water balance.** A column of 5 layers ends at 5, 15, 30, 60 and 100 cm. Each day, rain enters the top layer. By default, the monthly rule of Smith (1992) first reduces the rain by a share that grows with the total of the month, because the model has no surface runoff. Gravity and moisture gradients move water between the layers, with a conductivity and a diffusivity that follow the retention curve of Campbell (1974). Soil evaporation is taken from the top layer, and transpiration from all layers by the root distribution of Jackson et al. (1996). The water that a layer holds limits what it supplies. The bottom layer drains, and water beyond the pore space leaves as overflow. One implicit step per day solves all layers together and closes the water balance to rounding error.
+
+<p align="center">
+  <img src="docs/assets/figures/sweb-architecture.jpg" width="100%" alt="Architecture of SWEB: Landsat and weather data give the ET of the surface energy balance, which a soil water balance of 5 layers supplies as far as its water allows">
+  <br><em>Architecture of SWEB. The surface energy balance requests ET, the soil water balance supplies it, and the difference is the unmet demand.</em>
+</p>
+
+The hydraulic properties of the layers come from maps of clay, sand and organic carbon through the equations of Saxton and Rawls (2006), or from your own soil data. The requested ET that the column cannot supply is the unmet demand: it points to water that the model does not see, such as irrigation or groundwater, or to a request that is too high.
+
+A run for a real place draws on these public datasets, all through Google Earth Engine (Gorelick et al., 2017):
+
+| Input | Dataset | Resolution |
+|---|---|---|
+| Land surface temperature and reflectance | Landsat 5, 7, 8 and 9, Collection 2 Level 2 (Wulder et al., 2022) | 30 m, every 8 to 16 days |
+| Weather | ERA5-Land (Muñoz-Sabater et al., 2021) | 9 km, daily |
+| Rain, as an option | GSMaP, adjusted to gauges (Kubota et al., 2020) | 0.1°, hourly |
+| Elevation | NASADEM (NASA JPL, 2020) | 30 m |
+| Land cover | ESA WorldCover of 2021 (Zanaga et al., 2022) | 10 m |
+| Soil texture and organic carbon | OpenLandMap (Hengl, 2018a, 2018b; Hengl and Wheeler, 2018) | 250 m |
+| Reference surface soil moisture, for a calibration | GSSM1km (Han et al., 2023) | 1 km, daily |
+
+[`docs/methods.md`](docs/methods.md) describes the ET module and its limits, and [`docs/swb-formulation.md`](docs/swb-formulation.md) gives the equations of the soil water balance.
+
+## Repository map
+
+| Path | What it holds | Status |
+|---|---|---|
+| [`pysweb/`](pysweb/) | The Python package: the ET module (`ssebop`), the soil water balance (`swb`), the readers of soil, weather and elevation, the 2 workflows, the plots and the `pysweb` command | Runnable |
+| [`tutorials/`](tutorials/) | 6 tutorials on synthetic data, each as a page and a script | Runnable |
+| [`pipeline/global/`](pipeline/global/) | The workflow for any place, over a square or at a point, with its configurations | Runnable with external data |
+| [`pipeline/stations/`](pipeline/stations/) | The workflow at stations with observations, with a launcher and an adapter for the NCI's Gadi | Runnable with external data |
+| [`tests/`](tests/) | Tests of the package, the command line, the tutorials and the layout | Runnable |
+| [`docs/`](docs/) | Guides to the methods, the inputs and the outputs, and the records of changes and checks | Documentation |
+
+*Runnable* means that the command completes with the files in this repository. *Runnable with external data* means that the code is maintained and downloads its inputs itself, with an account that the user provides.
 
 ## Quick start
 
-Python 3.12 or newer is required. From the repository root:
+Clone the repository, install the package and run its demonstration:
 
 ```bash
 git clone https://github.com/yuyi13/PySWEB.git
 cd PySWEB
-python -m pip install -e ".[dev]"
+python -m pip install ".[plot]"
 pysweb demo
 ```
 
-The demo generates a small synthetic two-layer soil dataset and a full month of forcing, preprocesses a 14-day window, runs four cells and checks water-budget closure. It needs no Earth Engine account or external downloads. Its output is:
+Python 3.12 or later is required. The demonstration needs no account and downloads nothing: it writes synthetic rain, ET and soil for a small grid, prepares them, runs the soil water balance for 14 days and checks that the water balance closes. Its files go to `outputs/demo/`, and the same run in Python is `pysweb.demo.run_demo()`.
 
-```text
-examples/outputs/demo/
-├── source/       # Synthetic forcing and custom hydraulic properties
-├── prepared/     # Aligned daily forcing, soil files and provenance
-└── results/      # SWEB_RZSM_2024-01-01_2024-01-14.nc and manifest
-```
+### A year of the model
 
-The same runnable example is available through Python:
-
-```python
-from pysweb.demo import run_demo
-output = run_demo("examples/outputs/demo")
-```
-
-For runtime dependencies only, install `python -m pip install .`. Plotting is available with `python -m pip install ".[plot]"`. Installation currently uses the Git repository; no PyPI publication is claimed.
-
-## Configured workflow
-
-[examples/workflow.toml](examples/workflow.toml) centralizes paths, dates, location, soil source, calibration and model settings. Copy it to a study configuration and edit the values. Relative paths resolve from the configuration file's directory. Set `run.center = [longitude, latitude]` for a default 5.1 km square, selected as exactly 170 × 170 native 30 m pixels. The example location is illustrative. Explicit geographic `run.extent` and projected AOIs remain available for custom areas.
+The first tutorial runs a synthetic year and draws the figure below:
 
 ```bash
-pysweb workflow --config examples/workflow.toml --dry-run
-# After setting a real study location and Earth Engine project:
-pysweb workflow --config study.toml
+python tutorials/01_run_the_model.py
 ```
 
-The five stages share one implementation in `pysweb.workflow`:
+The run needs 3 inputs on a grid: daily rain, the requested ET with its transpiration part, and the soil. In SWEB the requested ET comes from Landsat; in the tutorials it is synthetic, so that the soil water balance runs on its own:
 
-| Stage | Role | Inputs / requirements |
-|---|---|---|
-| `prepare` | Download Landsat, ERA5-Land, NASADEM and WorldCover; stack meteorology | Earth Engine authentication and your project |
-| `ssebop` | Estimate daily ET with land-cover-aware FANO and partition E_s/E_t | Prepared satellite, meteorology, DEM and WorldCover files |
-| `preprocess` | Align forcing and soil properties; calculate effective rain | Full calendar-month rain; local or online soil inputs |
-| `calibrate` | Fit two domain parameters to reference surface soil moisture | Enabled explicitly; local reference or configured Earth Engine asset |
-| `run` | Simulate independent soil columns | Prepared forcing and hydraulic properties |
+```python
+import pysweb
 
-Select stages with `--stages preprocess,calibrate,run`. The default workflow preserves source download grids, fits on native GSSM cells, and writes both final products on one selected Landsat 30 m UTM grid. It runs only Landsat 8/9 by default, for dates from 2013 onwards. Earlier missions require explicit `run.sensors = ["LT05", "LE07", "LC08", "LC09"]`; no second sensor pathway is launched automatically. For an 8/9 run beginning in 2013, calibration starts on 2014-01-01 by default, reserving the available 2013 record for initialisation. Set `calibration.start` to override this choice. For both calibration and normal runs, the SWB makes one conservative update per day, starts at physical field capacity and carries the available 2013 warm-up state into 2014. Resolved plans and final products identify the warm-up; NetCDF `is_warmup` flags those dates. Repeated spin-up is disabled by default; set `[spinup] enabled = true` to enable it, or `enabled = false` to retain the settings without repetition. Verify forcing coverage; this initialization assumes field capacity rather than claiming complete independence from the starting profile. Calibration is skipped when `calibration.enabled = false`. Its scoring window lies within the continuous simulation window. Set `run.holdout_start` to protect an independent test period. See [native grids and output contracts](docs/native-grids.md). Optional [configured acceptance protocols](docs/configured-protocols.md) integrate validated L7 donors, development-only spin-up, paired support, benchmark timing and site-specific evaluation. See [the workflow guide](docs/workflows.md) for offline operation, HPC execution and individual APIs.
-
-For repeated multi-year initialization, see [calendar-block spin-up](docs/multiyear-spinup.md). A complete 2014–2015 block can be repeated five or ten times without expanding forcing grids or spatial output calendars. Repetition counts include the retained source block; scoring starts afterward. Convergence is checked separately from numerical conservation.
-
-Every configured run writes `resolved-config.json`. Model output manifests record input SHA-256 checksums, configuration, code identity and output checksums. `skip_existing` validates the model output against this identity before reuse. Unmanifested older outputs require regeneration. Generated data and environments stay outside version control.
-
-Default Landsat preparation retains QA and applies pixel cloud masking. SSEBop requires `QA_PIXEL` and `QA_RADSAT`; independently masked legacy files need the explicit `landsat_qa = "pre_masked"` option. See [Landsat quality and pilot reuse](docs/landsat-quality.md) for the mask, zero-valued flags and migration contract.
-
-## Using your own soil data
-
-**Local soil data are a maintained pathway.** `spec/` provides compatibility entrypoints and guidance for the MLConstraints and custom-soil workflows; their implementations live in `pysweb.soil` and use the shared SWB solver.
-
-| Soil source | Status | Contract |
-|---|---|---|
-| `openlandmap` | Implemented; online | Versioned global clay, sand and organic-carbon assets; five model layers |
-| `custom` | Implemented; offline | NetCDF hydraulic properties with units, CRS and explicit layer depths |
-| `mlcons` | Implemented; local data required | Existing MLConstraints Clay/Sand/OC rasters, or RDS extraction using R |
-| `slga` | Reserved | Fails explicitly until a backend is implemented |
-
-A custom hydraulic file contains `porosity`, `wilting_point`, `available_water_capacity`, `b_coefficient` and `conductivity_sat` on a common layered grid. Supply your actual layer bottoms in millimetres. The model validates units, geometry, CRS and hydraulic ranges before use. See [the soil input contract](docs/soil-inputs.md), [spec/README.md](spec/README.md) and [examples/custom-soil.toml](examples/custom-soil.toml).
-
-Measured hydraulic parameters can avoid uncertainty from global texture maps and pedotransfer functions. Their benefit still depends on measurement quality, depth support and spatial representativeness.
-
-## Outputs and scientific interpretation
-
-Configured native runs produce `products/SSEBop_ET.nc` and `products/SWEB_RZSM.nc` with identical CRS, affine transform, dimensions and x/y coordinates. The first contains ET, its components and used auxiliaries. The second contains `rzsm_default(time, layer, y, x)` and, when calibration is enabled, `rzsm_calibrated`, together with shared forcing, hydraulics and scenario-specific budgets/final states. Individual `swb-run` calls retain their `rzsm_layer_*` layout. See [the output layout](docs/output-netcdf-layout.md). The default `state_timing = "start"` preserves historical timestamps. Select `"end"` to report each day's updated state. The final state is retained in both modes.
-
-Water-budget diagnostics distinguish infiltration, actual soil-limited ET, drainage, saturation overflow, numerical storage adjustments and residuals. Missing forcing freezes a cell's state and marks that day invalid; these stored states must be screened with the QC variable. Calibration excludes cells with incomplete forcing and fits area-weighted GSSM cell–day residuals. Four scalar parameters are fitted per configured site/domain and transferred to the fine-grid simulation; they are not parameter rasters. A failed solver candidate receives an infinite objective.
-
-Effective rainfall follows the existing monthly Smith formula, evaluated using complete calendar months before slicing the requested window. Partial-month source data now fail explicitly. These changes can alter historical outputs; [migration notes](docs/migration.md) identify the intentional differences.
-
-This update verifies numerical and software behavior with synthetic tests. It does not establish regional predictive skill. Retained empirical assumptions, reference-data limitations, initialization and validation priorities are documented in [methods and limitations](docs/methods.md).
-
-## Repository map
-
-| Path | Purpose |
-|---|---|
-| [pysweb/](pysweb/) | Canonical package: `ssebop`, `swb`, `soil`, `met`, `dem`, `io`, `visualisation` |
-| [workflows/](workflows/) | Thin numbered CLIs and portable shell launchers |
-| [spec/](spec/) | Maintained custom-soil / MLConstraints compatibility entrypoints |
-| [examples/](examples/) | Small configurations; ignored generated demo results |
-| [notebooks/](notebooks/README.md) | Shared-config run notebook and diagnostic plotting examples |
-| [tests/](tests/) | Unit, scientific-contract and integration tests |
-| [docs/](docs/) | Methods, data contracts, workflow and migration guidance |
-| [.github/workflows/](.github/workflows/) | Linux/macOS tests, wheel build and installed-package demo |
-
-`pysweb/` is the sole runtime package. The former top-level `core/` retirement is complete; no new code should depend on that namespace. Obsolete `superpowers` implementation plans have been replaced by maintained documentation, with historical versions retained in Git.
-
-Notebook entrypoints are [01_run_pysweb.ipynb](notebooks/01_run_pysweb.ipynb), [02_plot_heatmap.ipynb](notebooks/02_plot_heatmap.ipynb) and [03_plot_time_series.ipynb](notebooks/03_plot_time_series.ipynb). Plotting is owned by `pysweb.visualisation`; `workflows/6_plot_results.py` remains available.
-
-## Data and citation
-
-The full workflow uses external datasets with their own access and reuse terms: [Landsat Collection 2](https://developers.google.com/earth-engine/datasets/catalog/LANDSAT_LC08_C02_T1_L2), [ERA5-Land daily aggregates](https://developers.google.com/earth-engine/datasets/catalog/ECMWF_ERA5_LAND_DAILY_AGGR), [NASADEM](https://developers.google.com/earth-engine/datasets/catalog/NASA_NASADEM_HGT_001) and [OpenLandMap](https://openlandmap.org/). The default reference SSM asset is user-hosted and may require access permission. [Data provenance](docs/data.md) lists versions, units and acquisition constraints.
-
-Cite the software version and commit used in an analysis; GitHub can export the [CITATION.cff](CITATION.cff) metadata. No paper DOI or permanent software archive is currently assigned in this repository.
-
-```text
-Yu, Y. (2026). PySWEB: Soil Water-Energy Balance (version 0.1.0).
-https://github.com/yuyi13/PySWEB [include the commit used].
+pysweb.swb.preprocess(      # put rain, ET and soil on one grid and one calendar
+    start_date="2024-01-01", end_date="2024-12-31", output_dir="prepared",
+    extent=[149.80, -30.28, 149.82, -30.26], sm_res=0.01,
+    rain_file="inputs/rain.nc", rain_var="precipitation",
+    et_file="inputs/et.nc", et_var="ET", transpiration_var="E_t",
+    soil_source="custom", soil_file="inputs/soil.nc", skip_reference_ssm=True,
+)
+output = pysweb.swb.run(    # one step per day, from field capacity
+    precip="prepared/rain_daily_20240101_20241231.nc",
+    effective_precip="prepared/effective_precip_daily_20240101_20241231.nc",
+    et="prepared/et_daily_20240101_20241231.nc",
+    transpiration="prepared/transpiration_daily_20240101_20241231.nc",
+    soil_dir="prepared", output_dir="results",
+)
 ```
 
-The code is distributed under the [MIT licence](LICENSE). Dataset licences remain those of their providers. For development checks and contribution guidance, see [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).
+The commands `pysweb swb-preprocess` and `pysweb swb-run` do the same, and `pysweb --help` lists every command.
 
-Component outputs use `E_s` (soil evaporation), `E_t` (transpiration) and `f_t` (transpiration fraction). See the [notation migration and legacy-input policy](docs/migration.md#component-notation-migration-11-october-2026).
+<p align="center">
+  <img src="docs/assets/figures/tutorial01_run_the_model.png" width="100%" alt="A synthetic year: daily rain entering the soil, requested and realised ET with the unmet demand, and the soil moisture of the 5 layers">
+  <br><em>A synthetic year. While rain keeps the soil wet, the column supplies the requested ET (b). In the dry months, the upper layers empty first (c), the realised ET falls below the request, and the difference is the unmet demand.</em>
+</p>
 
-The [conservative two-parameter SWB formulation](docs/swb-formulation.md) calibrates diffusivity and root beta, uses fixed versioned GSSM references and records separate actual/unmet E/T with conservative water budgets. V3 applies the GSSM/WP dry ratio to extraction thresholds in 0–15 cm, a half adjustment in 15–30 cm, and hydraulic WP below 30 cm. V5 (9 December 2026) uses the diffusivity of the wetter layer for upward exchange between layers and a five-day supply relaxation in place of three days. Physical zero-to-porosity bounds are retained. Calibrations of earlier formulations require recalibration; immutable GSSM reference artifacts remain compatible.
+### Your own data
 
-For independently restartable regional sites, see [portable site stages and local/Gadi launchers](workflows/README.md). These workflows require external data and explicit observation operators, retain actual-prefix initialisation independently of calibration, and produce per-site products, exact evaluation pairs and scientific figures.
+SWEB reads global datasets by default, so that it runs anywhere. Where you know a field better, give the model your own data:
+
+- **Soil** as a NetCDF, as a folder of GeoTIFFs, or as a table of one soil profile (CSV): `soil_source="custom"` ([Tutorial 2](tutorials/02_use_your_own_soil.md)).
+- **Rain and ET** as daily NetCDF files, for example from a rain gauge on the farm ([Tutorial 3](tutorials/03_use_your_own_rain_and_et.md)).
+- **Weather, land cover and reference soil moisture** of a run for a real place ([`docs/own-data.md`](docs/own-data.md)).
+
+## Tutorials
+
+Each tutorial is a page and a Python script. A script runs from the repository root, for example `python tutorials/01_run_the_model.py`, on synthetic data, without an account or a download. The tests run every script.
+
+| Tutorial | What it teaches | Script |
+|---|---|---|
+| [1. Run the model](tutorials/01_run_the_model.md) | Prepare rain, ET and soil, run the soil water balance, and read the water budget | [`01_run_the_model.py`](tutorials/01_run_the_model.py) |
+| [2. Use your own soil](tutorials/02_use_your_own_soil.md) | Give the model your soil as a NetCDF, as GeoTIFFs or as a profile table | [`02_use_your_own_soil.py`](tutorials/02_use_your_own_soil.py) |
+| [3. Use your own rain and ET](tutorials/03_use_your_own_rain_and_et.md) | Give the model your daily rain and ET, and choose how much rain enters the soil | [`03_use_your_own_rain_and_et.py`](tutorials/03_use_your_own_rain_and_et.py) |
+| [4. Plot the results](tutorials/04_plot_the_results.md) | Draw a run with `pysweb heatmap` and `pysweb time-series` | [`04_plot_the_results.py`](tutorials/04_plot_the_results.py) |
+| [5. Plan a real place](tutorials/05_plan_a_real_place.md) | Write the configuration of a run for a place on Earth and check it with a dry run | [`05_plan_a_real_place.py`](tutorials/05_plan_a_real_place.py) |
+| [6. Time series at a point](tutorials/06_time_series_at_a_point.md) | Write the daily series of a run at a station or a probe as a table, and plan a run at a point | [`06_time_series_at_a_point.py`](tutorials/06_time_series_at_a_point.py) |
+
+[`tutorials/README.md`](tutorials/README.md) describes the synthetic example and maps every task to its command and its function.
+
+## Guides
+
+The tutorials teach a task step by step. These guides explain how the parts work and are read when a question arises:
+
+- **The model:** [the ET module and its limits](docs/methods.md), [the equations of the soil water balance](docs/swb-formulation.md), and [the inputs with their versions and units](docs/data.md)
+- **Your own data:** [what you can replace](docs/own-data.md) and [the rules of every soil source](docs/soil-inputs.md)
+- **Running:** [commands and configuration](docs/workflows.md), [the grids of a run](docs/native-grids.md), [the tables of the station workflow](docs/configured-protocols.md), [repeated spin-up years](docs/multiyear-spinup.md) and [a faster calibration](docs/calibration-runtime.md)
+- **Quality of the inputs:** [Landsat screening and the conversion between missions](docs/landsat-quality.md), [the scan gaps of Landsat 7](docs/landsat-gapfill.md) and [rain](docs/meteorology-quality.md)
+- **Outputs:** [the variables of the product files](docs/output-netcdf-layout.md), [reading long records](docs/netcdf-time-reindex.md) and [the figures](docs/heatmaps.md)
+- **Records:** [what changed between versions and how to carry a run forward](docs/migration.md), [the checks behind each change](docs/validation.md), the [changelog](CHANGELOG.md) and [contributing](CONTRIBUTING.md)
+
+## Run the pipeline
+
+The pipeline makes the product for a real place: `SSEBop_ET.nc` with the daily ET and `SWEB_RZSM.nc` with the soil moisture of the 5 layers and the daily water budget, on one 30 m grid. It has 2 workflows.
+
+| Workflow | What it makes | Data | Where it runs |
+|---|---|---|---|
+| [`pipeline/global/`](pipeline/global/README.md) | The product for a square around any place, or the daily series at a point | The datasets of the table above, from Google Earth Engine | A computer with 32 GB of memory for a month; a larger machine for long records |
+| [`pipeline/stations/`](pipeline/stations/README.md) | The product at a station of FLUXNET or ISMN, compared with the station record and delivered with checksums | The same datasets and a table of the station observations | A workstation, or the NCI's Gadi through its adapter |
+
+A new place takes one configuration file and a Google Earth Engine account:
+
+```bash
+cp pipeline/global/workflow.toml my_place.toml     # then set center, start, end and gee_project
+pysweb workflow --config my_place.toml --dry-run   # check the plan; needs no account
+earthengine authenticate                           # once per machine
+pysweb workflow --config my_place.toml
+```
+
+| Stage | `pysweb workflow` | `pysweb site` |
+|---|---|---|
+| 1. Download the inputs | `prepare` | `acquire` |
+| 2. Estimate ET for every Landsat scene and fill the days between scenes | `ssebop` | `retrieve` |
+| 3. Put rain, ET and soil on the 30 m grid | `preprocess` | `preprocess` |
+| 4. Set the references and fit parameters, where asked | `calibrate` | `references` |
+| 5. Run the soil water balance | `run` | `simulate` |
+| 6. Compare with observations and deliver | – | `evaluate`, `figures`, `finalise` |
+
+A station or a probe needs no map. With `point = [longitude, latitude]` in place of the centre, the run covers the one 30 m square that holds the point and writes its daily series as a table (`pipeline/global/point.toml`), and `pysweb point` writes such a table at any place inside the product files of a run over an area ([Tutorial 6](tutorials/06_time_series_at_a_point.md)). A run at a point takes 2 settings of the station collections of the SWEB studies: all rain enters the soil, and the dry bound of the upper soil comes from GSSM1km around the point ([guide](pipeline/global/README.md#settings-of-the-station-collections)).
+
+Clouds remove many Landsat scenes, so a run needs a rule for the days between usable scenes. With the default rule of the global workflow, a month at the Narrabri University Farm held ET on 2 days only. [`pipeline/global/README.md`](pipeline/global/README.md#days-between-scenes) explains the rules and states what has been tested with real data; [`pipeline/README.md`](pipeline/README.md) compares the 2 workflows.
+
+## Data and archives
+
+| Item | Where | Licence | Status |
+|---|---|---|---|
+| Synthetic examples | Written by `pysweb demo` and the tutorials | MIT, with the code | Made on your machine |
+| Inputs of a run for a real place | Google Earth Engine, as listed in [`docs/data.md`](docs/data.md) | Those of their providers | Downloaded by the pipeline |
+
+The repository holds no observation data and no output files of the model. It has no release and no archive yet; a version with a DOI will accompany the model description.
+
+## Citation
+
+Until the model description is published, please cite the conference paper below, and give the version or commit of this repository that you used:
+
+> Yu, Y., Tilse, M. J., Filippi, P. and Bishop, T. F. A., 2026. SoilWaterNow: Soil water nowcasting for mapping plant available water (PAW) across paddocks for improved on-farm decision-making. *GRDC Grains Research Update 2026*, Goondiwindi, 3–4 March 2026, 149–157. https://doi.org/10.48550/arXiv.2608.19930
+
+```bibtex
+@inproceedings{Yu2026_GRDC,
+  author    = {Yi Yu and Mikaela J. Tilse and Patrick Filippi and Thomas F. A. Bishop},
+  title     = {SoilWaterNow: Soil water nowcasting for mapping plant available water (PAW)
+               across paddocks for improved on-farm decision-making},
+  booktitle = {GRDC Grains Research Update 2026},
+  address   = {Goondiwindi, Australia},
+  pages     = {149--157},
+  year      = {2026},
+  doi       = {10.48550/arXiv.2608.19930}
+}
+```
+
+Please also cite the methods and the datasets that your run uses, as listed below. The metadata of the software are in [`CITATION.cff`](CITATION.cff).
+
+## References
+
+- ASCE-EWRI, 2005. *The ASCE standardized reference evapotranspiration equation*. American Society of Civil Engineers, Reston, VA. https://doi.org/10.1061/9780784408056
+- Campbell, G. S., 1974. A simple method for determining unsaturated conductivity from moisture retention data. *Soil Science*, *117*(6), 311–314. https://doi.org/10.1097/00010694-197406000-00001
+- Gorelick, N., Hancher, M., Dixon, M., Ilyushchenko, S., Thau, D. and Moore, R., 2017. Google Earth Engine: Planetary-scale geospatial analysis for everyone. *Remote Sensing of Environment*, *202*, 18–27. https://doi.org/10.1016/j.rse.2017.06.031
+- Han, Q., Zeng, Y., Zhang, L., Wang, C., Prikaziuk, E., Niu, Z. and Su, B., 2023. Global long term daily 1 km surface soil moisture dataset with physics informed machine learning. *Scientific Data*, *10*(1), 101. https://doi.org/10.1038/s41597-023-02011-7
+- Hengl, T., 2018a. Clay content in % (kg / kg) at 6 standard depths (0, 10, 30, 60, 100 and 200 cm) at 250 m resolution. *Zenodo*. https://doi.org/10.5281/zenodo.1476854
+- Hengl, T., 2018b. Sand content in % (kg / kg) at 6 standard depths (0, 10, 30, 60, 100 and 200 cm) at 250 m resolution. *Zenodo*. https://doi.org/10.5281/zenodo.1476851
+- Hengl, T. and Wheeler, I., 2018. Soil organic carbon content in x 5 g / kg at 6 standard depths (0, 10, 30, 60, 100 and 200 cm) at 250 m resolution. *Zenodo*. https://doi.org/10.5281/zenodo.1475457
+- Jackson, R. B., Canadell, J., Ehleringer, J. R., Mooney, H. A., Sala, O. E. and Schulze, E. D., 1996. A global analysis of root distributions for terrestrial biomes. *Oecologia*, *108*(3), 389–411. https://doi.org/10.1007/BF00333714
+- Kubota, T., Aonashi, K., Ushio, T., Shige, S., Takayabu, Y. N., Kachi, M., et al., 2020. Global Satellite Mapping of Precipitation (GSMaP) products in the GPM era. In: Levizzani, V., Kidd, C., Kirschbaum, D. B., Kummerow, C. D., Nakamura, K. and Turk, F. J. (eds), *Satellite Precipitation Measurement: Volume 1*. Springer, Cham, 355–373. https://doi.org/10.1007/978-3-030-24568-9_20
+- Muñoz-Sabater, J., Dutra, E., Agustí-Panareda, A., Albergel, C., Arduini, G., Balsamo, G., et al., 2021. ERA5-Land: a state-of-the-art global reanalysis dataset for land applications. *Earth System Science Data*, *13*(9), 4349–4383. https://doi.org/10.5194/essd-13-4349-2021
+- NASA JPL, 2020. NASADEM Merged DEM Global 1 arc second V001. *NASA EOSDIS Land Processes DAAC*. https://doi.org/10.5067/MEaSUREs/NASADEM/NASADEM_HGT.001
+- Saxton, K. E. and Rawls, W. J., 2006. Soil water characteristic estimates by texture and organic matter for hydrologic solutions. *Soil Science Society of America Journal*, *70*(5), 1569–1578. https://doi.org/10.2136/sssaj2005.0117
+- Senay, G. B., Bohms, S., Singh, R. K., Gowda, P. H., Velpuri, N. M., Alemu, H. and Verdin, J. P., 2013. Operational evapotranspiration mapping using remote sensing and weather datasets: A new parameterization for the SSEB approach. *Journal of the American Water Resources Association*, *49*(3), 577–591. https://doi.org/10.1111/jawr.12057
+- Senay, G. B., Parrish, G. E. L., Schauer, M., Friedrichs, M., Khand, K., Boiko, O., et al., 2023. Improving the operational simplified surface energy balance evapotranspiration model using the forcing and normalizing operation. *Remote Sensing*, *15*(1), 260. https://doi.org/10.3390/rs15010260
+- Smith, M., 1992. *CROPWAT: A computer program for irrigation planning and management*. FAO Irrigation and Drainage Paper 46. Food and Agriculture Organization of the United Nations, Rome.
+- Wulder, M. A., Roy, D. P., Radeloff, V. C., Loveland, T. R., Anderson, M. C., Johnson, D. M., et al., 2022. Fifty years of Landsat science and impacts. *Remote Sensing of Environment*, *280*, 113195. https://doi.org/10.1016/j.rse.2022.113195
+- Zanaga, D., Van De Kerchove, R., Daems, D., De Keersmaecker, W., Brockmann, C., Kirches, G., et al., 2022. ESA WorldCover 10 m 2021 v200. *Zenodo*. https://doi.org/10.5281/zenodo.7254221
+
+## Licence
+
+The code is released under the [MIT licence](LICENSE). The datasets that a run downloads keep the licences of their providers.

@@ -77,7 +77,7 @@ def test_openlandmap_dispatches_via_public_api(monkeypatch):
 
     monkeypatch.setattr(openlandmap, "load_soil_properties", fake_load_soil_properties)
 
-    args = SimpleNamespace(extent=[148.0, -35.1, 148.1, -35.0], gee_project="yiyu-research")
+    args = SimpleNamespace(extent=[148.0, -35.1, 148.1, -35.0], gee_project="test-project")
     grid = SimpleNamespace(lat_dim="lat", lon_dim="lon")
 
     actual = api.load_soil_properties(

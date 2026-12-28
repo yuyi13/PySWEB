@@ -1,0 +1,22 @@
+{
+  "project": "<NCI project to charge>",
+  "storage": ["gdata/<project>", "scratch/<project>"],
+  "python": "/path/to/environment/bin/python3",
+  "modules": ["<module>/<version>"],
+  "resource_helper": "/path/to/resource_report.py",
+
+  "cohort": "/path/to/campaign/cohort.json",
+  "site_plans": "/path/to/campaign/plans",
+  "operations": "/path/to/campaign/operations",
+  "logs": "/path/to/campaign/logs",
+  "ledger": "/path/to/campaign/ledger.json",
+
+  "source_archive": "/path/to/campaign/source/<commit>.tar.gz",
+  "source_sha256": "<SHA-256 of the source archive>",
+  "implementation_commit": "<commit of the source archive>",
+
+  "resources": {
+    "acquire": {"queue": "copyq", "ncpus": 1, "mem_gib": 8, "jobfs_gib": 4, "walltime": "10:00:00"},
+    "compute": {"queue": "normalsr", "ncpus": 4, "mem_gib": 192, "jobfs_gib": 128, "walltime": "06:00:00"}
+  }
+}

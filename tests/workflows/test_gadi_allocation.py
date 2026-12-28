@@ -2,9 +2,9 @@
 """
 Script: test_gadi_allocation.py
 Objective: Verify bounded scheduler retries and rejection of insufficient allocations.
-Author: Yi Yu (with assistance from Codex)
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-23
-Last updated: 2026-10-23
+Last updated: 2026-12-28
 Inputs: Small synthetic scheduler reports; no PBS submissions or scientific data.
 Outputs: Unit assertions for resource verification and retained retry evidence.
 Usage: python tests/workflows/test_gadi_allocation.py
@@ -17,7 +17,7 @@ import json
 import tempfile
 import unittest
 
-PATH = Path(__file__).resolve().parents[2] / 'workflows/hpc/gadi/verify_allocation.py'
+PATH = Path(__file__).resolve().parents[2] / 'pipeline/stations/hpc/gadi/verify_allocation.py'
 SPEC = importlib.util.spec_from_file_location('verify_allocation', PATH)
 MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)
@@ -35,14 +35,14 @@ class AllocationTests(unittest.TestCase):
 
         with patch.object(MODULE.subprocess, 'run', side_effect=run) as process:
             MODULE.verify('helper.py', output, ncpus=1, memory_gib=4,
-                          jobfs_gib=1, storage=['scratch/dt1'], attempts=3, delay=0)
+                          jobfs_gib=1, storage=['scratch/project'], attempts=3, delay=0)
         return output, process.call_count
 
     @staticmethod
     def valid():
         return dict(allocation_verified=True, safe_for_compute=True,
                     local_resources=dict(ncpus=1, memory_bytes=4 * 1024**3,
-                                         jobfs_bytes=1024**3), storage='scratch/dt1')
+                                         jobfs_bytes=1024**3), storage='scratch/project')
 
     def test_timeout_then_verified_preserves_attempts(self):
         path, calls = self.invoke([dict(scheduler_error='TimeoutExpired'), self.valid()])
@@ -66,7 +66,7 @@ class AllocationTests(unittest.TestCase):
 
     def test_verified_but_missing_mount_rejected(self):
         report = self.valid()
-        report['storage'] = 'gdata/ym05'
+        report['storage'] = 'gdata/other'
         with self.assertRaisesRegex(RuntimeError, 'storage mounts'):
             self.invoke([report])
 

@@ -3,10 +3,10 @@ Script: workflow_native.py
 Objective: Orchestrate native downloads, GSSM calibration and shared Landsat-grid products.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-17
-Last updated: 2026-12-19
+Last updated: 2026-12-28
 Inputs: Validated workflow configuration and selected execution stages.
 Outputs: Two final NetCDFs, coarse calibration inputs, parameters and grid checks.
-Usage: pysweb workflow --config examples/workflow.toml
+Usage: pysweb workflow --config pipeline/global/workflow.toml
 Dependencies: pandas, pyproj, rasterio, xarray, pysweb
 """
 from pathlib import Path
@@ -53,6 +53,37 @@ def _cached_scene_files(directory, sensors, start, end, pattern='*.tif'):
     if not selected:
         raise ValueError('No cached Landsat scenes match run.sensors and the requested dates')
     return list(selected.values())
+
+
+def holdout_protocol(config, boundary):
+    """Whether a run follows the protocol of a development and a holdout period.
+
+    A repeated spin-up and every [forcing] setting but the rain settings belong to that protocol. The table
+    [forcing.precipitation] alone names the rain product and the rain rule, which need no such period: a run
+    with that table alone follows the protocol only where it has a development boundary.
+    """
+    forcing = config.get('forcing') or {}
+    return bool(enabled_spinup(config.get('spinup')) or set(forcing) - {'precipitation'}
+                or (forcing and boundary is not None))
+
+
+def rain_rule(config):
+    """Rain rule of a run: the configured one; in a run at a point, all rain enters the soil by default.
+
+    None leaves the choice to the preprocessing, whose default is the monthly reduction of Smith (1992).
+    """
+    stated = (config.get('forcing') or {}).get('precipitation', {}).get('effective_rainfall')
+    return stated or ('none' if 'point' in config['run'] else None)
+
+
+def derives_dry_bound(config):
+    """Whether a run at a point derives its dry bound from GSSM1km, as the station collections do.
+
+    It does unless the configuration names a reference record or the wilting point as the threshold.
+    """
+    model = config.get('model', {})
+    return bool('point' in config['run'] and not model.get('reference_file')
+                and model.get('extraction_threshold', 'reference') == 'reference')
 
 
 def native_plan(config, stages):
@@ -123,7 +154,7 @@ def native_plan(config, stages):
             raise ValueError('Gap-fill partition must be development or both')
         if not boundary or (partition == 'development' and pd.Timestamp(landsat['gapfill']['end']) > boundary):
             raise ValueError('L7 gap-fill donors must end within development')
-    if config.get('forcing') and not boundary:
+    if set(config.get('forcing') or {}) - {'precipitation'} and not boundary:
         raise ValueError('Forcing support requires a development boundary')
     analysis_start = first if enabled or compact else default_scoring_start
     if run.get('analysis_start'):
@@ -155,14 +186,24 @@ def native_plan(config, stages):
             if spinup.get('convergence_action') == 'record' else
             'Repeated forcing; convergence must pass the explicitly selected diagnostic')
     base = Path(run['root'])/run['name']
-    return {'stages':list(stages),'run_directory':str(base), 'windows':[[run['start'],run['end']]],
+    point_settings = {}
+    if 'point' in run:
+        model = config.get('model', {})
+        point_settings = {'point_settings': dict(
+            effective_rainfall=rain_rule(config),
+            dry_bound=('GSSM1km of 2011 to 2020 over the square of 5.1 km around the point; record in '
+                       + str(base/'dry_bound'/'reference.json') if derives_dry_bound(config)
+                       else ('reference record ' + str(model['reference_file']) if model.get('reference_file')
+                             and model.get('extraction_threshold', 'reference') == 'reference' else 'wilting point')))}
+    return {**point_settings, 'stages':list(stages),'run_directory':str(base), 'windows':[[run['start'],run['end']]],
             'calibration_scoring_window':[str(first.date()),str(last.date())] if enabled else None,
             'initialization_window':warmup,
             'initialization':initialization,
             'analysis_window':[str(analysis_start.date()),str(end.date())] if analysis_start <= end else None,
             'calibration_grid':'native GSSM; complete cells covering AOI',
             'output_grid':'selected Landsat native 30 m UTM; shared by SEB and SWB',
-            'products':[str(base/'products'/name) for name in ('SSEBop_ET.nc','SWEB_RZSM.nc')],
+            'products':[str(base/'products'/name) for name in
+                        ('SSEBop_ET.nc','SWEB_RZSM.nc')+(('point_series.csv',) if 'point' in run else ())],
             'config':config}
 
 
@@ -187,6 +228,9 @@ def run_native(config, stages, dry_run=False):
     fit_start,fit_end = plan['calibration_scoring_window'] if enabled else (plan['initialization']['analysis_start'],end)
     boundary = fit_end if enabled else (str((pd.Timestamp(run['holdout_start'])-pd.Timedelta(days=1)).date()) if run.get('holdout_start') else None)
     reference = Path(soil.get('reference_file', prepared/'reference_ssm_native.nc'))
+    # A run at a point derives its dry bound in the preprocess stage and reads it in the run stage.
+    dry_bound = base/'dry_bound'/'reference.json' if derives_dry_bound(config) else None
+    protocol = holdout_protocol(config, boundary)
     extent = list(run['extent'])
     if enabled and any(stage in stages for stage in ('prepare','ssebop','preprocess')):
         if not reference.exists():
@@ -341,7 +385,7 @@ def run_native(config, stages, dry_run=False):
             rain_file = str(corrected_path)
         common = dict(start_date=start,extent=run['extent'],gee_project=run.get('gee_project'),
             rain_file=rain_file,rain_var='precipitation',
-            **({'effective_rainfall':rain_settings['effective_rainfall']} if 'effective_rainfall' in rain_settings else {}),
+            **({'effective_rainfall':rain_rule(config)} if rain_rule(config) else {}),
             et_file=str(seb_internal),et_var='ET',soil_evaporation_var='E_s',transpiration_var='E_t',
             native_cache_dir=str(prepared/'soil_native'),workers=run['workers'],**soil_args)
         if 'center' in run:
@@ -353,7 +397,7 @@ def run_native(config, stages, dry_run=False):
                 reference_file=str(reference),reference_var=soil.get('reference_var','reference_ssm'))
         pysweb.swb.preprocess(**common,end_date=end,grid_mode='landsat',grid_template=str(seb_final),
             grid_template_var='ET',output_dir=str(fine),skip_reference_ssm=True)
-        if spinup or config.get('forcing'):
+        if protocol:
             from pysweb.workflow_protocol import write_support
             if enabled:
                 write_support(coarse, start, fit_end, boundary)
@@ -361,6 +405,10 @@ def run_native(config, stages, dry_run=False):
                     from pysweb.swb.references import freeze_prepared_support
                     freeze_prepared_support(coarse, config['model']['reference_file'])
             write_support(fine, start, end, boundary)
+        if dry_bound is not None:
+            from pysweb.point_reference import derive
+            derive(run['point'], source_template, dry_bound.parent, gee_project=run.get('gee_project', ''),
+                   name=run['name'], maximum_organic_matter_percent=soil.get('maximum_organic_matter_percent', 8.0))
 
     def forcing(directory,last,projected=False):
         tag = f'{start.replace("-","")}_{last.replace("-","")}'
@@ -370,7 +418,6 @@ def run_native(config, stages, dry_run=False):
             lat_dim='y' if projected else 'lat',lon_dim='x' if projected else 'lon',
             state_timing=run['state_timing'],workers=run['workers'])
 
-    protocol = bool(spinup or config.get('forcing'))
     def initialize(directory, last, projected=False):
         from pysweb.workflow_protocol import initialize_inputs, initialized_forcing
         peers = [Path(p)/directory.name for p in config.get('forcing', {}).get('peer_runs', [])]
@@ -386,6 +433,10 @@ def run_native(config, stages, dry_run=False):
     if site_calibration and enabled and {'calibrate','benchmark','run'} & set(stages):
         # The site workflow enables the calibration grid for preprocessing alone; only a fit or a run would mix the two.
         raise ValueError('A site calibration record cannot be combined with an enabled calibration')
+    if dry_bound is not None and 'run' in stages:
+        if not dry_bound.exists():
+            raise FileNotFoundError(f'{dry_bound}: the preprocess stage derives the dry bound of a run at a point')
+        model['reference_file'] = str(dry_bound)
     if boundary:
         model['ndvi_reference_end'] = boundary
     if ('calibrate' in stages or 'benchmark' in stages) and enabled:
@@ -478,6 +529,10 @@ def run_native(config, stages, dry_run=False):
             evaluate_product(output,evaluation,base/'evaluation',mask)
         grid_contract = assert_identical_grids(seb_final,output)
         atomic_json(base/'products/grid-contract.json',grid_contract)
+        if 'point' in run:
+            # A run at a point also delivers the daily series of its square as a table.
+            from pysweb.point_series import write_point_series
+            write_point_series(output, run['point'], products/'point_series.csv')
         if enabled:
             from pysweb.swb.transfer import evaluate_transfer
             tag = f'{start.replace("-","")}_{fit_end.replace("-","")}'

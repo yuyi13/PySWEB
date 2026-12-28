@@ -129,7 +129,7 @@ def test_load_openlandmap_predictors_uses_openlandmap_export_scale(monkeypatch):
     monkeypatch.setattr(openlandmap, "ee", FakeEEForOpenLandMap)
     monkeypatch.setattr(openlandmap, "_download_ee_multiband_image", fake_download)
 
-    predictors = openlandmap._load_openlandmap_predictors((148.0, -35.1, 148.1, -35.0), "yiyu-research")
+    predictors = openlandmap._load_openlandmap_predictors((148.0, -35.1, 148.1, -35.0), "test-project")
 
     assert set(predictors) == {"clay", "sand", "soc"}
     assert [scale for _, scale, _ in recorded_scales] == [250.0, 250.0, 250.0]
@@ -225,7 +225,7 @@ def test_load_soil_properties_returns_soil_outputs(monkeypatch):
     grid = _grid()
     args = Namespace(
         extent=[148.0, -35.2, 148.2, -35.0],
-        gee_project="yiyu-research",
+        gee_project="test-project",
         dtype="float32",
     )
     expected_arrays = {
@@ -271,7 +271,7 @@ def test_load_soil_properties_returns_soil_outputs(monkeypatch):
     np.testing.assert_allclose(result.layer_bottoms_mm, openlandmap._build_layer_bottoms_mm())
     assert recorded == {
         "extent": (grid.template.rio.bounds()[0]-.01,grid.template.rio.bounds()[1]-.01,grid.template.rio.bounds()[2]+.01,grid.template.rio.bounds()[3]+.01),
-        "gee_project": "yiyu-research",
+        "gee_project": "test-project",
         "args": args,
         "grid": grid,
         "soil_predictors": {"clay": "clay", "sand": "sand", "soc": "soc"},
@@ -452,7 +452,7 @@ def test_caches_without_the_v2_encoding_are_not_reused(monkeypatch, tmp_path):
 
     monkeypatch.setattr(openlandmap, "ee", FakeEEForCache)
     monkeypatch.setattr(openlandmap, "_download_ee_multiband_image", fake_download)
-    predictors = openlandmap._load_openlandmap_predictors(extent, "yiyu-research", cache_dir=tmp_path)
+    predictors = openlandmap._load_openlandmap_predictors(extent, "test-project", cache_dir=tmp_path)
 
     assert sorted(downloads) == ["openlandmap_clay", "openlandmap_sand", "openlandmap_soc"]
     for key, da in predictors.items():

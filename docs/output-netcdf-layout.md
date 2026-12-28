@@ -26,6 +26,19 @@ The NetCDF attribute `auxiliary_grid_metadata_json` and its provenance manifest
 retain the source and output transforms and any adjustment. Newly prepared soil
 files preserve the selected template affine directly.
 
+## Tables at a point
+
+`pysweb point` writes the daily variables of a product file at one place as a CSV table, and a run at a point (`run.point`) writes `products/point_series.csv` from `SWEB_RZSM.nc` itself.
+
+| Part | Content |
+|---|---|
+| Rows | One per day of the file, in the order of time; the first column is `date`. A file that holds a day twice, days out of order or a time that is not stored as dates is refused |
+| Columns | Every variable of numbers that changes from day to day, under its name in the file. A variable with layers gives one column per layer, named by the label of the layer: `rzsm_default_layer_1` to `rzsm_default_layer_5`. Two variables that would give one column are refused |
+| Values | Those of the square of the grid that holds the place, in the precision of the file; nothing is interpolated or averaged |
+| `<table>.manifest.json` | The place, the square (row, column, centre, size, coordinate system, distance of the place from the centre), the unit of every column, the values that do not change in time (`fixed_values`: soil properties, layer bottoms, elevation), the values on another time axis with their dates (`values_on_other_times`: the fields of each Landsat scene in `SSEBop_ET.nc`), the names of the variables that the table leaves out (`variables_left_out`: text, dates and variables with 2 further dimensions), and the source file with its checksum |
+
+The grid of the file has to be regular. Its centres may lie up to a hundredth of a square beside their places, which covers coordinates that were rounded when they were stored, as the preprocessing rounds degrees to 6 decimals. In a table of points (`--points`), a name is taken as it is written and becomes the name of a file, so names have to differ apart from the case of their letters and may hold no path. The output may not be the source file.
+
 ## Streaming large records
 
 Streamed daily and scene-dependent arrays use temporal chunks of at most

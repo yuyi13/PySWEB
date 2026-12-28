@@ -1,5 +1,34 @@
 # Changelog
 
+## Repository layout of the RECAP model category — 2026-12-28
+
+No equation changes, and a configuration that ran before gives the results it gave. The run at a point is new and has 2 defaults of its own, named below. `docs/migration.md` maps every earlier path to its new place.
+
+### Repository
+
+- The repository follows the layout of a RECAP model: `pysweb/` (the package), `tutorials/`, `pipeline/global/` and `pipeline/stations/`, `tests/` and `docs/`.
+- Removed the numbered scripts and shell runners of `workflows/`, the station wrappers, and the folder `spec/`. Each forwarded to a package entry point that the `pysweb` command reaches directly.
+- Added 6 tutorials in place of the 3 notebooks. Each is a page and a script that runs offline on a synthetic year, and the tests compare the numbers on the pages with a run.
+- The station workflow moved to `pipeline/stations/` with a new guide, an example plan and an example of the execution settings of the Gadi adapter. The workflow configurations moved from `examples/` to `pipeline/global/`, with a guide that states what was tested with real data.
+- Added the RECAP front page, `README.pdf`, a guide to the inputs that a user's own data can replace (`docs/own-data.md`), and a page for PyPI (`docs/pypi.md`).
+- Added the workflow `Publish`, which builds and checks the package and uploads it only when started by hand with a destination.
+
+### Package
+
+- `pysweb` gains the commands `site` and `site-catalogue`, a help text that lists every command, `--version`, and the module form `python -m pysweb`.
+- `pysweb.__version__` reports the version of the code that runs: a source tree reads its own `pyproject.toml`, an installed package the record of its installation.
+- `soil.source = "custom"` reads the hydraulic properties from a folder of GeoTIFFs and from a profile table (CSV) beside the NetCDF forms. Values of NetCDF inputs are unchanged. A GeoTIFF on the model grid is taken as it is, and one on another grid is resampled. A folder with 2 files of one property is refused, and the input manifest lists the soil files that were read and no other file of the folder.
+- A GeoTIFF of own soil is read for the area of the run only, so a raster of a region can be given as it is; a raster that does not reach the model grid is refused.
+- `import pysweb` alone reaches `pysweb.demo`, `pysweb.workflow` and `pysweb.site_workflow`, whose functions the guides name.
+- The station launcher and the generated Gadi job run the package of their own source wherever they are started, and a job stops on a source archive that lacks the checker or the station command. The local launcher names an interpreter older than Python 3.12 in place of passing it an option that it does not know.
+- A run at a point: `run.point = [longitude, latitude]` in the configuration of the workflow covers the one 30 m square of the Landsat grid that holds the point and writes `products/point_series.csv`, the daily series of that square. It stands for a centre with a size of 30 m, which the workflow accepted before, so no stage computes otherwise.
+- `pysweb point` writes the daily series of an output file at a point, or at several named points, as tables with a manifest that records the square that was taken. The values are those of the file. The file needs one dated value per day on a regular grid; fields on another time axis, such as those of each Landsat scene, go to the manifest with their dates.
+- A run at a point takes 2 settings of the station collections of the SWEB studies by default: all rain enters the soil, and the dry bound of the upper soil comes from GSSM1km. The stage `preprocess` derives the reference record for the square of 5.1 km around the point with the steps of the station workflow (`pysweb.point_reference`; written to `dry_bound/reference.json`), and the stage `run` reads it. `[forcing.precipitation]` with `effective_rainfall = "smith1992"`, `model.extraction_threshold = "wilting-point"` and `model.reference_file` choose otherwise, and soil of another source than OpenLandMap needs the bound named. A run over an area keeps the defaults of the package.
+- The table `[forcing.precipitation]` alone no longer needs `run.holdout_start`. Without a development boundary it sets the rain product and the rain rule of a run and leaves everything else as it was; a configuration that ran before runs as before.
+- `pysweb demo` writes to `outputs/demo` by default.
+- The extra `stations` installs `pyarrow`, which the station workflow needs to read its observation table.
+- The dictionary of data sources in `pysweb.ssebop.core` no longer names a path on one computing system.
+
 ## Later first day of a rebuilt run — 2026-12-21
 
 - A plan with `rebuild_from_package` may set `run.start` later than the first day of its package, up to `run.analysis_start`; `run.end` stays the last day of the package. The purpose is a precipitation product that begins after the package does (GSMaP begins on 1 January 1998), so that no record mixes two precipitation products. A start before the package, a start after `run.analysis_start` and another last day are refused when the package is verified.

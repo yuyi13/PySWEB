@@ -1,9 +1,9 @@
 """
 Script: demo.py
 Objective: Run a small offline custom-soil demonstration with synthetic forcing.
-Author: Yi Yu (with assistance from Codex)
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-09-12
-Last updated: 2026-10-11
+Last updated: 2026-12-28
 Inputs: Output directory and worker count; all scientific inputs are synthetic.
 Outputs: Synthetic input NetCDFs, aligned forcing, soil states and budget diagnostics.
 Usage: pysweb demo --help
@@ -71,7 +71,7 @@ def prepare_demo(directory):
     return extent
 
 
-def run_demo(output_dir="examples/outputs/demo", workers=1):
+def run_demo(output_dir="outputs/demo", workers=1):
     base = Path(output_dir).resolve()
     extent = prepare_demo(base / "source")
     inputs = base / "prepared"
@@ -117,7 +117,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Run a synthetic offline PySWEB custom-soil demo."
     )
-    parser.add_argument("--output-dir", default="examples/outputs/demo")
+    parser.add_argument(
+        "--output-dir",
+        default="outputs/demo",
+        help="folder for the synthetic inputs, the prepared inputs and the results",
+    )
     parser.add_argument("--workers", type=int, default=1)
     args = parser.parse_args(argv)
     run_demo(args.output_dir, args.workers)
