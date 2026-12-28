@@ -95,4 +95,4 @@ A run at a point saves the soil water balance, the product files and the disk sp
 | Product files of a run over an area, and one or several probes inside it | `pysweb point` on the product files |
 | One station or probe, and no need for maps | `point` in the configuration of the run |
 
-A square gives the same series in a run at a point and in a run over a larger area, up to the last digits of single precision: rain and soil are resampled to the squares of each run, and columns exchange no water.
+Under one dry bound, a square gives the same series in a run at a point and in a run over a larger area, up to the last digits of single precision: rain and soil are resampled to the squares of each run, and columns exchange no water. The aridity rule takes the index of the one square at a point and the mean index over an area, so the 2 bounds can differ where the index lies between 0.4 and 0.5; `aridity_index` states one index for both runs.

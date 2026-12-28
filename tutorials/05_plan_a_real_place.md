@@ -57,7 +57,7 @@ The last 2 lines are settings of the run. The rain is that of GSMaP, reduced by 
 |---|---|
 | `prepare` | Downloads Landsat, ERA5-Land weather, GSMaP rain, elevation and land cover |
 | `ssebop` | Estimates daily ET and its transpiration share (the ET module) |
-| `preprocess` | Downloads the soil, reads the aridity index for the dry bound, and puts rain, ET and soil on the model grid |
+| `preprocess` | Reads the aridity index for the dry bound, downloads the soil, and puts rain, ET and soil on the model grid |
 | `calibrate` | Fits 2 parameters to reference surface soil moisture; skipped unless `calibration.enabled = true` |
 | `run` | Runs the soil water balance and writes the 2 products |
 

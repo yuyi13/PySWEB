@@ -2,7 +2,7 @@
 
 ## Shared configuration
 
-Use `pysweb workflow --config study.toml --dry-run` to check a configuration before execution. The TOML files in [`pipeline/global/`](../pipeline/global/README.md) describe the accepted sections. Paths are relative to the TOML file, and dates are inclusive. Native outputs are `<run.root>/<run.name>/{inputs,ssebop,calibration_inputs,run_inputs,products}`; legacy runs retain `swb_inputs` and `swb`. Each run saves its resolved configuration. Study data can live on a separate filesystem.
+Use `pysweb workflow --config study.toml --dry-run` to check a configuration before execution. The TOML files in [`pipeline/global/`](../pipeline/global/README.md) describe the accepted sections. Paths are relative to the TOML file, and dates are inclusive. Native outputs are `<run.root>/<run.name>/{inputs,ssebop,calibration_inputs,run_inputs,dry_bound,products}`; legacy runs retain `swb_inputs` and `swb`. Each run saves its resolved configuration. Study data can live on a separate filesystem.
 
 The command calls `load_config` and `run_config` in `pysweb.workflow`, and `--stages` selects the stages to run:
 
@@ -15,9 +15,9 @@ The command works from any working directory. `python -m pysweb workflow` is the
 
 ## Earth Engine and offline execution
 
-Run `earthengine authenticate` using your supported Earth Engine account. Set `run.gee_project` to a project you can use. The prepare stage requires internet access. OpenLandMap soil acquisition and remote reference SSM acquisition also require Earth Engine. No account or project is needed by the demo, custom/MLConstraints preprocessing with a local reference (or `skip_reference_ssm=True`), calibration of existing files, or the SWB simulation.
+Run `earthengine authenticate` using your supported Earth Engine account. Set `run.gee_project` to a project you can use. The prepare stage requires internet access. OpenLandMap soil acquisition and remote reference SSM acquisition also require Earth Engine, and so does the preprocess stage of a run on the native grid that names no dry bound: it reads the aridity index of the place at its start. A configuration that states `model.aridity_index`, or names a dry bound that needs no read (`model.dry_bound = "half-wilting-point"` or `"wilting-point"`, or `model.reference_file`), needs no account for that step. No account or project is needed by the demo, custom/MLConstraints preprocessing with a local reference (or `skip_reference_ssm=True`), calibration of existing files, or the SWB simulation.
 
-On Gadi, download and preprocess online inputs on a network-enabled host. Submit local-data stages through your normal PBS environment, with `workers` matched to the CPU allocation. A configured OpenLandMap preprocess still needs network access: offline PBS jobs should begin at `calibrate,run` after preprocessing, or use local soil data. No scheduler resources are requested automatically.
+On Gadi, download and preprocess online inputs on a network-enabled host. Submit local-data stages through your normal PBS environment, with `workers` matched to the CPU allocation. A configured OpenLandMap preprocess still needs network access, and so does the read of the aridity index: offline PBS jobs should begin at `calibrate,run` after preprocessing, or use local soil data with a stated `model.aridity_index` or another dry bound that needs no read. No scheduler resources are requested automatically.
 
 ## Individual stages and Python APIs
 
@@ -30,9 +30,10 @@ pysweb swb-run --help
 pysweb time-series --help
 pysweb heatmap --help
 pysweb point --help
+pysweb dry-bound --help
 ```
 
-The corresponding public APIs are `pysweb.ssebop.prepare_inputs`, `pysweb.ssebop.run`, `pysweb.swb.preprocess`, `pysweb.swb.calibrate` and `pysweb.swb.run`. `pysweb point` writes the daily series of an output file at a station or a probe as a table (`pysweb.point_series.write_point_series`); [Tutorial 6](../tutorials/06_time_series_at_a_point.md) describes it. API keyword arguments use underscores in place of CLI hyphens. Individual stages accept existing paths, so older prepared-data layouts can be reused when they satisfy the current contracts.
+The corresponding public APIs are `pysweb.ssebop.prepare_inputs`, `pysweb.ssebop.run`, `pysweb.swb.preprocess`, `pysweb.swb.calibrate` and `pysweb.swb.run`. `pysweb point` writes the daily series of an output file at a station or a probe as a table (`pysweb.point_series.write_point_series`); [Tutorial 6](../tutorials/06_time_series_at_a_point.md) describes it. `pysweb dry-bound` writes the reference record of the aridity rule for a stated aridity index or for a point (`pysweb.aridity_bound.derive`), for `--reference-file` of a run on files. API keyword arguments use underscores in place of CLI hyphens. Individual stages accept existing paths, so older prepared-data layouts can be reused when they satisfy the current contracts.
 
 See [daily water-balance heatmaps](heatmaps.md) for the aligned flux, soil-moisture
 and storage panels, the Python figure API, and optional study-phase/event shading.
