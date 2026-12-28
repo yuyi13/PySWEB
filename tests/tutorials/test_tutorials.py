@@ -1,0 +1,174 @@
+"""
+Script: test_tutorials.py
+Objective: Run every tutorial script, check what it writes, and compare the numbers on the tutorial pages with a run of the full example.
+Author: Yi Yu (with assistance from Claude)
+Created: 2026-12-28
+Last updated: 2026-12-28
+Inputs: The tutorial scripts and pages, the synthetic example and temporary output folders; no network.
+Outputs: Pytest assertions.
+Usage: python -m pytest tests/tutorials -v
+Dependencies: pytest, pandas, xarray, matplotlib; pysweb
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pandas as pd
+import pytest
+import xarray as xr
+
+ROOT = Path(__file__).resolve().parents[2]
+TUTORIALS = ROOT / "tutorials"
+
+#: Files that each tutorial writes in its output folder with `--quick`.
+OUTPUTS = {
+    "01_run_the_model": ["01_results/SWEB_RZSM_2024-01-01_2024-02-29.nc", "01_run_the_model.png"],
+    "02_use_your_own_soil": [
+        "02_soil/soil/loam.nc",
+        "02_soil/soil/loam_geotiff/soil_porosity.tif",
+        "02_soil/soil/loam_profile.csv",
+        "02_soil/sandy_loam_results/SWEB_RZSM_2024-01-01_2024-02-29.nc",
+        "02_use_your_own_soil.png",
+    ],
+    "03_use_your_own_rain_and_et": [
+        "03_forcing/rain_smith1992_results/SWEB_RZSM_2024-01-01_2024-02-29.nc",
+        "03_forcing/rain_none_results/SWEB_RZSM_2024-01-01_2024-02-29.nc",
+        "03_use_your_own_rain_and_et.png",
+    ],
+    "04_plot_the_results": ["04_heatmap.png", "04_heatmap.csv", "04_time_series.png", "04_time_series.csv"],
+    "05_plan_a_real_place": ["05_place/my_place.toml", "05_place/plan.json"],
+}
+
+
+def run(name: str, output_directory: Path, *options: str) -> str:
+    environment = dict(os.environ)
+    # The package of this repository is imported, whether or not PySWEB is installed.
+    environment["PYTHONPATH"] = os.pathsep.join([str(ROOT), environment.get("PYTHONPATH", "")]).rstrip(os.pathsep)
+    environment["MPLBACKEND"] = "Agg"
+    environment["PYTHONUTF8"] = "1"
+    completed = subprocess.run(
+        [sys.executable, str(TUTORIALS / f"{name}.py"), "--output-dir", str(output_directory), *options],
+        cwd=ROOT,
+        env=environment,
+        check=False,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    # The end of the error output names the cause in the test report.
+    assert completed.returncode == 0, completed.stderr[-2000:]
+    return completed.stdout
+
+
+def table_rows(page: str) -> list[list[str]]:
+    """The cells of every Markdown table row of a page."""
+    rows = []
+    for line in (TUTORIALS / page).read_text(encoding="utf-8").splitlines():
+        if line.startswith("|") and not set(line) <= set("|-: "):
+            rows.append([cell.strip().strip("`") for cell in line.strip("|").split("|")])
+    return rows
+
+
+def number(text: str) -> float:
+    return float(text.replace("\u2212", "-"))
+
+
+def test_every_tutorial_has_a_page_and_a_script() -> None:
+    index = (TUTORIALS / "README.md").read_text(encoding="utf-8")
+    for name in OUTPUTS:
+        for suffix in (".md", ".py"):
+            assert (TUTORIALS / f"{name}{suffix}").exists(), f"{name}{suffix}"
+            assert f"({name}{suffix})" in index, f"{name}{suffix} is not in tutorials/README.md"
+    pages = sorted(path.stem for path in TUTORIALS.glob("[0-9][0-9]_*.md"))
+    scripts = sorted(path.stem for path in TUTORIALS.glob("[0-9][0-9]_*.py"))
+    assert pages == scripts == sorted(OUTPUTS)
+
+
+@pytest.mark.parametrize("name", list(OUTPUTS))
+def test_tutorial_runs_and_writes_its_outputs(name, tmp_path) -> None:
+    output = run(name, tmp_path, "--quick", "--workers", "1")
+
+    assert output.strip()
+    for expected in OUTPUTS[name]:
+        assert (tmp_path / expected).exists(), expected
+    # A tutorial writes only into the folder that it was given.
+    assert not (TUTORIALS / "outputs").exists() or not any((TUTORIALS / "outputs").iterdir())
+
+
+def test_first_tutorial_output_holds_the_layers_and_the_budget(tmp_path) -> None:
+    run("01_run_the_model", tmp_path, "--quick")
+
+    with xr.open_dataset(tmp_path / "01_results" / "SWEB_RZSM_2024-01-01_2024-02-29.nc") as dataset:
+        assert dataset.sizes["time"] == 60
+        assert [name for name in dataset.data_vars if name.startswith("rzsm_layer_")] == [
+            f"rzsm_layer_{layer}" for layer in range(1, 6)
+        ]
+        for name in ("infiltration", "actual_et", "unmet_evaporation", "unmet_transpiration", "drainage"):
+            assert float(dataset[name].min()) >= 0.0, name
+        assert float(abs(dataset["balance_residual"]).max()) < 1e-6
+        assert float(dataset["valid_forcing_fraction"].min()) == 1.0
+
+
+def test_plot_tutorial_tables_hold_one_row_per_day(tmp_path) -> None:
+    run("04_plot_the_results", tmp_path, "--quick")
+
+    heatmap = pd.read_csv(tmp_path / "04_heatmap.csv")
+    series = pd.read_csv(tmp_path / "04_time_series.csv")
+    assert len(heatmap) == len(series) == 60
+    assert "soil_water_storage_mm" in heatmap.columns
+    assert list(series.columns) == ["time", "sweb_rzsm_layer_1", "sweb_rzsm_layer_5"]
+
+
+def test_plan_tutorial_takes_another_place_and_writes_nothing_else(tmp_path) -> None:
+    output = run("05_plan_a_real_place", tmp_path, "--longitude", "147.25", "--latitude", "-35.05")
+
+    plan = json.loads((tmp_path / "05_place" / "plan.json").read_text(encoding="utf-8"))
+    assert plan["config"]["run"]["center"] == [147.25, -35.05]
+    assert plan["stages"] == ["prepare", "ssebop", "preprocess", "calibrate", "run"]
+    assert "170 x 170" in output
+    assert sorted(path.name for path in (tmp_path / "05_place").iterdir()) == ["my_place.toml", "plan.json"]
+    # The dry run leaves the template and its folder as they are.
+    assert not (ROOT / "pipeline" / "global" / "outputs").exists()
+
+
+def test_page_of_tutorial_1_states_the_budget_of_the_full_year(tmp_path) -> None:
+    output = run("01_run_the_model", tmp_path)
+
+    printed = dict(re.findall(r"^(.+?)\s+(-?\d+\.\d) mm$", output, flags=re.MULTILINE))
+    stated = {row[0]: row[1] for row in table_rows("01_run_the_model.md") if len(row) == 2}
+    terms = [
+        "Rain", "Rain entering the soil", "Requested ET", "Realised ET", "Unmet demand",
+        "Drainage below 1 m", "Overflow of a full column", "Change of storage",
+    ]
+    for term in terms:
+        assert number(stated[term]) == pytest.approx(float(printed[term]), abs=0.051), term
+
+
+def test_page_of_tutorial_2_states_the_results_of_both_soils(tmp_path) -> None:
+    output = run("02_use_your_own_soil", tmp_path)
+
+    rows = {row[0]: row[1:] for row in table_rows("02_use_your_own_soil.md") if len(row) == 5}
+    for soil in ("Loam", "Sandy loam"):
+        printed = re.search(rf"^{soil}\s+(-?\d+\.\d)\s+(-?\d+\.\d)\s+(-?\d+\.\d)\s+(-?\d+\.\d)$", output, re.MULTILINE)
+        assert printed, soil
+        for stated, value in zip(rows[soil], printed.groups()):
+            assert number(stated) == pytest.approx(float(value), abs=0.051), soil
+    assert output.count("0.0e+00 m3 m-3") == 2
+
+
+def test_page_of_tutorial_3_states_the_results_of_both_rain_options(tmp_path) -> None:
+    output = run("03_use_your_own_rain_and_et", tmp_path)
+
+    rows = {row[0]: row[1:] for row in table_rows("03_use_your_own_rain_and_et.md") if len(row) == 6}
+    for option in ("smith1992", "none"):
+        printed = re.search(rf"^{option}\s+" + r"\s+".join([r"(-?\d+\.\d)"] * 5) + "$", output, re.MULTILINE)
+        assert printed, option
+        for stated, value in zip(rows[option], printed.groups()):
+            assert number(stated) == pytest.approx(float(value), abs=0.051), option
+    assert "Refused, as expected" in output
