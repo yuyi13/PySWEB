@@ -1,0 +1,42 @@
+# Configuration of a SWEB run at a point, such as a station or a probe:
+#   pysweb workflow --config point.toml
+# The run covers the one 30 m square of the Landsat grid that holds the point and
+# writes its daily series as a table, products/point_series.csv, beside the 2
+# product files. Copy this file, set the point, the period and your Earth Engine
+# project, and check it first with --dry-run. Paths resolve from the folder of this file.
+
+[run]
+name = "narrabri_point"      # Folder of the run, below root.
+root = "outputs"             # Git ignores every outputs/ folder.
+start = "2024-01-01"
+end = "2024-01-31"
+point = [149.88, -30.26]     # Longitude and latitude of the station or the probe.
+grid_mode = "native"
+sensors = ["LC08", "LC09"]   # Add "LT05", "LE07" explicitly when needed.
+processing_buffer_m = 14400  # The ET stage works on this margin around the point, as for a square.
+workers = 1
+gee_project = "your-gee-project"
+state_timing = "start"
+
+[soil]
+source = "openlandmap"       # Or "custom" with your own soil, for example the profile at the probe as a CSV table.
+
+[calibration]
+enabled = false              # A point has no area for the calibration to reference soil moisture.
+
+[model]
+max_root_depth = 1000.0
+diff_factor = 1500.0
+root_beta = 0.96
+
+[ssebop]
+tcold_method = "worldcover_fano"
+# Days between scenes: see the same lines of workflow.toml.
+# gapfill_etf = true
+# gapfill_window_days = 32
+# gapfill_min_samples = 5
+landsat_qa = "required"
+lst_band = "auto"
+red_band = "SR_B4"
+nir_band = "SR_B5"
+ndvi_band = "ndvi"

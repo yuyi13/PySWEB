@@ -34,7 +34,7 @@ def load_config(path):
     required = {"name", "root", "start", "end"}
     if required - set(run):
         raise ValueError(f"Missing run configuration: {sorted(required - set(run))}")
-    allowed = required | {"extent", "center", "chip_size_m", "resolution", "workers", "gee_project", "state_timing", "grid_mode", "sensors", "processing_buffer_m", "holdout_start", "analysis_start", "aoi_bounds", "aoi_crs"}
+    allowed = required | {"point", "extent", "center", "chip_size_m", "resolution", "workers", "gee_project", "state_timing", "grid_mode", "sensors", "processing_buffer_m", "holdout_start", "analysis_start", "aoi_bounds", "aoi_crs"}
     if set(run) - allowed:
         raise ValueError(f"Unknown run settings: {sorted(set(run) - allowed)}")
     if Path(run["name"]).name != run["name"] or run["name"] in {".", ".."}:
@@ -51,8 +51,17 @@ def load_config(path):
         raise ValueError("run.grid_mode must be native or legacy")
     if run["grid_mode"] == "native" and "resolution" in run:
         raise ValueError("Native output uses Landsat's grid; remove run.resolution")
+    if "point" in run:
+        # A run at a point, such as a station or a probe, covers the one 30 m square
+        # of the Landsat grid that holds the point: a centre with a chip of 30 m.
+        if {"center", "extent", "chip_size_m", "aoi_bounds", "aoi_crs", "resolution"} & set(run):
+            raise ValueError('run.point stands alone: it replaces run.center, run.chip_size_m and run.extent')
+        if config.get("calibration", {}).get("enabled"):
+            raise ValueError('A run at a point has no area for the calibration to reference soil moisture: '
+                             'set calibration.enabled = false')
+        run["center"], run["chip_size_m"] = run["point"], 30.0
     if ("center" in run) == ("extent" in run):
-        raise ValueError('Provide exactly one of run.center or run.extent')
+        raise ValueError('Provide exactly one of run.point, run.center or run.extent')
     if "center" in run:
         if run['grid_mode'] != 'native' or 'aoi_bounds' in run or 'aoi_crs' in run:
             raise ValueError('run.center requires native mode without explicit aoi_bounds/aoi_crs')
@@ -61,6 +70,8 @@ def load_config(path):
         run['extent'] = chip_extent(run['center'], run['chip_size_m'])
         run['center'] = [float(value) for value in run['center']]
         run['chip_size_m'] = float(run['chip_size_m'])
+        if "point" in run:
+            run["point"] = list(run["center"])
     elif "chip_size_m" in run:
         raise ValueError('chip_size_m requires run.center')
     run["extent"] = _validate_extent(run["extent"])

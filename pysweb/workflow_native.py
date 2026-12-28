@@ -162,7 +162,8 @@ def native_plan(config, stages):
             'analysis_window':[str(analysis_start.date()),str(end.date())] if analysis_start <= end else None,
             'calibration_grid':'native GSSM; complete cells covering AOI',
             'output_grid':'selected Landsat native 30 m UTM; shared by SEB and SWB',
-            'products':[str(base/'products'/name) for name in ('SSEBop_ET.nc','SWEB_RZSM.nc')],
+            'products':[str(base/'products'/name) for name in
+                        ('SSEBop_ET.nc','SWEB_RZSM.nc')+(('point_series.csv',) if 'point' in run else ())],
             'config':config}
 
 
@@ -478,6 +479,10 @@ def run_native(config, stages, dry_run=False):
             evaluate_product(output,evaluation,base/'evaluation',mask)
         grid_contract = assert_identical_grids(seb_final,output)
         atomic_json(base/'products/grid-contract.json',grid_contract)
+        if 'point' in run:
+            # A run at a point also delivers the daily series of its square as a table.
+            from pysweb.point_series import write_point_series
+            write_point_series(output, run['point'], products/'point_series.csv')
         if enabled:
             from pysweb.swb.transfer import evaluate_transfer
             tag = f'{start.replace("-","")}_{fit_end.replace("-","")}'

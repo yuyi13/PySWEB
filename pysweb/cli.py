@@ -27,6 +27,7 @@ COMMANDS = {
     "swb-run": ("pysweb.swb.run", "main", "Simulate the layered soil water balance"),
     "site": ("pysweb.site_workflow", "main", "Run the restartable stages of one station from a site plan"),
     "site-catalogue": ("pysweb.site_catalogue", "main", "Merge the Landsat scene catalogues of one station"),
+    "point": ("pysweb.point_series", "main", "Write the daily series of an output at a point as a table"),
     "time-series": ("pysweb.visualisation.plot_time_series", "main", "Plot time series of ET and soil moisture"),
     "heatmap": ("pysweb.visualisation.plot_heatmap", "main", "Plot daily soil moisture by depth with the water fluxes"),
 }

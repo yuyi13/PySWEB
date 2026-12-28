@@ -18,7 +18,7 @@ __all__ = ["dem", "io", "met", "ssebop", "soil", "swb", "visualisation"]
 # Reached as attributes after `import pysweb`: the namespaces above, and the
 # modules whose entry points the guides name (`pysweb.demo.run_demo()`).
 _SUBMODULES = {
-    name: f"pysweb.{name}" for name in (*__all__, "demo", "workflow", "site_workflow")
+    name: f"pysweb.{name}" for name in (*__all__, "demo", "workflow", "site_workflow", "point_series")
 }
 
 
