@@ -16,7 +16,7 @@
 
 The Sydney Soil Water-Energy Balance model (SWEB) estimates daily evapotranspiration (ET) and the soil moisture of the root zone together, on the 30 m grid of Landsat. It takes the ET that thermal satellite images indicate as the demand on a soil column of 1 m, supplies this demand as far as the water in the soil allows, and reports the part that stays unmet. PySWEB is the Python package of the model, and this repository is its home.
 
-The package holds the 2 modules of the model, the readers of its inputs, and a command line. The repository adds 5 tutorials that run on synthetic data, and a pipeline that makes the product for any place from public archives. [Yu and Bishop (2026)](https://doi.org/10.30722/khdeq012) presented SWEB, and [Yu et al. (2026)](https://doi.org/10.48550/arXiv.2608.19930) use it for soil water nowcasting across paddocks. A full description of the model is in preparation; the scores that the records of changes of this repository quote are checks made during development.
+The package holds the 2 modules of the model, the readers of its inputs, and a command line. The repository adds 6 tutorials that run on synthetic data, and a pipeline that makes the product for any place from public archives, over an area or at the point of a station or a probe. [Yu et al. (2026)](https://doi.org/10.48550/arXiv.2608.19930) use SWEB for soil water nowcasting across paddocks. A full description of the model is in preparation; the scores that the records of changes of this repository quote are checks made during development.
 
 ## Scientific background
 
@@ -53,8 +53,8 @@ A run for a real place draws on these public datasets, all through Google Earth 
 | Path | What it holds | Status |
 |---|---|---|
 | [`pysweb/`](pysweb/) | The Python package: the ET module (`ssebop`), the soil water balance (`swb`), the readers of soil, weather and elevation, the 2 workflows, the plots and the `pysweb` command | Runnable |
-| [`tutorials/`](tutorials/) | 5 tutorials on synthetic data, each as a page and a script | Runnable |
-| [`pipeline/global/`](pipeline/global/) | The workflow for any place, with its configurations | Runnable with external data |
+| [`tutorials/`](tutorials/) | 6 tutorials on synthetic data, each as a page and a script | Runnable |
+| [`pipeline/global/`](pipeline/global/) | The workflow for any place, over a square or at a point, with its configurations | Runnable with external data |
 | [`pipeline/stations/`](pipeline/stations/) | The workflow at stations with observations, with a launcher and an adapter for the NCI's Gadi | Runnable with external data |
 | [`tests/`](tests/) | Tests of the package, the command line, the tutorials and the layout | Runnable |
 | [`docs/`](docs/) | Guides to the methods, the inputs and the outputs, and the records of changes and checks | Documentation |
@@ -129,6 +129,7 @@ Each tutorial is a page and a Python script. A script runs from the repository r
 | [3. Use your own rain and ET](tutorials/03_use_your_own_rain_and_et.md) | Give the model your daily rain and ET, and choose how much rain enters the soil | [`03_use_your_own_rain_and_et.py`](tutorials/03_use_your_own_rain_and_et.py) |
 | [4. Plot the results](tutorials/04_plot_the_results.md) | Draw a run with `pysweb heatmap` and `pysweb time-series` | [`04_plot_the_results.py`](tutorials/04_plot_the_results.py) |
 | [5. Plan a real place](tutorials/05_plan_a_real_place.md) | Write the configuration of a run for a place on Earth and check it with a dry run | [`05_plan_a_real_place.py`](tutorials/05_plan_a_real_place.py) |
+| [6. Time series at a point](tutorials/06_time_series_at_a_point.md) | Write the daily series of a run at a station or a probe as a table, and plan a run at a point | [`06_time_series_at_a_point.py`](tutorials/06_time_series_at_a_point.py) |
 
 [`tutorials/README.md`](tutorials/README.md) describes the synthetic example and maps every task to its command and its function.
 
@@ -149,7 +150,7 @@ The pipeline makes the product for a real place: `SSEBop_ET.nc` with the daily E
 
 | Workflow | What it makes | Data | Where it runs |
 |---|---|---|---|
-| [`pipeline/global/`](pipeline/global/README.md) | The product for a square around any place | The datasets of the table above, from Google Earth Engine | A computer with 32 GB of memory for a month; a larger machine for long records |
+| [`pipeline/global/`](pipeline/global/README.md) | The product for a square around any place, or the daily series at a point | The datasets of the table above, from Google Earth Engine | A computer with 32 GB of memory for a month; a larger machine for long records |
 | [`pipeline/stations/`](pipeline/stations/README.md) | The product at a station of FLUXNET or ISMN, compared with the station record and delivered with checksums | The same datasets and a table of the station observations | A workstation, or the NCI's Gadi through its adapter |
 
 A new place takes one configuration file and a Google Earth Engine account:
@@ -170,6 +171,8 @@ pysweb workflow --config my_place.toml
 | 5. Run the soil water balance | `run` | `simulate` |
 | 6. Compare with observations and deliver | – | `evaluate`, `figures`, `finalise` |
 
+A station or a probe needs no map. With `point = [longitude, latitude]` in place of the centre, the run covers the one 30 m square that holds the point and writes its daily series as a table (`pipeline/global/point.toml`), and `pysweb point` writes such a table at any place inside the product files of a run over an area ([Tutorial 6](tutorials/06_time_series_at_a_point.md)).
+
 Clouds remove many Landsat scenes, so a run needs a rule for the days between usable scenes. With the default rule of the global workflow, a month at the Narrabri University Farm held ET on 2 days only. [`pipeline/global/README.md`](pipeline/global/README.md#days-between-scenes) explains the rules and states what has been tested with real data; [`pipeline/README.md`](pipeline/README.md) compares the 2 workflows.
 
 ## Data and archives
@@ -183,9 +186,7 @@ The repository holds no observation data and no output files of the model. It ha
 
 ## Citation
 
-Until the model description is published, please cite these 2 works, and give the version or commit of this repository that you used.
-
-### Conference paper
+Until the model description is published, please cite the conference paper below, and give the version or commit of this repository that you used:
 
 > Yu, Y., Tilse, M. J., Filippi, P. and Bishop, T. F. A., 2026. SoilWaterNow: Soil water nowcasting for mapping plant available water (PAW) across paddocks for improved on-farm decision-making. *GRDC Grains Research Update 2026*, Goondiwindi, 3–4 March 2026, 149–157. https://doi.org/10.48550/arXiv.2608.19930
 
@@ -201,10 +202,6 @@ Until the model description is published, please cite these 2 works, and give th
   doi       = {10.48550/arXiv.2608.19930}
 }
 ```
-
-### Conference presentation
-
-> Yu, Y. and Bishop, T. F. A., 2026. SWEB 1.0: A satellite-driven soil water-energy balance model for estimating high-resolution crop evapotranspiration and root-zone soil moisture. *Sydney Hydrology Day*, Sydney, 10 February 2026. https://doi.org/10.30722/khdeq012
 
 Please also cite the methods and the datasets that your run uses, as listed below. The metadata of the software are in [`CITATION.cff`](CITATION.cff).
 

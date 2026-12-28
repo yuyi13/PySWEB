@@ -26,6 +26,17 @@ The NetCDF attribute `auxiliary_grid_metadata_json` and its provenance manifest
 retain the source and output transforms and any adjustment. Newly prepared soil
 files preserve the selected template affine directly.
 
+## Tables at a point
+
+`pysweb point` writes the daily variables of a product file at one place as a CSV table, and a run at a point (`run.point`) writes `products/point_series.csv` from `SWEB_RZSM.nc` itself.
+
+| Part | Content |
+|---|---|
+| Rows | One per day; the first column is `date` |
+| Columns | Every variable of the file that changes in time, under its name in the file. A variable with layers gives one column per layer: `rzsm_default_layer_1` to `rzsm_default_layer_5` |
+| Values | Those of the square of the grid that holds the place, in the precision of the file; nothing is interpolated or averaged |
+| `<table>.manifest.json` | The place, the square (row, column, centre, size, coordinate system, distance of the place from the centre), the unit of every column, the values that do not change in time (soil properties, layer bottoms, elevation), and the source file with its checksum |
+
 ## Streaming large records
 
 Streamed daily and scene-dependent arrays use temporal chunks of at most

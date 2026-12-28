@@ -17,9 +17,9 @@ pysweb.swb.preprocess(...)   # put rain, ET and soil on one grid and one calenda
 pysweb.swb.run(...)          # one step per day; returns the path of the output file
 ```
 
-- `pysweb --help` lists every command: the demonstration, the soil water balance, the ET module, the workflow for a real place and the plots.
-- `pysweb workflow --config FILE` runs the whole chain for a square around any place, with inputs from Google Earth Engine.
+- `pysweb --help` lists every command: the demonstration, the soil water balance, the ET module, the workflow for a real place, the plots, and the table of daily series at a station or a probe.
+- `pysweb workflow --config FILE` runs the whole chain for a square around any place or at a point, with inputs from Google Earth Engine.
 - Soil, rain, ET and weather can come from your own files in place of the global datasets.
 - The extras `plot` and `speed` add `matplotlib` for the figures and `numba` for a faster soil water balance.
 
-The [repository](https://github.com/yuyi13/PySWEB) holds 5 [tutorials](https://github.com/yuyi13/PySWEB/tree/main/tutorials), the [pipeline](https://github.com/yuyi13/PySWEB/tree/main/pipeline) with its configurations, and guides to the [methods](https://github.com/yuyi13/PySWEB/blob/main/docs/methods.md) and the [equations](https://github.com/yuyi13/PySWEB/blob/main/docs/swb-formulation.md). The [Citation](https://github.com/yuyi13/PySWEB#citation) section of the repository names the works to cite. The code is released under the MIT licence.
+The [repository](https://github.com/yuyi13/PySWEB) holds 6 [tutorials](https://github.com/yuyi13/PySWEB/tree/main/tutorials), the [pipeline](https://github.com/yuyi13/PySWEB/tree/main/pipeline) with its configurations, and guides to the [methods](https://github.com/yuyi13/PySWEB/blob/main/docs/methods.md) and the [equations](https://github.com/yuyi13/PySWEB/blob/main/docs/swb-formulation.md). The [Citation](https://github.com/yuyi13/PySWEB#citation) section of the repository names the works to cite. The code is released under the MIT licence.

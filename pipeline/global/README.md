@@ -12,6 +12,7 @@ The folder `<run.root>/<run.name>` holds the downloads (`inputs/`), the ET of ev
 |---|---|
 | `products/SSEBop_ET.nc` | Daily ET with its soil evaporation and transpiration, the ET fraction and NDVI, and the fields of every Landsat scene |
 | `products/SWEB_RZSM.nc` | Daily soil moisture of 5 layers (0–5, 5–15, 15–30, 30–60 and 60–100 cm) with the water budget of every day: rain, realised and unmet ET, drainage and overflow |
+| `products/point_series.csv` | In a run at a point: the daily series of the one square of the run, as a table with one row per day |
 | `resolved-config.json` | The configuration as the run read it |
 
 Every product has a manifest with the checksums of its inputs and the identity of the code. [`docs/output-netcdf-layout.md`](../../docs/output-netcdf-layout.md) lists the variables.
@@ -51,6 +52,29 @@ Paths in a configuration resolve from the folder of the file, so a configuration
 | `calibrate` | Fits 2 parameters of the area to reference surface soil moisture; runs when `calibration.enabled = true` | The reference, from Earth Engine or from a file |
 | `run` | Runs the soil water balance and writes the products | The prepared inputs |
 
+## A run at a point
+
+A station or a probe is a point, and its user wants the daily series at that point and no maps. Two ways lead there.
+
+**The run covers the point alone.** `point = [longitude, latitude]` under `[run]` takes the place of `center` and `chip_size_m` ([`point.toml`](point.toml)). The run covers the one 30 m square of the Landsat grid that holds the point. It writes the 2 product files, each with that one square, and `products/point_series.csv`: the daily variables of `SWEB_RZSM.nc` as a table with one row per day.
+
+**The run covers an area, and the series are read at places inside it.** `pysweb point` writes the same kind of table from the product files of any run, for one point or for a table of named points:
+
+```bash
+pysweb point --input outputs/my_place/products/SWEB_RZSM.nc \
+  --lon 149.88 --lat -30.26 --output probe.csv
+pysweb point --input outputs/my_place/products/SWEB_RZSM.nc \
+  --points probes.csv --output-dir probes        # columns: name, longitude, latitude
+```
+
+A table holds the values of the square that holds the point, under the names of the variables of the file; a variable with layers gives one column per layer. Nothing is interpolated or averaged. The manifest beside a table records the square with its centre and its size, the distance of the point from that centre, the unit of every column, the soil properties of the square and the source file with its checksum. [Tutorial 6](../../tutorials/06_time_series_at_a_point.md) runs both ways on synthetic data.
+
+- **Cost.** The ET stage reads the Landsat scenes over the processing margin around the point (`run.processing_buffer_m`, 14.4 km), as for a square, because the cold reference of a scene comes from its neighbourhood. Its time, memory and disk are those of the table above. The soil water balance and the products are those of one square.
+- **The same result.** A square gives the same series in a run at a point and in a run over a larger area, up to the last digits of single precision: soil moisture agreed within 6 × 10⁻⁷ m³ m⁻³ in the test with real data below. Rain and soil are resampled to the squares of each run, and columns exchange no water.
+- **A point outside the grid** of a file is refused. The nearest square is no answer for a place that the run did not cover.
+- **Calibration.** The calibration to reference surface soil moisture needs an area, so a run at a point refuses `calibration.enabled = true`.
+- **Settings.** A run at a point takes the settings of this workflow. The station collections of the SWEB studies were made by the [station workflow](../stations/README.md) with other settings: see [Limits to keep in mind](#limits-to-keep-in-mind).
+
 ## The configurations of this folder
 
 | File | Use |
@@ -58,12 +82,14 @@ Paths in a configuration resolve from the folder of the file, so a configuration
 | [`workflow.toml`](workflow.toml) | The template: one month at the Narrabri University Farm with the default parameters, as a first check of the chain |
 | [`calibration.toml`](calibration.toml) | A long record with a calibration: Yanco from 2013, fitted on 2014 to 2020, with the years from 2021 withheld |
 | [`custom-soil.toml`](custom-soil.toml) | A run with your own soil in place of OpenLandMap |
+| [`point.toml`](point.toml) | A run at a point: the one 30 m square that holds a station or a probe, with its daily series as a table |
 
 ## Settings
 
 | Setting | Meaning | Default |
 |---|---|---|
 | `run.center` | Longitude and latitude of the centre of the square | – |
+| `run.point` | Longitude and latitude of a station or a probe, in place of a centre and a size: the run covers the one 30 m square that holds the point | – |
 | `run.chip_size_m` | Side of the square, a multiple of 30 m | 5100 (170 × 170 squares of 30 m) |
 | `run.extent` | West, south, east and north, in place of a centre | – |
 | `run.start`, `run.end` | First and last day | – |
@@ -97,11 +123,14 @@ A day without ET is a day without inputs for the soil water balance: the column 
 - The products are model estimates. The package checks its numerical behaviour with tests; the skill at a new place has to be shown against observations of that place. [`docs/methods.md`](../../docs/methods.md) states the assumptions.
 - ERA5-Land describes the weather at about 9 km. Rain from a gauge near the field can replace it in a run of the soil water balance on files ([Tutorial 3](../../tutorials/03_use_your_own_rain_and_et.md)).
 - The land cover map describes 2021 and is used for every year.
+- The defaults of this workflow are those of the package: the monthly effective-rain rule reduces the rain, and plants and evaporation draw the upper soil down to its wilting point. The station collections of the SWEB studies were made by the station workflow with GSMaP rain that enters the soil in full and with a lower dry bound of the upper soil, taken from GSSM1km through a reference record that only the station workflow derives. A run of this workflow therefore does not reproduce those collections. The settings exist here as well (`forcing.precipitation.effective_rainfall`, `model.reference_file`), but a `[forcing]` table switches this workflow to the configured protocols of [`docs/configured-protocols.md`](../../docs/configured-protocols.md), which the templates of this folder do not cover.
 
 ### Tested so far
 
 - **28 December 2026, one month with real data.** January 2024 at the Narrabri University Farm, a square of 1.5 km (`chip_size_m = 1500`), default settings, the stages `prepare`, `ssebop`, `preprocess` and `run`. Earth Engine delivered 8 scenes of Landsat 8 and 9, ERA5-Land, NASADEM, WorldCover and OpenLandMap. The run finished and wrote both products on one grid of 50 × 50 squares of 30 m, and the daily water balance closed to 6 × 10⁻¹⁴ mm.
 - **What that run showed.** Clouds covered the square in 6 of the 8 scenes. With the default rule for the days between scenes, the products hold ET on the 2 clear days only (2 and 18 January), and the soil water balance holds its state on every other day. A month with default settings therefore checks the chain from the downloads to the files, and its soil moisture is no result. Read [Days between scenes](#days-between-scenes) before a longer run.
-- **Not yet run from this layout:** a calibration, a period longer than a month, and the 2 settings that fill the days between scenes. The dry run accepts these settings.
+- **28 December 2026, a run at a point with real data.** The same place and month with `point`. The stages `preprocess` and `run` took the ET of the run above, the rain of ERA5-Land and soil that Earth Engine delivered for the one square, and finished in 21 seconds with 0.3 GB of memory. The run covered the square that the run over 1.5 km gives for that place, and it wrote the table of 31 days. Against that square of the run over 1.5 km, the requested ET is identical, rain agrees within 6 × 10⁻⁶ mm and soil moisture within 6 × 10⁻⁷ m³ m⁻³.
+- **A smaller processing margin is no shortcut.** The 4 stages with `point` and `processing_buffer_m = 2400` ran the downloads, the ET stage and the preparation for the point in 4 minutes with 0.8 GB. At that margin the ET stage found no ET on any day, and the stage `run` stopped with a message.
+- **Not yet run from this layout:** a calibration, a period longer than a month, the 2 settings that fill the days between scenes, and the 4 stages of a run at a point in one go with the default margin. The dry run accepts these settings.
 - **Shared code.** The stages `preprocess` and `run` are those of the station workflow, which the SWEB studies ran at several hundred stations.
 - **Tests.** The tests of the repository run this workflow on synthetic data without a network connection (`tests/workflows/`, `tests/test_protocols.py`), and they plan every configuration of this folder with a dry run.

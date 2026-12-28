@@ -43,6 +43,16 @@ OUTPUTS = {
     ],
     "04_plot_the_results": ["04_heatmap.png", "04_heatmap.csv", "04_time_series.png", "04_time_series.csv"],
     "05_plan_a_real_place": ["05_place/my_place.toml", "05_place/plan.json"],
+    "06_time_series_at_a_point": [
+        "06_point/field_results/SWEB_RZSM_2024-01-01_2024-02-29.nc",
+        "06_probe.csv",
+        "06_probe.csv.manifest.json",
+        "06_probes/west_probe.csv",
+        "06_probes/east_probe.csv",
+        "06_point/my_probe.toml",
+        "06_point/plan.json",
+        "06_time_series_at_a_point.png",
+    ],
 }
 
 
@@ -179,6 +189,45 @@ def test_page_of_tutorial_3_states_the_results_of_both_rain_options(tmp_path) ->
         for stated, value in zip(rows[option], printed.groups()):
             assert number(stated) == pytest.approx(float(value), abs=0.051), option
     assert "Refused, as expected" in output
+
+
+def test_page_of_tutorial_6_states_the_series_at_both_probes(tmp_path) -> None:
+    output = run("06_time_series_at_a_point", tmp_path)
+
+    rows = {row[0]: row[1:] for row in table_rows("06_time_series_at_a_point.md") if len(row) == 5}
+    for probe in ("west_probe", "east_probe"):
+        printed = re.search(rf"^{probe}\s+(?:loam|sandy loam)\s+(-?\d+\.\d)\s+(-?\d+\.\d+)\s+(-?\d+\.\d+)$", output, re.MULTILINE)
+        assert printed, probe
+        for stated, value in zip(rows[probe][1:], printed.groups()):
+            # Half a unit of the last digit that the page states.
+            assert number(stated) == pytest.approx(float(value), abs=0.51 * 10 ** -len(stated.split(".")[1])), probe
+    # The lines that the page quotes are the lines that the script prints.
+    page = (TUTORIALS / "06_time_series_at_a_point.md").read_text(encoding="utf-8")
+    for line in ("Table: 06_probe.csv, 366 days and 49 variables",
+                 "Square: row 0, column 0, centre 149.805 E -30.265 N, 384 m from the probe",
+                 "Area of the run: 1 x 1 square of 30 m around the point",
+                 "Product: point_series.csv"):
+        assert line in page and line in output, line
+    # A probe on the loam equals the loam of tutorial 2: the same soil under the same rain and ET.
+    loam = {row[0]: row[1:] for row in table_rows("02_use_your_own_soil.md") if len(row) == 5}["Loam"]
+    assert rows["west_probe"][1] == loam[0]
+    # The dry run of a run at a point left the template and its folder as they are.
+    assert not (ROOT / "pipeline" / "global" / "outputs").exists()
+
+
+def test_table_of_a_probe_holds_the_days_and_the_layers_of_the_run(tmp_path) -> None:
+    run("06_time_series_at_a_point", tmp_path, "--quick")
+
+    table = pd.read_csv(tmp_path / "06_probe.csv")
+    assert len(table) == 60 and list(table.columns[:6]) == ["date", *(f"rzsm_layer_{layer}" for layer in range(1, 6))]
+    with xr.open_dataset(tmp_path / "06_point" / "field_results" / "SWEB_RZSM_2024-01-01_2024-02-29.nc") as dataset:
+        # The western probe lies in the first row and the first column of the grid.
+        assert table["rzsm_layer_3"].to_numpy(dtype="float32").tolist() == dataset["rzsm_layer_3"].values[:, 0, 0].tolist()
+    manifest = json.loads((tmp_path / "06_probe.csv.manifest.json").read_text(encoding="utf-8"))
+    assert manifest["point"] == {"longitude": 149.807, "latitude": -30.268}
+    assert (manifest["square"]["row"], manifest["square"]["column"]) == (0, 0)
+    east = json.loads((tmp_path / "06_probes" / "east_probe.csv.manifest.json").read_text(encoding="utf-8"))
+    assert (east["square"]["row"], east["square"]["column"], east["point"]["name"]) == (1, 1, "east_probe")
 
 
 def test_front_page_example_runs_as_written(tmp_path) -> None:

@@ -216,6 +216,23 @@ def draw_two_soils(frames: dict, figure: Path, layer_bottoms_mm) -> Path:
     return draw_panels(panels, figure, shared_legend=True)
 
 
+def draw_points(tables: dict, figure: Path, layer_bottoms_mm, layers=(2, 4)) -> Path:
+    """Soil moisture of 2 layers at named points, from the tables that `pysweb point` writes."""
+    colours = [RED, BLUE]
+    names = layer_names(layer_bottoms_mm)
+    panels = [
+        {
+            "label": f"Soil moisture,\n{names[layer - 1]} (m$^3$ m$^{{-3}}$)",
+            "lines": [
+                (name, table[f"rzsm_layer_{layer}"], colour) for (name, table), colour in zip(tables.items(), colours)
+            ],
+            "zero": False,
+        }
+        for layer in layers
+    ]
+    return draw_panels(panels, figure, shared_legend=True)
+
+
 def draw_rain_options(frames: dict, figure: Path, layer_bottoms_mm) -> Path:
     """Cumulative rain that enters the soil, and soil water storage, under the two rain options."""
     labels = {"none": "All rain enters (none)", "smith1992": "Monthly reduction (smith1992)"}

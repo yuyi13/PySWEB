@@ -1,5 +1,5 @@
 cff-version: 1.2.0
-message: "Until the model description is published, please cite the conference paper under preferred-citation and the presentation under references, and give the version or commit of the software that you used."
+message: "Until the model description is published, please cite the conference paper listed under preferred-citation, and give the version or commit of the software that you used."
 title: "PySWEB: the Sydney Soil Water-Energy Balance model in Python"
 type: software
 authors:
@@ -43,20 +43,3 @@ preferred-citation:
   end: 157
   year: 2026
   doi: "10.48550/arXiv.2608.19930"
-references:
-  - type: conference-paper
-    title: "SWEB 1.0: A satellite-driven soil water-energy balance model for estimating high-resolution crop evapotranspiration and root-zone soil moisture"
-    authors:
-      - family-names: Yu
-        given-names: Yi
-        orcid: "https://orcid.org/0000-0002-1140-2713"
-      - family-names: Bishop
-        given-names: "Thomas F. A."
-    conference:
-      name: "Sydney Hydrology Day"
-      city: Sydney
-      country: AU
-      date-start: "2026-02-10"
-      date-end: "2026-02-10"
-    year: 2026
-    doi: "10.30722/khdeq012"

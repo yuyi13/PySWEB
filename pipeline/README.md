@@ -18,7 +18,7 @@ earthengine authenticate                           # once per machine
 pysweb workflow --config my_place.toml
 ```
 
-[Tutorial 5](../tutorials/05_plan_a_real_place.md) explains the configuration and the dry run step by step, and the [guide of the global workflow](global/README.md) gives the requirements and the settings.
+[Tutorial 5](../tutorials/05_plan_a_real_place.md) explains the configuration and the dry run step by step, [Tutorial 6](../tutorials/06_time_series_at_a_point.md) the run at a point and the table of daily series at a station or a probe, and the [guide of the global workflow](global/README.md) gives the requirements and the settings.
 
 ## The stages side by side
 

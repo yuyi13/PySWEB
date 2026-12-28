@@ -8,7 +8,7 @@ No equation, no default that a run uses and no result of existing inputs changes
 
 - The repository follows the layout of a RECAP model: `pysweb/` (the package), `tutorials/`, `pipeline/global/` and `pipeline/stations/`, `tests/` and `docs/`.
 - Removed the numbered scripts and shell runners of `workflows/`, the station wrappers, and the folder `spec/`. Each forwarded to a package entry point that the `pysweb` command reaches directly.
-- Added 5 tutorials in place of the 3 notebooks. Each is a page and a script that runs offline on a synthetic year, and the tests compare the numbers on the pages with a run.
+- Added 6 tutorials in place of the 3 notebooks. Each is a page and a script that runs offline on a synthetic year, and the tests compare the numbers on the pages with a run.
 - The station workflow moved to `pipeline/stations/` with a new guide, an example plan and an example of the execution settings of the Gadi adapter. The workflow configurations moved from `examples/` to `pipeline/global/`, with a guide that states what was tested with real data.
 - Added the RECAP front page, `README.pdf`, a guide to the inputs that a user's own data can replace (`docs/own-data.md`), and a page for PyPI (`docs/pypi.md`).
 - Added the workflow `Publish`, which builds and checks the package and uploads it only when started by hand with a destination.
@@ -21,6 +21,8 @@ No equation, no default that a run uses and no result of existing inputs changes
 - A GeoTIFF of own soil is read for the area of the run only, so a raster of a region can be given as it is; a raster that does not reach the model grid is refused.
 - `import pysweb` alone reaches `pysweb.demo`, `pysweb.workflow` and `pysweb.site_workflow`, whose functions the guides name.
 - The station launcher and the generated Gadi job run the package of their own source wherever they are started, and a job stops on a source archive that lacks the checker or the station command.
+- A run at a point: `run.point = [longitude, latitude]` in the configuration of the workflow covers the one 30 m square of the Landsat grid that holds the point and writes `products/point_series.csv`, the daily series of that square. It stands for a centre with a size of 30 m, which the workflow accepted before, so no stage computes otherwise.
+- `pysweb point` writes the daily series of any output file at a point, or at several named points, as tables with a manifest that records the square that was taken. The values are those of the file.
 - `pysweb demo` writes to `outputs/demo` by default.
 - The extra `stations` installs `pyarrow`, which the station workflow needs to read its observation table.
 - The dictionary of data sources in `pysweb.ssebop.core` no longer names a path on one computing system.

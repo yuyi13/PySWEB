@@ -1,6 +1,6 @@
 # Tutorials
 
-Five short tutorials lead from a first run of the model to a run with your own soil and weather, to figures, and to the plan of a run for a real place. Each one is a page and a Python script that runs from the repository root. The scripts use synthetic inputs, need no account and download nothing, and the tests run every one of them, so the pages stay current.
+Six short tutorials lead from a first run of the model to a run with your own soil and weather, to figures, to the plan of a run for a real place, and to the time series at a station or a probe. Each one is a page and a Python script that runs from the repository root. The scripts use synthetic inputs, need no account and download nothing, and the tests run every one of them, so the pages stay current.
 
 | Tutorial | What it teaches | Script |
 |---|---|---|
@@ -9,6 +9,7 @@ Five short tutorials lead from a first run of the model to a run with your own s
 | [3. Use your own rain and ET](03_use_your_own_rain_and_et.md) | Give the model your daily rain and ET, and choose how much rain enters the soil | [`03_use_your_own_rain_and_et.py`](03_use_your_own_rain_and_et.py) |
 | [4. Plot the results](04_plot_the_results.md) | Draw a run with `pysweb heatmap` and `pysweb time-series`, and export the plotted values | [`04_plot_the_results.py`](04_plot_the_results.py) |
 | [5. Plan a real place](05_plan_a_real_place.md) | Write the configuration of a run for a place on Earth and check it with a dry run | [`05_plan_a_real_place.py`](05_plan_a_real_place.py) |
+| [6. Time series at a point](06_time_series_at_a_point.md) | Write the daily series of a run at a station or a probe as a table, and plan a run at a point | [`06_time_series_at_a_point.py`](06_time_series_at_a_point.py) |
 
 ## Run a tutorial
 
@@ -31,7 +32,7 @@ The tutorials share one example, written by [`tutorial_data.py`](tutorial_data.p
 | Rain | Events of 1 to 3 days, 591 mm in the year, with no rain in July and August |
 | Requested ET | The demand of a winter crop, 650 mm in the year, highest in October |
 | Transpiration | The share of the requested ET that passes through the crop, 281 mm in the year |
-| Soil | A loam of 5 layers that end at 5, 15, 30, 60 and 100 cm; a sandy loam for the comparison in tutorial 2 |
+| Soil | A loam of 5 layers that end at 5, 15, 30, 60 and 100 cm; a sandy loam for the comparison in tutorial 2 and for the eastern half of the field in tutorial 6 |
 
 In SWEB, the requested ET and its transpiration share come from the ET module, which reads Landsat images. The tutorials supply them as files, so that the soil water balance runs on its own. [Tutorial 5](05_plan_a_real_place.md) plans the whole chain for a real place.
 
@@ -49,5 +50,6 @@ In SWEB, the requested ET and its transpiration share come from the ET module, w
 | Run the stages of one station | `pysweb site --plan FILE` | `pysweb.site_workflow.main()` |
 | Plot soil moisture by depth with the water fluxes | `pysweb heatmap` | `pysweb.visualisation.plot_heatmap.plot_heatmap()` |
 | Plot time series | `pysweb time-series` | `pysweb.visualisation.plot_time_series.main()` |
+| Write the daily series at a point as a table | `pysweb point` | `pysweb.point_series.write_point_series()` |
 
 Every command explains its options with `pysweb <command> --help`.

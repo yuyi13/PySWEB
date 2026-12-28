@@ -29,9 +29,10 @@ pysweb swb-calibrate --help
 pysweb swb-run --help
 pysweb time-series --help
 pysweb heatmap --help
+pysweb point --help
 ```
 
-The corresponding public APIs are `pysweb.ssebop.prepare_inputs`, `pysweb.ssebop.run`, `pysweb.swb.preprocess`, `pysweb.swb.calibrate` and `pysweb.swb.run`. API keyword arguments use underscores in place of CLI hyphens. Individual stages accept existing paths, so older prepared-data layouts can be reused when they satisfy the current contracts.
+The corresponding public APIs are `pysweb.ssebop.prepare_inputs`, `pysweb.ssebop.run`, `pysweb.swb.preprocess`, `pysweb.swb.calibrate` and `pysweb.swb.run`. `pysweb point` writes the daily series of an output file at a station or a probe as a table (`pysweb.point_series.write_point_series`); [Tutorial 6](../tutorials/06_time_series_at_a_point.md) describes it. API keyword arguments use underscores in place of CLI hyphens. Individual stages accept existing paths, so older prepared-data layouts can be reused when they satisfy the current contracts.
 
 See [daily water-balance heatmaps](heatmaps.md) for the aligned flux, soil-moisture
 and storage panels, the Python figure API, and optional study-phase/event shading.

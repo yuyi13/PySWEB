@@ -123,8 +123,12 @@ def write_forcing(folder: Path, start: str, end: str, seed: int = SEED) -> pd.Da
     return series
 
 
-def write_soil_netcdf(path: Path, soil: dict = LOAM) -> Path:
-    """Soil as one NetCDF: five variables with units, a layer dimension and the layer bottoms."""
+def write_soil_netcdf(path: Path, soil: dict = LOAM, east: dict | None = None) -> Path:
+    """Soil as one NetCDF: five variables with units, a layer dimension and the layer bottoms.
+
+    With `east`, the eastern half of the grid takes that soil and the western half
+    keeps `soil`: a field with 2 soils, for the tutorial on points.
+    """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     layers = np.arange(1, len(LAYER_BOTTOMS_MM) + 1)
@@ -134,6 +138,8 @@ def write_soil_netcdf(path: Path, soil: dict = LOAM) -> Path:
             np.asarray(values, dtype=float)[:, None, None],
             (layers.size, LATITUDES.size, LONGITUDES.size),
         ).copy()
+        if east is not None:
+            data[:, :, LONGITUDES > LONGITUDES.mean()] = np.asarray(east[name], dtype=float)[:, None, None]
         variables[name] = xr.DataArray(
             data,
             dims=("layer", "lat", "lon"),
