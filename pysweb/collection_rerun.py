@@ -361,10 +361,13 @@ def rerun(*, soil_moisture, water_fluxes, forcing, soil_layers, output_dir, refe
         checksums = {row["path"]: row["sha256"] for row in manifest["inputs"]}
         changes.update({f"sha256_of_source_{kind}": checksums[str(files.paths[kind].resolve())] for kind in KINDS},
                        sweb_code_sha256=manifest["software"]["code_sha256"], date_created=f"{now:%Y-%m-%d}")
-        dry = settings["dry_reference_factor"]
+        told = []
+        if new_bound or not same:
+            told.append(f"dry factor {settings['dry_reference_factor']:g} (before: {files.settings['dry_reference_factor']:g})")
+        if site_calibration_file is not None:
+            told.append("new site calibration")
         done = (f"{now:%Y-%m-%dT%H:%M:%SZ}: soil water balance computed again from the files of the run with pysweb collection-rerun, "
-                + ("settings unchanged" if same else f"dry factor {dry:g} (before: {files.settings['dry_reference_factor']:g})"
-                   + (", new site calibration" if site_calibration_file is not None else "")))
+                + (", ".join(told) or "settings unchanged"))
         former = None if not new_bound else "GSSM" if changes["sweb_aridity_index"] is not None else "Aridity Index"
         headers = {}
         for kind in outputs:

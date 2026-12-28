@@ -325,6 +325,8 @@ class NewFile:
 
     def abandon(self):
         """Close and remove an unfinished file."""
-        if self.data.isopen():
-            self.data.close()
-        self.part.unlink(missing_ok=True)
+        try:
+            if self.data.isopen():
+                self.data.close()
+        finally:
+            self.part.unlink(missing_ok=True)

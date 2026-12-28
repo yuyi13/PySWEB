@@ -10,6 +10,7 @@ Usage: python -m pytest tests/workflows/test_collection_rerun.py
 Dependencies: numpy, pandas, xarray, rioxarray, netCDF4, pytest; numba for one test; pysweb
 """
 
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -23,7 +24,7 @@ import xarray as xr
 
 from pysweb import cli, collection_rerun
 from pysweb.io import collection
-from pysweb.swb.formulation import EXTRACTION_PROFILE, FORMULATION_VERSION, canonical_id
+from pysweb.swb.formulation import EXTRACTION_PROFILE, FORMULATION_VERSION, REFERENCE_VERSION, canonical_id
 from pysweb.swb.run import run_swb_workflow
 
 SITE = "TEST_Site"
@@ -210,6 +211,14 @@ def texts_file(folder, **more):
     return path
 
 
+@pytest.fixture(autouse=True)
+def small_blocks(monkeypatch):
+    """The 80 days of the output and the squares of a trial take several turns, as those of a released run do."""
+    monkeypatch.setattr(collection_rerun, "BLOCK_DAYS", 32)
+    monkeypatch.setattr(collection_rerun, "BLOCK_SQUARES", 5)
+    monkeypatch.setattr(collection, "READ_BACK", 32)
+
+
 @pytest.fixture(scope="module")
 def runs(tmp_path_factory):
     """The present files of 5 kinds of runs: 2 of the data paper, one with other settings, and 3 of the model paper."""
@@ -373,8 +382,8 @@ def test_a_record_of_the_aridity_rule_gives_the_run_of_the_grid_runner(runs, tmp
         assert header["source"] == TEXTS["source"] and header["acknowledgement"] == TEXTS["acknowledgement"]
         assert header["history"].endswith("collection-rerun, dry factor 0.85 (before: 0.65)")
         assert not [key for key, value in header.items() if "GSSM" in str(value)] and "sha256_of_source_SWEB_RZSM" not in header
-        checksum = {row["path"]: row["sha256"] for row in report["inputs"]}
-        assert header["sha256_of_source_forcing"] == checksum[str(files["forcing"].resolve())]
+        for name, path in files.items():
+            assert header[f"sha256_of_source_{name}"] == hashlib.sha256(path.read_bytes()).hexdigest()
         assert header["sweb_code_sha256"] == report["software"]["code_sha256"]
         assert header["product_version"] == "1.0.0" and header["sweb_root_beta"] == .96
         # New attributes stand with their relatives, and the order of the others stays.
@@ -387,6 +396,46 @@ def test_a_record_of_the_aridity_rule_gives_the_run_of_the_grid_runner(runs, tmp
     assert call(again, tmp_path / "again") == 0
     assert_output(tmp_path / "again", files, expected)
     assert call(again, tmp_path / "third", "--reference-file", dry_bound(tmp_path / "other", .3)) == 0
+
+
+def test_a_record_with_the_present_factor_changes_the_header_alone(runs, tmp_path, capsys):
+    """Many places keep their dry factor under the rule. Their whole grid is compared, and the header names the rule."""
+    files, reference = runs["default"]["files"], dry_bound(tmp_path / "bound", .43)
+    assert call(files, tmp_path / "new", "--reference-file", reference) == 2
+    assert "would still name GSSM in source, acknowledgement" in " ".join(capsys.readouterr().err.split())
+    assert call(files, tmp_path / "new", "--reference-file", reference, "--attributes", texts_file(tmp_path)) == 0
+    assert_output(tmp_path / "new", files, runs["default"]["output"])
+    report, header = report_of(tmp_path / "new"), stored(tmp_path / "new" / files["soil_moisture"].name)[0]
+    assert report["passed"] and report["settings_unchanged"] and "trial" not in report
+    assert report["change"]["rzsm_layer_1"]["values"] == 81 * 39
+    assert header["sweb_reference_artifact_id"] == json.loads(reference.read_text())["artifact_id"] and header["sweb_aridity_index"] == .43
+    assert header["dry_bound"] == "aridity rule in the upper 30 cm (aridity index 0.43)" and header["source"] == TEXTS["source"]
+    assert header["history"].endswith("collection-rerun, dry factor 0.65 (before: 0.65)")
+    # One value that differs anywhere on the grid stops the run.
+    others = changed(files, tmp_path / "files", "soil_moisture", one_value_lost)
+    assert call(others, tmp_path / "other", "--reference-file", reference, "--attributes", texts_file(tmp_path)) == 1
+    assert [path.suffix for path in (tmp_path / "other").iterdir()] == [".json"]
+
+
+def test_a_record_of_gssm1km_takes_the_place_of_the_rule(runs, tmp_path, capsys):
+    """The way back: files under the rule, and a record derived from GSSM1km with the present dry factor."""
+    files, texts = runs["default"]["files"], texts_file(tmp_path, source="PySWEB; inputs: Landsat; Global Aridity Index v3")
+    assert call(files, tmp_path / "rule", "--reference-file", dry_bound(tmp_path / "bound", .47), "--attributes", texts) == 0
+    under_rule = dict(files, **{kind: tmp_path / "rule" / files[kind].name for kind in ("soil_moisture", "water_fluxes")})
+    record = dict(schema_version=REFERENCE_VERSION, formulation_version=FORMULATION_VERSION, site=SITE, wet_reference_factor=1.07,
+                  dry_reference_factor=runs["default"]["header"]["sweb_dry_reference_factor"], sources=["GSSM1km"],
+                  **{key: dict(stated=True) for key in ("climatology", "spatial_support", "hydraulic_support")})
+    record["artifact_id"] = canonical_id(record)
+    reference = tmp_path / "gssm.json"
+    reference.write_text(json.dumps(record))
+    assert call(under_rule, tmp_path / "back", "--reference-file", reference) == 2
+    assert "would still name Aridity Index in source: give the new texts" in " ".join(capsys.readouterr().err.split())
+    texts.write_text(json.dumps(dict(source="PySWEB; inputs: Landsat; GSSM1km surface soil moisture")))
+    assert call(under_rule, tmp_path / "back", "--reference-file", reference, "--attributes", texts) == 0
+    assert_output(tmp_path / "back", files, runs["default"]["output"])
+    header = stored(tmp_path / "back" / files["water_fluxes"].name)[0]
+    assert header["dry_bound"] == "GSSM1km-adjusted in the upper 30 cm" and "sweb_aridity_index" not in header
+    assert header["sweb_reference_artifact_id"] == record["artifact_id"] and header["sweb_wet_reference_factor"] == 1.07
 
 
 def test_files_with_a_label_take_the_label_of_the_new_bound(runs, tmp_path):
@@ -547,8 +596,8 @@ def test_a_run_whose_water_does_not_balance_is_not_written(runs, tmp_path, monke
 
     def leaking(task):
         results, failures = solve(task)
-        if task["settings"]["dry_reference_factor"] > .8 and results["drainage"].shape[1] == 2 and results["valid_forcing"][17, 1]:
-            results["drainage"][17, 1] += 200
+        if task["settings"]["dry_reference_factor"] > .8 and results["drainage"].shape[1] == 2 and results["valid_forcing"][79, 1]:
+            results["drainage"][79, 1] += 200
         return results, failures
 
     monkeypatch.setattr(collection_rerun, "solve_squares", leaking)
