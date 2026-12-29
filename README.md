@@ -140,7 +140,7 @@ The tutorials teach a task step by step. These guides explain how the parts work
 
 - **The model:** [the ET module and its limits](docs/methods.md), [the equations of the soil water balance](docs/swb-formulation.md), and [the inputs with their versions and units](docs/data.md)
 - **Your own data:** [what you can replace](docs/own-data.md) and [the rules of every soil source](docs/soil-inputs.md)
-- **Running:** [commands and configuration](docs/workflows.md), [the grids of a run](docs/native-grids.md), [the tables of the station workflow](docs/configured-protocols.md), [repeated spin-up years](docs/multiyear-spinup.md) and [a faster calibration](docs/calibration-runtime.md)
+- **Running:** [commands and configuration](docs/workflows.md), [the grids of a run](docs/native-grids.md), [the tables of the station workflow](docs/configured-protocols.md), [repeated spin-up years](docs/multiyear-spinup.md), [a faster calibration](docs/calibration-runtime.md) and [a released run computed again from its files](docs/collection-rerun.md)
 - **Quality of the inputs:** [Landsat screening and the conversion between missions](docs/landsat-quality.md), [the scan gaps of Landsat 7](docs/landsat-gapfill.md) and [rain](docs/meteorology-quality.md)
 - **Outputs:** [the variables of the product files](docs/output-netcdf-layout.md), [reading long records](docs/netcdf-time-reindex.md) and [the figures](docs/heatmaps.md)
 - **Records:** [what changed between versions and how to carry a run forward](docs/migration.md), [the checks behind each change](docs/validation.md), the [changelog](CHANGELOG.md) and [contributing](CONTRIBUTING.md)

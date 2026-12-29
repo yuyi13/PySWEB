@@ -31,9 +31,10 @@ pysweb time-series --help
 pysweb heatmap --help
 pysweb point --help
 pysweb dry-bound --help
+pysweb collection-rerun --help
 ```
 
-The corresponding public APIs are `pysweb.ssebop.prepare_inputs`, `pysweb.ssebop.run`, `pysweb.swb.preprocess`, `pysweb.swb.calibrate` and `pysweb.swb.run`. `pysweb point` writes the daily series of an output file at a station or a probe as a table (`pysweb.point_series.write_point_series`); [Tutorial 6](../tutorials/06_time_series_at_a_point.md) describes it. `pysweb dry-bound` writes the reference record of the aridity rule for a stated aridity index or for a point (`pysweb.aridity_bound.derive`), for `--reference-file` of a run on files. API keyword arguments use underscores in place of CLI hyphens. Individual stages accept existing paths, so older prepared-data layouts can be reused when they satisfy the current contracts.
+The corresponding public APIs are `pysweb.ssebop.prepare_inputs`, `pysweb.ssebop.run`, `pysweb.swb.preprocess`, `pysweb.swb.calibrate` and `pysweb.swb.run`. `pysweb point` writes the daily series of an output file at a station or a probe as a table (`pysweb.point_series.write_point_series`); [Tutorial 6](../tutorials/06_time_series_at_a_point.md) describes it. `pysweb dry-bound` writes the reference record of the aridity rule for a stated aridity index or for a point (`pysweb.aridity_bound.derive`), for `--reference-file` of a run on files. `pysweb collection-rerun` computes the soil water balance of a released run again from the files of a SWEB data collection, with the settings of the files or with another dry bound (`pysweb.collection_rerun.rerun`); [Repeat a released run](collection-rerun.md) describes it. API keyword arguments use underscores in place of CLI hyphens. Individual stages accept existing paths, so older prepared-data layouts can be reused when they satisfy the current contracts.
 
 See [daily water-balance heatmaps](heatmaps.md) for the aligned flux, soil-moisture
 and storage panels, the Python figure API, and optional study-phase/event shading.

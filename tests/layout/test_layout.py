@@ -3,7 +3,7 @@ Script: test_layout.py
 Objective: Check the layout of the repository: its folders and guides, the links between them, the public text, and the files that must not change.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-04-19
-Last updated: 2026-12-28
+Last updated: 2026-12-29
 Inputs: The files of the repository; no network.
 Outputs: Pytest assertions.
 Usage: python -m pytest tests/layout -v
@@ -105,6 +105,8 @@ def test_the_folders_of_a_model_repository_and_their_guides_exist() -> None:
         "pysweb/point_series.py",
         "pysweb/gssm_bound.py",
         "pysweb/aridity_bound.py",
+        "pysweb/collection_rerun.py",
+        "pysweb/io/collection.py",
         "tutorials/06_time_series_at_a_point.md",
         "tutorials/06_time_series_at_a_point.py",
         "docs/assets/figures/tutorial06_time_series_at_a_point.png",
@@ -124,6 +126,7 @@ def test_the_folders_of_a_model_repository_and_their_guides_exist() -> None:
         "docs/methods.md",
         "docs/swb-formulation.md",
         "docs/own-data.md",
+        "docs/collection-rerun.md",
         "docs/migration.md",
         "docs/validation.md",
         "docs/pypi.md",

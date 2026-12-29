@@ -3,7 +3,7 @@ Script: test_dispatch.py
 Objective: Verify the `pysweb` command: its list of commands, its version, the module form `python -m pysweb`, and what it passes on.
 Author: Yi Yu (with assistance from Claude)
 Created: 2026-12-28
-Last updated: 2026-12-28
+Last updated: 2026-12-29
 Inputs: Command-line arguments supplied by pytest; a child interpreter in a temporary folder.
 Outputs: Test assertions.
 Usage: python -m pytest tests/cli/test_dispatch.py
@@ -188,7 +188,7 @@ def test_modules_that_load_on_first_use_are_listed_and_stay_unloaded_until_then(
     script = (
         "import sys\n"
         "import pysweb\n"
-        "late = {'demo', 'workflow', 'site_workflow', 'point_series', 'gssm_bound', 'aridity_bound'}\n"
+        "late = {'demo', 'workflow', 'site_workflow', 'point_series', 'gssm_bound', 'aridity_bound', 'collection_rerun'}\n"
         "assert late <= set(dir(pysweb)), sorted(late - set(dir(pysweb)))\n"
         "assert not any('pysweb.' + name in sys.modules for name in late)\n"
         "assert callable(pysweb.gssm_bound.derive) and 'pysweb.gssm_bound' in sys.modules\n"

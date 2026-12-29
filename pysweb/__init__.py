@@ -4,7 +4,7 @@ Script: __init__.py
 Objective: Expose the top-level pysweb package namespaces lazily, and the version of the package.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-04-19
-Last updated: 2026-12-28
+Last updated: 2026-12-29
 Inputs: Package attribute access and submodule imports.
 Outputs: Lazy access to pysweb subpackages; pysweb.__version__.
 Usage: import pysweb
@@ -18,7 +18,8 @@ __all__ = ["dem", "io", "met", "ssebop", "soil", "swb", "visualisation"]
 # Reached as attributes after `import pysweb`: the namespaces above, and the
 # modules whose entry points the guides name (`pysweb.demo.run_demo()`).
 _SUBMODULES = {
-    name: f"pysweb.{name}" for name in (*__all__, "demo", "workflow", "site_workflow", "point_series", "gssm_bound", "aridity_bound")
+    name: f"pysweb.{name}" for name in (*__all__, "demo", "workflow", "site_workflow", "point_series", "gssm_bound",
+                                        "aridity_bound", "collection_rerun")
 }
 
 
