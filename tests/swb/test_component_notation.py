@@ -1,9 +1,9 @@
 """
 Script: test_component_notation.py
 Objective: Verify canonical component I/O, legacy conflicts and prepared-file provenance.
-Author: Yi Yu (with assistance from Codex)
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-11
-Last updated: 2026-10-17
+Last updated: 2026-12-29
 Inputs: Synthetic component datasets, CLI/API arguments and temporary NetCDF files.
 Outputs: Regression assertions for the notation migration.
 Usage: python -m pytest tests/swb/test_component_notation.py
@@ -140,6 +140,8 @@ def test_preprocess_input_combinations_preserve_values_masks_and_dates(tmp_path,
     # This test isolates component notation by bypassing grid alignment.
     from pysweb.io.grids import spatial
     da = spatial(da)
+    # pandas 2 makes dates in nanoseconds and pandas 3 in microseconds; the days have to agree.
+    da = da.assign_coords(time=da.time.astype(result["E_t"].time.dtype))
     xr.testing.assert_equal(result["E_t"], da.rename("E_t"))
     xr.testing.assert_equal(result["et"], (da * 1.5).rename("et"))
     if use_components:

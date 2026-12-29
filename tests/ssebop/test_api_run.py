@@ -2,9 +2,9 @@
 """
 Script: test_api_run.py
 Objective: Verify SSEBop dispatch, process fallbacks and preservation of observations during interpolation.
-Author: Yi Yu (with assistance from Codex)
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-04-17
-Last updated: 2026-10-22
+Last updated: 2026-12-29
 Inputs: Package API calls, temporary files, and monkeypatched package functions supplied by pytest.
 Outputs: Test assertions.
 Usage: python -m pytest tests/ssebop/test_api_run.py
@@ -185,6 +185,24 @@ def test_open_meteorology_da_prefers_field_defaults_for_custom_files(tmp_path: P
 
     assert custom_da.name == "tmax"
     assert silo_da.name == "max_temp"
+
+
+def test_weather_files_of_two_years_open_as_one_series(tmp_path: Path):
+    """With one weather file a year, a run over New Year opens 2, and xarray joins them only when dask is installed."""
+    paths = []
+    for year, first_day in {2023: "2023-12-30", 2024: "2024-01-01"}.items():
+        paths.append(str(tmp_path / f"{year}.max_temp.nc"))
+        xr.Dataset(
+            {"max_temp": (("time", "lat", "lon"), np.full((2, 2, 2), year, dtype=np.float32))},
+            coords={"time": pd.date_range(first_day, periods=2), "lat": [-30.0, -30.05], "lon": [149.0, 149.05]},
+        ).to_netcdf(paths[-1])
+
+    series = ssebop_api.open_meteorology_da(paths, None)
+
+    assert series.name == "max_temp"
+    assert series.rio.crs.to_epsg() == 4326
+    assert pd.to_datetime(series["time"].values).strftime("%Y-%m-%d").tolist() == ["2023-12-30", "2023-12-31", "2024-01-01", "2024-01-02"]
+    np.testing.assert_array_equal(series.isel(x=0, y=0).values, [2023, 2023, 2024, 2024])
 
 
 def test_process_landsat_scene_uses_nonprojected_tcold_fallback(monkeypatch, tmp_path: Path):

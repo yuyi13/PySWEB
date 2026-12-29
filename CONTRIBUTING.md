@@ -50,7 +50,7 @@ The tests need no account and no network; run a new test file once with the netw
 
 ## Release a version
 
-1. Set the version in `pyproject.toml` and in `CITATION.cff` (with `date-released`), and give the version its date in `CHANGELOG.md`. No module holds the version: a source tree reads it from `pyproject.toml`, and an installed package from the record of its installation.
+1. Run the tests with the oldest versions that `pyproject.toml` names (`uv pip install --resolution lowest-direct -r pyproject.toml --extra dev --extra speed --extra plot --extra stations` in an empty environment), because a version on PyPI cannot be corrected afterwards. Set the version in `pyproject.toml` and in `CITATION.cff` (with `date-released`), and give the version its date in `CHANGELOG.md`. No module holds the version: a source tree reads it from `pyproject.toml`, and an installed package from the record of its installation.
 2. Render `README.pdf` with the version, and commit.
 3. When the workflow `Tests` has passed, tag the commit `v<version>` and publish the release on GitHub.
-4. The workflow `Publish` builds the source distribution and the wheel and checks them with the demonstration. Started by hand on the tag with the destination `pypi`, it publishes them to PyPI through trusted publishing. A version number on PyPI can be used once.
+4. The workflow `Publish` builds the source distribution and the wheel and checks them with the demonstration. Started by hand on the tag with the destination `pypi`, it publishes them to PyPI through trusted publishing. A version number on PyPI can be used once. The upload needs no job on macOS, which GitHub does not always start.

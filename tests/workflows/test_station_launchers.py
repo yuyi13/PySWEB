@@ -3,7 +3,7 @@ Script: test_station_launchers.py
 Objective: Run the local station launcher and a generated Gadi job in a sandbox, and verify that each runs the package of its own source.
 Author: Yi Yu (with assistance from Claude)
 Created: 2026-12-28
-Last updated: 2026-12-28
+Last updated: 2026-12-29
 Inputs: Stand-in packages, a stand-in source archive and a stand-in `module` command in temporary folders; no scheduler and no network.
 Outputs: Test assertions.
 Usage: python -m pytest tests/workflows/test_station_launchers.py
@@ -58,7 +58,9 @@ def test_local_launcher_runs_the_package_of_its_checkout(tmp_path):
     )
 
     assert completed.returncode == 0, completed.stderr
-    assert "usage: pysweb site" in completed.stdout
+    # From Python 3.14 on, argparse names the module that was started and leaves out the command.
+    usage = "usage: pysweb site " if sys.version_info < (3, 14) else " -m pysweb "
+    assert usage in completed.stdout.splitlines()[0] and "--plan PLAN" in completed.stdout
     assert "OTHER" not in completed.stdout
 
 

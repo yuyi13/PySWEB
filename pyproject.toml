@@ -15,22 +15,31 @@ keywords = ["evapotranspiration", "soil moisture", "soil water balance", "hydrol
 classifiers = [
   "Development Status :: 4 - Beta",
   "Intended Audience :: Science/Research",
+  "Operating System :: MacOS",
+  "Operating System :: POSIX :: Linux",
   "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: 3.15",
   "Topic :: Scientific/Engineering :: Hydrology",
   "Topic :: Scientific/Engineering :: GIS",
 ]
+# The tests pass with the oldest versions named here. From 2025.11 on, xarray keeps the
+# coordinate system of a grid in xr.where, which the ET module needs, and it opens several
+# files as one dataset (one weather file for each year) only when dask is installed.
 dependencies = [
-  "numpy>=1.26", "pandas>=2.1", "xarray>=2024.1", "scipy>=1.11",
-  "rasterio>=1.3", "rioxarray>=0.15", "pyproj>=3.6", "netCDF4>=1.6",
+  "numpy>=1.26", "pandas>=2.2", "xarray>=2025.11", "dask>=2024.6", "scipy>=1.11",
+  "rasterio>=1.3", "rioxarray>=0.16", "affine>=2.4", "pyproj>=3.6", "netCDF4>=1.6",
   "earthengine-api>=1.0", "requests>=2.31", "PyYAML>=6", "python-dateutil>=2.8",
 ]
 
 [project.optional-dependencies]
 speed = ["numba>=0.60"]
-plot = ["matplotlib>=3.8"]
+plot = ["matplotlib>=3.9", "pillow>=10"]
 # The station workflow reads its observation table from a Parquet file.
 stations = ["pyarrow>=14"]
-dev = ["pytest>=8", "build>=1.2", "matplotlib>=3.8"]
+dev = ["pytest>=8", "build>=1.2", "matplotlib>=3.9", "pillow>=10"]
 
 [project.scripts]
 pysweb = "pysweb.cli:main"

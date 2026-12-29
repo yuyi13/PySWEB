@@ -20,6 +20,8 @@ pysweb.swb.run(...)          # one step per day; returns the path of the output 
 - `pysweb --help` lists every command: the demonstration, the soil water balance, the ET module, the workflow for a real place, the plots, the table of daily series at a station or a probe, and the rerun of a released run from its files.
 - `pysweb workflow --config FILE` runs the whole chain for a square around any place or at a point, with inputs from Google Earth Engine.
 - Soil, rain, ET and weather can come from your own files in place of the global datasets.
-- The extras `plot` and `speed` add `matplotlib` for the figures and `numba` for a faster soil water balance.
+- Three extras add optional packages: `plot` for the figures, `speed` for a faster soil water balance (`numba`), and `stations` for the observation tables of the station workflow. For example: `python -m pip install "pysweb[plot,speed]"`.
+
+PySWEB needs Python 3.12 or later and is tested on Linux and macOS. Windows has not been tested, and some steps, such as the station workflow, use functions that Windows lacks.
 
 The [repository](https://github.com/yuyi13/PySWEB) holds 6 [tutorials](https://github.com/yuyi13/PySWEB/tree/main/tutorials), the [pipeline](https://github.com/yuyi13/PySWEB/tree/main/pipeline) with its configurations, and guides to the [methods](https://github.com/yuyi13/PySWEB/blob/main/docs/methods.md) and the [equations](https://github.com/yuyi13/PySWEB/blob/main/docs/swb-formulation.md). The [Citation](https://github.com/yuyi13/PySWEB#citation) section of the repository names the works to cite. The code is released under the MIT licence.

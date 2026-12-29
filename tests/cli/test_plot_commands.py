@@ -4,7 +4,7 @@ Script: test_plot_commands.py
 Objective: Verify that `pysweb heatmap` and `pysweb time-series` reach the plotting modules with their arguments.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-05-03
-Last updated: 2026-12-28
+Last updated: 2026-12-29
 Inputs: Command-line arguments supplied by pytest; a child interpreter for the help texts.
 Outputs: Test assertions.
 Usage: python -m pytest tests/cli/test_plot_commands.py
@@ -38,7 +38,10 @@ def test_plot_help_exits_cleanly(command, tmp_path):
     )
 
     assert result.returncode == 0
-    assert f"usage: pysweb {command}" in result.stdout
+    # From Python 3.14 on, argparse names the module that was started and leaves out the command.
+    usage = f"usage: pysweb {command} " if sys.version_info < (3, 14) else " -m pysweb "
+    assert usage in result.stdout.splitlines()[0]
+    assert {"heatmap": "Plot daily fluxes", "time-series": "Plot time series"}[command] in result.stdout
     assert result.stderr == ""
 
 

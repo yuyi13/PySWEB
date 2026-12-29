@@ -2,6 +2,18 @@
 
 Run names in this record, such as `20261207_low_demand_gap_rule`, identify folders of the project's own analysis store, and a path that starts with a run name lies in that store. The store is not public; the names are kept so that every statement can be traced to its run.
 
+## Version 0.1.0 — 2026-12-29
+
+The files of `pysweb/` are the same as in the entry below, whose checks stand for the model. The checks here concern the package that PyPI receives. They ran on macOS (Apple M3 Pro) in empty environments:
+
+- **Oldest versions.** With the minimums that stood in `pyproject.toml` before, 74 of the 1,286 tests failed with Python 3.12. 47 stopped in `clip_box` of `rioxarray` 0.15; 18 in the ET module, because `xr.where` drops the coordinate system of a grid before `xarray` 2025.11; 4 when dates were written with `xarray` 2024.1; and 1 in a test of a figure with `matplotlib` 3.8. The other 4 compared equal dates in nanoseconds and in microseconds. No value differed. With the minimums named now, all 1,289 tests pass, those of the compiled solver included.
+- **A hidden need.** `xarray` opens several files as one dataset only with `dask`, which no file imports and which was not named. `pysweb ssebop-run --silo-dir` reads one weather file a year, and over New Year it stopped with `chunk manager 'dask' is not available`. Runs with one file for each weather variable, such as those of the station workflow, never took this path. `dask` is named now, a test opens 2 yearly files, and a run over New Year passes in the 3 environments of this entry.
+- **Newest versions.** All 1,289 tests pass with Python 3.14, `numba` and the newest versions that it accepts, among them NumPy 2.5.5, `pandas` 3.1 and `xarray` 2026.12. With Python 3.12 and NumPy 2.6.0, which `numba` does not accept yet, 1,236 tests pass, and the 53 of the compiled solver are left out. 3 tests read help texts and were adapted: from Python 3.14 on, the first line of the help of `python -m pysweb <command>` leaves out the name of the command.
+- **The built files.** The wheel installs with and without the extras. In an empty folder, all 14 commands start, and `pysweb demo` closes the water balance to 1 × 10⁻¹⁴ mm. With the extras, all 89 modules load. Without them, 2 do not: the compiled solver (`numba`) and the site figures (`matplotlib`).
+- **A line at the end of a command.** With `rioxarray` 0.23 and `rasterio` 1.5, a command that has opened a raster file ends with the line `Error in sys.excepthook`, without an exception behind it. The line appears while Python shuts down, also in a script of one line that opens a raster with `rioxarray` and holds nothing of PySWEB. The results are complete, and the command reports success.
+
+Python 3.15 and Linux are tested by the workflow `Tests` on GitHub. Not checked: a run on Windows.
+
 ## A released run computed again from its files — 2026-12-29
 
 `pysweb collection-rerun` repeats the soil water balance of a run from the 4 files that a SWEB data collection holds of it, and gives the run another dry bound. No equation and no default changed. Checks on macOS (Apple M3 Pro) with Python 3.12, with the interpreted solver in the tests and the compiled one on the released runs:

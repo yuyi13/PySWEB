@@ -17,6 +17,7 @@ import hashlib
 import json
 import re
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -360,16 +361,60 @@ def test_package_metadata_agrees_with_the_citation_file() -> None:
     assert [t for t in re.findall(r"\]\(([^)\s]+)\)", page) if not t.startswith("https://")] == []
 
 
-def test_workflow_files_parse_and_the_badge_names_an_existing_workflow() -> None:
+def test_workflow_files_parse_and_an_upload_is_started_by_hand() -> None:
     yaml = pytest.importorskip("yaml")
     for name, jobs in {"tests.yml": {"test"}, "publish.yaml": {"build", "publish-testpypi", "publish-pypi"}}.items():
         workflow = yaml.safe_load((ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8"))
         assert set(workflow["jobs"]) == jobs
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    assert "actions/workflows/tests.yml/badge.svg" in readme
     # Uploads happen only in a run that was started by hand with a destination.
-    publish = (ROOT / ".github" / "workflows" / "publish.yaml").read_text(encoding="utf-8")
-    assert publish.count("github.event_name == 'workflow_dispatch' && inputs.publish ==") == 3
+    jobs = yaml.safe_load((ROOT / ".github" / "workflows" / "publish.yaml").read_text(encoding="utf-8"))["jobs"]
+    by_hand = "github.event_name == 'workflow_dispatch' && inputs.publish == '{}'"
+    for destination in ("testpypi", "pypi"):
+        job = jobs[f"publish-{destination}"]
+        assert (job["if"], job["needs"], job["environment"]) == (by_hand.format(destination), ["build"], destination)
+    # The files for PyPI are built from the tag that carries the number of the version.
+    comparison = next(step for step in jobs["build"]["steps"] if step.get("name") == "Compare the version with the tag")
+    assert comparison["if"] == by_hand.format("pypi")
+    assert comparison["run"].splitlines()[-1] == 'test "${GITHUB_REF}" = "refs/tags/v${version}"'
+
+
+def test_badges_agree_with_the_package_and_the_citation_file() -> None:
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    oldest = re.fullmatch(r">=(\d+\.\d+)", project["requires-python"]).group(1)
+    assert f"img.shields.io/badge/python-{oldest}%2B-" in readme
+    assert f"Programming Language :: Python :: {oldest}" in project["classifiers"]
+    # The badge of the paper leads to the work that the citation file asks for.
+    citation = (ROOT / "CITATION.cff").read_text(encoding="utf-8")
+    doi = re.search(r'^  doi: "(.+)"$', citation, re.MULTILINE).group(1)
+    assert re.search(rf'<a href="https://doi\.org/{re.escape(doi)}"><img alt="Conference paper: ', readme)
+    # One order for the badges: what is published, the language, the package, the licence.
+    order = ("article", "conference", "data", "code", "python", "package", "licence")
+    labels = re.findall(r"img\.shields\.io/badge/([a-z]+)", readme)
+    assert labels == sorted(labels, key=order.index)
+
+
+def test_every_imported_package_is_a_named_dependency() -> None:
+    """A package that comes along with another one today can stay away tomorrow."""
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    module_of = {"earthengine-api": "ee", "PyYAML": "yaml", "python-dateutil": "dateutil", "pillow": "PIL"}
+    requirements = project["dependencies"] + [r for extra in ("speed", "plot", "stations") for r in project["optional-dependencies"][extra]]
+    names = [re.match(r"[A-Za-z0-9_.-]+", requirement).group(0) for requirement in requirements]
+    named = {module_of.get(name, name) for name in names}
+    # These calls of xarray and pandas need a package that no file imports.
+    needed_by_call = {"open_mfdataset": "dask", "read_parquet": "pyarrow"}
+    imported = set()
+    for file in sorted((ROOT / "pysweb").rglob("*.py")):
+        for node in ast.walk(ast.parse(file.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import):
+                imported.update(alias.name.split(".")[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.level == 0:
+                imported.add(node.module.split(".")[0])
+            elif isinstance(node, ast.Attribute) and node.attr in needed_by_call:
+                imported.add(needed_by_call[node.attr])
+    imported -= set(sys.stdlib_module_names) | {"pysweb"}
+    assert {"xarray", "dask", "pyarrow"} <= imported
+    assert sorted(imported - named) == []
 
 
 @pytest.mark.parametrize(

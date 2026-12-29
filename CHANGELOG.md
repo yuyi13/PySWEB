@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.0 — 2026-12-29
+
+The first release. It holds the changes of all entries below. No equation and no default changes with this entry, and the files of `pysweb/` are the same as in the entry below. Copies taken from GitHub since 12 September 2026 carry the number 0.1.0 as well. The records of a run tell them apart by the checksum of the code (`code_sha256`), which begins with `fad589eebf44` for this version.
+
+- **Oldest versions of the dependencies.** The package asks for `xarray` 2025.11, `pandas` 2.2, `rioxarray` 0.16 and, for the figures, `matplotlib` 3.9 or later. The minimums that stood here before were too low. With an older `xarray`, the ET module stops with `Missing src_crs`, because `xr.where` drops the coordinate system of a grid; with an older `rioxarray`, a file cannot be cut to the area of a run. Both end with an error and give no result. `pip` updates these packages with the installation. `affine` and `pillow`, which came along with other packages, are named as dependencies. So is `dask`: `xarray` needs it to open yearly weather files together, when `pysweb ssebop-run --silo-dir` covers more than one calendar year.
+- **Python.** The tests run with Python 3.12 to 3.15 on Linux and with Python 3.12 on macOS. Windows has not been tested. From Python 3.14 on, the help of `python -m pysweb <command>` leaves out the name of the command in its first line; the help of `pysweb <command>` is complete.
+- **README.** The badges name the oldest version of Python and the conference paper. The badge of the test workflow is gone, because it turned red when GitHub had not started the job on macOS. The workflow runs on every push as before.
+- **Known point.** When the Python environment lies inside another Git repository, the records of a run name the commit of that repository as `git_revision`. The version and the checksum of the code are right.
+
 ## A released run computed again from its files — 2026-12-29
 
 No equation and no default changes.
@@ -231,7 +240,7 @@ No equation changes, and at this point a configuration that ran before gives the
 - Align component notation with the manuscript: `E_s`, `E_t`, `f_t`; use descriptive CLI/API options and prepared filenames.
 - Validate legacy input aliases and provenance, reject conflicting duplicates, and preserve numerical model behaviour.
 
-## 0.1.0 — 2026-09-12
+## Installable package — 2026-09-12
 
 - Aligned GitHub, local and Gadi development histories from the Gadi notebook improvements.
 - Added declared dependencies, installed CLIs, MIT licence, citation metadata, offline demo and CI.

@@ -8,7 +8,8 @@
 <p align="center">
   <a href="https://github.com/yuyi13"><img alt="RECAP: Model" src="docs/assets/recap/recap-model.svg"></a>
   <a href="https://github.com/yuyi13"><img alt="RECAP: Pipeline" src="docs/assets/recap/recap-pipeline.svg"></a>
-  <a href="https://github.com/yuyi13/PySWEB/actions/workflows/tests.yml"><img alt="Tests" src="https://github.com/yuyi13/PySWEB/actions/workflows/tests.yml/badge.svg"></a>
+  <a href="https://doi.org/10.48550/arXiv.2608.19930"><img alt="Conference paper: GRDC Grains Research Update 2026" src="https://img.shields.io/badge/conference-GRDC%202026-007945"></a>
+  <a href="https://www.python.org/"><img alt="Python: 3.12 or newer" src="https://img.shields.io/badge/python-3.12%2B-3776AB"></a>
   <a href="LICENSE"><img alt="Licence: MIT" src="https://img.shields.io/badge/licence-MIT-yellow"></a>
 </p>
 
@@ -73,7 +74,7 @@ python -m pip install ".[plot]"
 pysweb demo
 ```
 
-Python 3.12 or later is required. The demonstration needs no account and downloads nothing: it writes synthetic rain, ET and soil for a small grid, prepares them, runs the soil water balance for 14 days and checks that the water balance closes. Its files go to `outputs/demo/`, and the same run in Python is `pysweb.demo.run_demo()`.
+Python 3.12 or later is required, on Linux or macOS; Windows has not been tested. The demonstration needs no account and downloads nothing: it writes synthetic rain, ET and soil for a small grid, prepares them, runs the soil water balance for 14 days and checks that the water balance closes. Its files go to `outputs/demo/`, and the same run in Python is `pysweb.demo.run_demo()`.
 
 ### A year of the model
 
@@ -183,7 +184,7 @@ Clouds remove many Landsat scenes, so a run needs a rule for the days between us
 | Synthetic examples | Written by `pysweb demo` and the tutorials | MIT, with the code | Made on your machine |
 | Inputs of a run for a real place | Google Earth Engine, as listed in [`docs/data.md`](docs/data.md) | Those of their providers | Downloaded by the pipeline |
 
-The repository holds no observation data and no output files of the model. It has no release and no archive yet; a version with a DOI will accompany the model description.
+The repository holds no observation data and no output files of the model. It has no archive with a DOI yet; a version with a DOI will accompany the model description.
 
 ## Citation
 
