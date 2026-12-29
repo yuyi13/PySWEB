@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The README installs the package from PyPI and links its page there with a badge.
+
 ## 0.1.0 — 2026-12-29
 
 The first release. It holds the changes of all entries below. No equation and no default changes with this entry, and the files of `pysweb/` are the same as in the entry below. Copies taken from GitHub since 12 September 2026 carry the number 0.1.0 as well. The records of a run tell them apart by the checksum of the code (`code_sha256`), which begins with `fad589eebf44` for this version.

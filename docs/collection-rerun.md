@@ -22,7 +22,7 @@ The 4 files have to belong together. The command compares their sites, grids, la
 
 ## Check a release
 
-Install the package with its compiled solver (`python -m pip install ".[speed]"`). Then:
+Install the package with its compiled solver (`python -m pip install "pysweb[speed]"`). Then:
 
 ```bash
 pysweb collection-rerun \

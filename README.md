@@ -10,6 +10,7 @@
   <a href="https://github.com/yuyi13"><img alt="RECAP: Pipeline" src="docs/assets/recap/recap-pipeline.svg"></a>
   <a href="https://doi.org/10.48550/arXiv.2608.19930"><img alt="Conference paper: GRDC Grains Research Update 2026" src="https://img.shields.io/badge/conference-GRDC%202026-007945"></a>
   <a href="https://www.python.org/"><img alt="Python: 3.12 or newer" src="https://img.shields.io/badge/python-3.12%2B-3776AB"></a>
+  <a href="https://pypi.org/project/pysweb/"><img alt="Package: PyPI" src="https://img.shields.io/badge/package-PyPI-3775A9"></a>
   <a href="LICENSE"><img alt="Licence: MIT" src="https://img.shields.io/badge/licence-MIT-yellow"></a>
 </p>
 
@@ -65,12 +66,10 @@ A run for a real place draws on these public datasets, all through Google Earth 
 
 ## Quick start
 
-Clone the repository, install the package and run its demonstration:
+Install the package from [PyPI](https://pypi.org/project/pysweb/) and run its demonstration:
 
 ```bash
-git clone https://github.com/yuyi13/PySWEB.git
-cd PySWEB
-python -m pip install ".[plot]"
+python -m pip install "pysweb[plot]"
 pysweb demo
 ```
 
@@ -78,11 +77,15 @@ Python 3.12 or later is required, on Linux or macOS; Windows has not been tested
 
 ### A year of the model
 
-The first tutorial runs a synthetic year and draws the figure below:
+The repository holds the tutorials and the pipeline. In a clone, the first tutorial runs a synthetic year and draws the figure below:
 
 ```bash
+git clone https://github.com/yuyi13/PySWEB.git
+cd PySWEB
 python tutorials/01_run_the_model.py
 ```
+
+`python -m pip install ".[plot]"` in the clone installs the package as it stands there, which can be newer than the version on PyPI.
 
 The run needs 3 inputs on a grid: daily rain, the requested ET with its transpiration part, and the soil. In SWEB the requested ET comes from Landsat; in the tutorials it is synthetic, so that the soil water balance runs on its own:
 
