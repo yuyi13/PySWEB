@@ -58,8 +58,9 @@ def test_local_launcher_runs_the_package_of_its_checkout(tmp_path):
     )
 
     assert completed.returncode == 0, completed.stderr
-    # From Python 3.14 on, argparse names the module that was started and leaves out the command.
-    usage = "usage: pysweb site " if sys.version_info < (3, 14) else " -m pysweb "
+    # argparse of Python 3.14.0 to 3.14.6 names the module that was started and leaves out the command.
+    shortened = (3, 14) <= sys.version_info < (3, 14, 7)
+    usage = " -m pysweb " if shortened else "usage: pysweb site "
     assert usage in completed.stdout.splitlines()[0] and "--plan PLAN" in completed.stdout
     assert "OTHER" not in completed.stdout
 

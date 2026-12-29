@@ -38,8 +38,9 @@ def test_plot_help_exits_cleanly(command, tmp_path):
     )
 
     assert result.returncode == 0
-    # From Python 3.14 on, argparse names the module that was started and leaves out the command.
-    usage = f"usage: pysweb {command} " if sys.version_info < (3, 14) else " -m pysweb "
+    # argparse of Python 3.14.0 to 3.14.6 names the module that was started and leaves out the command.
+    shortened = (3, 14) <= sys.version_info < (3, 14, 7)
+    usage = " -m pysweb " if shortened else f"usage: pysweb {command} "
     assert usage in result.stdout.splitlines()[0]
     assert {"heatmap": "Plot daily fluxes", "time-series": "Plot time series"}[command] in result.stdout
     assert result.stderr == ""
