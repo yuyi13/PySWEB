@@ -55,6 +55,7 @@ pysweb collection-rerun \
 ```
 
 - **The name** is the one in the attribute `site` of the files. A record of another site is refused.
+- **The index** is stated in this example. With `--point <longitude> <latitude> --gee-project <project>` in its place, the command reads it from the Global Aridity Index, version 3, at the square that holds the station. The same station and index always give the same record, so its identifier can be compared with the attribute `sweb_reference_artifact_id` of a file.
 - **The settings of the files come first.** They are tried on 100 squares in every part of the grid. New files are written only if the settings give back the released values in every part, so a difference between the new and the released files comes from the bound. Where the new bound has the dry factor of the files, as in many humid places, the values have to stay on the whole grid, and only the header changes.
 - **Texts of the header.** A released file names the product behind its dry bound in texts such as `source` and `acknowledgement`. The command refuses to write a header that still names the former product, and it lists the attributes. `texts.json` holds their new texts as a JSON object, `{"source": "…", "acknowledgement": "…"}`, and the command takes them as they are; `null` removes an attribute. The settings, the site, the dry bound, the period and the checksums follow from the run, so they cannot be stated there.
 
@@ -86,7 +87,7 @@ The exit status is 0 for a run that passed, 1 when a check fails or an error sto
 
 ## Time and memory
 
-A site of 170 by 170 squares with 28 years needs about 8 minutes and 3.5 GB of memory with 1 worker, and about 4 minutes and 7.5 GB with 4 workers, estimated on a laptop (Apple M3 Pro) from one quarter of such a grid. For many sites, 1 worker for each and several sites side by side take the least memory. Without `numba`, the interpreted solver takes over, which is about 100 times slower.
+On a compute node with Linux, a site of 170 by 170 squares took 22 minutes and 4 GB of memory over 28 years with 1 worker, and 12 minutes and 3 GB over 12 years, while 6 other runs went on beside it. With 4 workers, the 28 years took 7 minutes. A laptop (Apple M3 Pro) needs about 8 minutes for 28 years with 1 worker, and about 4 minutes and 7.5 GB with 4, estimated from one quarter of such a grid. For many sites, 1 worker for each and several sites side by side take the least memory. Without `numba`, the interpreted solver takes over, which is about 100 times slower.
 
 ## From Python
 
