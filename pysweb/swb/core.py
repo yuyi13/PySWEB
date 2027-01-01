@@ -1,9 +1,9 @@
 """
 Script: core.py
 Objective: Provide reusable SWB forcing and soil-input helpers for package-owned run and calibration workflows.
-Author: Yi Yu (with assistance from Codex)
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-04-17
-Last updated: 2026-10-18
+Last updated: 2027-01-01
 Inputs: NetCDF forcing paths, soil-property NetCDF paths, and layer metadata or user-supplied layer depths.
 Outputs: Loaded xarray DataArrays, resolved soil-path mappings, numpy soil-property grids, and validation errors.
 Usage: import pysweb.swb.core
@@ -18,6 +18,7 @@ import numpy as np
 import xarray as xr
 import rioxarray  # Register CRS access for direct helper calls.
 from pysweb.contracts import layer_bottoms
+from pysweb.swb.formulation import TAU_DAYS
 
 SOIL_FILE_STEMS = {
     "porosity": "soil_porosity.nc",
@@ -161,6 +162,7 @@ def prepare_soil_property_grids(
     dry_reference_factor: float = 1.,
     wet_reference_factor: float = 1.,
     max_root_depth: float = 1000.,
+    supply_tau_days: float = TAU_DAYS,
 ) -> Dict[str, np.ndarray]:
     sample = soil_arrays["porosity"]
     if "layer" not in sample.dims:
@@ -198,7 +200,9 @@ def prepare_soil_property_grids(
         "drainage_upper_limit": np.full((lat_count, lon_count), drainage_upper_limit, dtype=float),
         "drainage_lower_limit": np.full((lat_count, lon_count), drainage_lower_limit, dtype=float),
     }
-    for key, value in dict(dry_reference_factor=dry_reference_factor, wet_reference_factor=wet_reference_factor, max_root_depth=max_root_depth).items():
+    # Every column takes the fixed factors, the root depth and the supply timescale of the run.
+    for key, value in dict(dry_reference_factor=dry_reference_factor, wet_reference_factor=wet_reference_factor, max_root_depth=max_root_depth,
+                           supply_tau_days=supply_tau_days).items():
         soil_grids[key] = np.full((lat_count, lon_count), value, dtype=float)
     return soil_grids
 

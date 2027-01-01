@@ -3,14 +3,16 @@ Script: formulation.py
 Objective: Define the versioned two-parameter SWB contract and reject incompatible calibrations.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-18
-Last updated: 2026-12-28
+Last updated: 2027-01-01
 Inputs: Fixed reference artifacts, model settings, calibration CSV files and site calibration records.
 Outputs: Validated fixed settings, artifact identities, fitted coefficients and site adjustments.
 Usage: import pysweb.swb.formulation
 Dependencies: numpy, pandas; pysweb
 """
+import argparse
 import hashlib
 import json
+import re
 from pathlib import Path
 
 import numpy as np
@@ -30,7 +32,8 @@ DEFAULT_ROOT_BETA = 0.96
 # Diffusivity scale (mm) of a run without a calibration: 1,000 mm up to v4. Under the upstream law the
 # calibration of values shared by all sites against station series (9 December 2026) selects 1,500 mm.
 DEFAULT_DIFF_FACTOR = 1500.0
-# Time scale of the supply limits on evaporation and root uptake (3 days up to v4).
+# Time scale of the supply limits on evaporation and root uptake (3 days up to v4). It is the default of the
+# setting supply_tau_days of a run, which takes whole days (supply_timescale).
 TAU_DAYS = 5.0
 # Diffusivity at a layer interface: "upstream" takes it from the layer the diffusive
 # flux leaves; "upper-layer" is the law of formulations up to v4, kept for comparison.
@@ -71,6 +74,16 @@ DIFFUSIVITY_SCALE_OPTIONS = ("fixed", "retention-curve")
 # of the reference run (the wilting point times the dry factor of the reference artifact in the upper layers).
 SITE_CALIBRATION_VERSION = "site-storage-bounds-v2"
 SITE_CALIBRATION_VERSIONS = ("site-storage-bounds-v1", SITE_CALIBRATION_VERSION)
+# A six-value site calibration (version 3) holds, for one site, the two storage bounds of a version-2 record and
+# four further values: the root distribution coefficient, the supply timescale in whole days, the diffusivity
+# length scale as a value in mm, which goes with the fixed scale, and the drainage slope. The gridded run and the
+# rerun of a collection apply it. Records of versions 1 and 2 are read as before.
+SITE_PARAMETERS_VERSION = "site-parameters-v3"
+SITE_PARAMETERS = ("root_beta", "supply_tau_days", "diff_factor", "drainage_slope")
+# The root distribution of the solver takes a coefficient in this range. A drainage slope lies between no gravity
+# drainage (0) and the conductivity of the lowest layer (1).
+ROOT_BETA_BOUNDS = (0.9, 0.995)
+DRAINAGE_SLOPE_BOUNDS = (0.0, 1.0)
 POROSITY_FACTOR_BOUNDS = (0.5, 2.0)
 EXTRACTION_FACTOR_BOUNDS = (0.0, 1.5)
 # An adjusted porosity stays this far above field capacity and below this ceiling.
@@ -165,9 +178,10 @@ def load_reference(path):
 
 
 def settings_identity(reference_file=None, *, max_root_depth=1000., drainage_slope=.5,
-                      drainage_upper_limit=25., drainage_lower_limit=0.):
+                      drainage_upper_limit=25., drainage_lower_limit=0., supply_tau_days=TAU_DAYS):
     reference = load_reference(reference_file)
-    return dict(formulation_version=FORMULATION_VERSION, tau_days=TAU_DAYS,
+    # The supply timescale of the run, in whole days; with the default the identity is the one it was.
+    return dict(formulation_version=FORMULATION_VERSION, tau_days=float(supply_timescale(supply_tau_days)),
                 interface_diffusivity=INTERFACE_DIFFUSIVITY,
                 extraction_threshold_profile=EXTRACTION_PROFILE,
                 physical_upper_bound="hydraulic_porosity",
@@ -245,6 +259,85 @@ def validate_column_options(porosity_factor=1., extraction_threshold_factor=1., 
         raise ValueError(f"diffusivity_scale must be one of {DIFFUSIVITY_SCALE_OPTIONS}")
 
 
+def supply_timescale(value):
+    """The supply timescale as a whole number of days of 1 or more; anything else is refused.
+
+    The setting counts days, so it may be written as 5 or as 5.0. A fraction, zero, a negative number, a value
+    that is no finite number, a truth value and a text are refused, and so is a number above 2**53, beyond which a
+    number with a decimal point cannot state every whole day.
+    """
+    whole = isinstance(value, (int, np.integer)) or (
+        isinstance(value, (float, np.floating)) and bool(np.isfinite(value)) and float(value).is_integer())
+    if isinstance(value, (bool, np.bool_)) or not whole or not 1 <= value <= 2 ** 53:
+        raise ValueError("supply_tau_days must be a whole number of days of 1 or more")
+    return int(value)
+
+
+def supply_timescale_option(text):
+    """The supply timescale as the value of an option on a command line: digits, with or without `.0` behind them."""
+    try:
+        if not re.fullmatch(r"[0-9]+(\.0*)?", text):
+            raise ValueError(text)
+        return supply_timescale(int(text.split(".")[0]))
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is no whole number of days of 1 or more") from None
+
+
+def _real(value):
+    """A number as a float. A truth value, a text, nothing and a whole number beyond the range of a float give NaN."""
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, float, np.integer, np.floating)):
+        return float("nan")
+    try:
+        return float(value)
+    except OverflowError:
+        return float("nan")
+
+
+def validate_site_parameters(root_beta, supply_tau_days, diff_factor, drainage_slope):
+    """Check the four further values of a six-value site calibration and return them.
+
+    The root coefficient lies in the range that the root distribution of the solver takes, the supply timescale is
+    a whole number of days of 1 or more, the diffusivity length lies above 0 mm, and the drainage slope lies between
+    0 (no gravity drainage) and 1.
+    """
+    beta, length, slope = (_real(value) for value in (root_beta, diff_factor, drainage_slope))
+    low, high = ROOT_BETA_BOUNDS
+    if not (np.isfinite(beta) and low <= beta <= high):
+        raise ValueError(f"root_beta must lie between {low} and {high}")
+    days = supply_timescale(supply_tau_days)
+    if not (np.isfinite(length) and length > 0):
+        raise ValueError("diff_factor must be a length above 0 mm")
+    low, high = DRAINAGE_SLOPE_BOUNDS
+    if not (np.isfinite(slope) and low <= slope <= high):
+        raise ValueError(f"drainage_slope must lie between {low:g} and {high:g}")
+    # A slope written as -0.0 is the slope 0: one value and one identity of the run.
+    return dict(root_beta=beta, supply_tau_days=days, diff_factor=length, drainage_slope=slope + 0.)
+
+
+def six_values(record):
+    """Whether a site calibration record, as load_site_calibration returns it, holds six values (version 3)."""
+    return record.get("schema_version") == SITE_PARAMETERS_VERSION
+
+
+def states_six_values(path):
+    """Whether a file states the version of a six-value site calibration record. A file that cannot be read states none."""
+    try:
+        content = json.loads(Path(path).read_text())
+    except (OSError, ValueError, TypeError):
+        return False
+    return isinstance(content, dict) and content.get("schema_version") == SITE_PARAMETERS_VERSION
+
+
+def six_values_elsewhere(where):
+    """The words with which a place that writes a default and a calibrated scenario side by side stops a six-value record.
+
+    Such a product states the settings of each scenario by a list of attributes without the drainage slope, and its
+    checks compare the two bounds of a record. The gridded run and the rerun of a collection apply six values.
+    """
+    return (f"{where} takes site calibration records of versions 1 and 2. A six-value record ({SITE_PARAMETERS_VERSION}) "
+            "is applied by `pysweb swb-run` and `pysweb collection-rerun`")
+
+
 def load_site_calibration(path):
     """Read a site calibration record: two storage bounds of one site, the base of its extraction threshold
     and the rule of its diffusivity scale.
@@ -258,10 +351,17 @@ def load_site_calibration(path):
     Further keys (the fitting period, the observations, the objective) are kept as provenance. An optional key
     precipitation (product, effective_rainfall) names the rain input of the fit, because a fitted bound belongs
     to the site under one rain input.
+
+    A version-3 record (SITE_PARAMETERS_VERSION) holds six values: the two factors with their base, as a
+    version-2 record, and root_beta, supply_tau_days (whole days), diff_factor (the diffusivity length in mm)
+    and drainage_slope. Its length goes with the fixed scale, so it states no diffusivity_scale or "fixed". The
+    four further values are returned with the others. A record of version 1 or 2 that states one of them is
+    refused, because the value would go unread.
     """
     record = json.loads(Path(path).read_text())
     version = record.get("schema_version")
-    if version not in SITE_CALIBRATION_VERSIONS or record.get("artifact_id") != canonical_id(record):
+    if (version not in (*SITE_CALIBRATION_VERSIONS, SITE_PARAMETERS_VERSION)
+            or record.get("artifact_id") != canonical_id(record)):
         raise ValueError("Incompatible or modified site calibration record")
     if record.get("formulation_version") != FORMULATION_VERSION:
         raise ValueError("Site calibration formulation version differs; fit the site again")
@@ -276,13 +376,34 @@ def load_site_calibration(path):
         base = record.get("extraction_threshold_base")
         if base not in EXTRACTION_THRESHOLD_OPTIONS:
             raise ValueError(f"extraction_threshold_base must be one of {EXTRACTION_THRESHOLD_OPTIONS}")
-    values = dict(porosity_factor=float(record["porosity_factor"]),
-                  extraction_threshold_factor=float(record["extraction_threshold_factor"]),
-                  diffusivity_scale=record["diffusivity_scale"])
+    further = {}
+    if version == SITE_PARAMETERS_VERSION:
+        # The length of a six-value record goes with the fixed scale; another stated scale would contradict it.
+        if record.get("diffusivity_scale", "fixed") != "fixed":
+            raise ValueError("A version-3 site calibration record states its diffusivity length in diff_factor, which "
+                             "goes with the fixed scale: leave diffusivity_scale out or state fixed")
+        numbers = ("porosity_factor", "extraction_threshold_factor", *SITE_PARAMETERS)
+        missing = [key for key in numbers
+                   if isinstance(record.get(key), bool) or not isinstance(record.get(key), (int, float))]
+        if missing:
+            raise ValueError("A version-3 site calibration record states each of its six values as a number; "
+                             f"without one: {', '.join(missing)}")
+        further = validate_site_parameters(**{key: record[key] for key in SITE_PARAMETERS})
+        scale, real = "fixed", _real
+    else:
+        # These versions hold two bounds, so one of the four further values would go unread.
+        stray = [key for key in SITE_PARAMETERS if key in record]
+        if stray:
+            raise ValueError(f"A site calibration record of {version} cannot state {', '.join(stray)}; "
+                             f"a record of {SITE_PARAMETERS_VERSION} holds these values")
+        scale, real = record["diffusivity_scale"], float
+    values = dict(porosity_factor=real(record["porosity_factor"]),
+                  extraction_threshold_factor=real(record["extraction_threshold_factor"]),
+                  diffusivity_scale=scale)
     validate_column_options(**values)
     # The rain input under which the site was fitted, when the record states it; the site workflow checks it.
     return dict(values, artifact_id=record["artifact_id"], site=record["site"], precipitation=record.get("precipitation"),
-                extraction_threshold_base=base, schema_version=version)
+                extraction_threshold_base=base, schema_version=version, **further)
 
 
 def load_calibration(path, reference_file=None, **fixed_settings):

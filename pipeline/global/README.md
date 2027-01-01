@@ -121,6 +121,7 @@ A table holds the values of the square that holds the point, under the names of 
 | `model.aridity_index` | The aridity index of the place, stated in place of the read from the Global Aridity Index; with the aridity rule only | Read from the product |
 | `model.reference_file` | A reference record with a dry factor of your own, in place of `model.dry_bound` | – |
 | `model.diff_factor`, `model.root_beta`, `model.max_root_depth` | Diffusivity scale in mm, root distribution coefficient, and root depth in mm | 1500, 0.96, 1000 |
+| `model.supply_tau_days` | Time scale of the supply limits on evaporation and root uptake, in whole days of 1 or more; the calibration and the run share it | 5 |
 | `ssebop.tcold_method` | How the ET module sets its cold reference | `"worldcover_fano"` |
 
 - **The start of a run.** Every column starts at field capacity. A run from 2013 treats the rest of 2013 as warm-up, and a calibration then scores from 1 January 2014. [`docs/multiyear-spinup.md`](../../docs/multiyear-spinup.md) describes repeated spin-up years, which are off by default.

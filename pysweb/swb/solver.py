@@ -3,7 +3,7 @@ Script: solver.py
 Objective: Solve daily soil-water balances and vertical redistribution for a layered soil column.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-04-17
-Last updated: 2026-12-19
+Last updated: 2027-01-01
 Inputs: Daily forcing, per-layer hydraulic properties, initial states, solver settings and optional site adjustments.
 Outputs: Layer moisture and final states, hydraulic coefficients, water-budget terms and quality flags.
 Usage: import pysweb.swb.solver
@@ -111,8 +111,9 @@ def _solve(precip_data, et_data, soil_properties, time, time_step=1.,
     upper = float(props.get("drainage_upper_limit", 25.))
     if props.get("drainage_lower_limit", 0.) != 0.:
         raise ValueError("A positive drainage floor violates the zero-water hydraulic limit")
-    # Tau and interface-law overrides are for sensitivity experiments and for
-    # reproducing earlier formulations, never optimizer parameters.
+    # The supply timescale is the setting supply_tau_days of a run (whole days, default TAU_DAYS); a six-value
+    # site calibration record may set it. The interface-law override is for sensitivity experiments and for
+    # reproducing earlier formulations, never an optimizer parameter.
     tau = float(props.get("supply_tau_days", TAU_DAYS))
     law = props.get("interface_diffusivity", INTERFACE_DIFFUSIVITY)
     if law not in INTERFACE_DIFFUSIVITY_OPTIONS:

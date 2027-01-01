@@ -1,9 +1,9 @@
 """
 Script: test_site_calibration_workflow.py
-Objective: Verify that a site calibration record (either threshold base, and the version-1 record), the wilting-point threshold base and the precipitation settings pass through the configuration, the native workflow, the site workflow identity and the rebuild of a package.
+Objective: Verify that a site calibration record (either threshold base, and the version-1 record), the wilting-point threshold base and the precipitation settings pass through the configuration, the native workflow, the site workflow identity and the rebuild of a package, and that a six-value record stops a workflow before any stage.
 Author: Yi Yu (with assistance from Claude)
 Created: 2026-12-19
-Last updated: 2026-12-21
+Last updated: 2027-01-01
 Inputs: Small synthetic UTM retrieval product, geographic rain and custom hydraulic data; the synthetic package of test_site_rebuild.
 Outputs: Pytest assertions.
 Usage: python -m pytest tests/workflows/test_site_calibration_workflow.py
@@ -340,6 +340,40 @@ def test_record_of_another_site_or_another_rain_input_stops_before_any_stage(tmp
     matching['config_values']['forcing']['precipitation']['effective_rainfall'] = 'smith1992'
     with pytest.raises(ValueError, match='another rain input'):
         science_identity(matching)
+
+
+def test_a_six_value_record_stops_a_workflow_before_any_stage(tmp_path):
+    """The product of a workflow holds a default and a calibrated scenario; six values go to the gridded run."""
+    from pysweb.swb.formulation import SITE_PARAMETERS_VERSION
+    six = dict(schema_version=SITE_PARAMETERS_VERSION, diffusivity_scale=None, root_beta=.93, supply_tau_days=7, diff_factor=2300.,
+               drainage_slope=.2)
+    package, plan, _ = write_package(tmp_path)
+    path, _ = site_record(tmp_path, name='six.json', **six)
+    changed = copy.deepcopy(plan)
+    changed['config_values']['model']['site_calibration_file'] = str(path)
+    with pytest.raises(ValueError, match='The station workflow takes site calibration records of versions 1 and 2. A six-value '
+                                         'record \\(site-parameters-v3\\) is applied by `pysweb swb-run` and `pysweb collection-rerun`'):
+        science_identity(changed)
+    # The same values in a record of version 2 are refused as stray values, and two bounds pass as before.
+    stray, _ = site_record(tmp_path, name='stray.json', drainage_slope=.2)
+    changed['config_values']['model']['site_calibration_file'] = str(stray)
+    with pytest.raises(ValueError, match='site-storage-bounds-v2 cannot state drainage_slope'):
+        science_identity(changed)
+    bounds, _ = site_record(tmp_path, name='bounds.json')
+    changed['config_values']['model']['site_calibration_file'] = str(bounds)
+    science_identity(changed)
+    # The configuration of a workflow refuses the record when it is read.
+    rain = '[forcing.precipitation]\nproduct = "gsmap-v8-gauge-adjusted"\neffective_rainfall = "none"'
+    with pytest.raises(ValueError, match='model.site_calibration_file of a workflow takes site calibration records of versions 1 and 2'):
+        load_config(write_toml(tmp_path, 'extraction_threshold = "wilting-point"\nsite_calibration_file = "six.json"', rain))
+    loaded = load_config(write_toml(tmp_path, 'extraction_threshold = "wilting-point"\nsite_calibration_file = "bounds.json"', rain))
+    assert loaded['model']['site_calibration_file'] == str(bounds.resolve())
+    # A run of the workflow that reaches its product refuses the record as well.
+    config, base = prepared(tmp_path / 'run')
+    config['model'].update(extraction_threshold='wilting-point', site_calibration_file=str(path))
+    with pytest.raises(ValueError, match='A product with a default and a calibrated scenario takes site calibration records of versions 1 and 2'):
+        run_config(config, stages=['preprocess', 'run'])
+    assert not (base / 'products/SWEB_RZSM.nc').exists()
 
 
 def test_site_product_validation_binds_the_record(tmp_path):

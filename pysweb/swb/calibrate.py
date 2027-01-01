@@ -4,7 +4,7 @@ Script: calibrate.py
 Objective: Calibrate domain SWB parameters against reference surface soil moisture.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-04-19
-Last updated: 2026-12-28
+Last updated: 2027-01-01
 Inputs: Forcing and soil NetCDFs, reference SSM, calibration dates, bounds and random seed.
 Outputs: A CSV of converged parameters and fit diagnostics, with a provenance manifest.
 Usage: pysweb swb-calibrate --help
@@ -32,8 +32,8 @@ from pysweb.components import (
 )
 
 from pysweb.swb.solver import soil_water_balance_1d
-from pysweb.swb.formulation import (DEFAULT_DIFF_FACTOR, DEFAULT_ROOT_BETA, PARAMETER_NAMES, settings_identity, reference_properties,
-    load_calibration, reject_legacy)
+from pysweb.swb.formulation import (DEFAULT_DIFF_FACTOR, DEFAULT_ROOT_BETA, PARAMETER_NAMES, TAU_DAYS, settings_identity,
+    reference_properties, load_calibration, reject_legacy, supply_timescale, supply_timescale_option)
 from pysweb.swb.core import ensure_matching_grid, infer_layer_bottoms
 from pysweb.contracts import geographic_weights, layer_bottoms
 from pysweb.io.provenance import input_manifest, atomic_json, save_output_manifest
@@ -442,6 +442,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-root-depth", type=float, default=1000., help="Fixed maximum root depth in mm.")
     parser.add_argument("--root-beta", type=float, default=DEFAULT_ROOT_BETA, help="Initial root_beta value for optimizer seeding.")
     parser.add_argument("--drainage-slope", type=float, default=0.5, help="Drainage slope parameter.")
+    parser.add_argument("--supply-tau-days", type=supply_timescale_option, default=int(TAU_DAYS),
+                        help="Time scale of the supply limits on evaporation and root uptake, in whole days (1 or more); held fixed in the fit.")
     parser.add_argument("--drainage-upper-limit", type=float, default=25.0, help="Upper limit for drainage (mm day-1).")
     parser.add_argument("--drainage-lower-limit", type=float, default=0.0, help="Lower limit for drainage (mm day-1).")
     parser.add_argument("--solver-backend", choices=["reference", "numba"], default="reference")
@@ -559,7 +561,9 @@ def calibrate_domain(*, benchmark_output=None, polish_file=None, **kwargs):
     """
     reject_legacy(kwargs)
     args = _namespace_from_kwargs(kwargs)
-    fixed_settings = {k: getattr(args, k) for k in ("max_root_depth", "drainage_slope", "drainage_upper_limit", "drainage_lower_limit")}
+    args.supply_tau_days = supply_timescale(args.supply_tau_days)
+    fixed_settings = {k: getattr(args, k) for k in ("max_root_depth", "drainage_slope", "drainage_upper_limit", "drainage_lower_limit",
+                                                    "supply_tau_days")}
     formulation = settings_identity(args.reference_file, **fixed_settings)
     for key, value in formulation.items():
         setattr(args, key, value)
@@ -787,7 +791,9 @@ def calibrate_domain(*, benchmark_output=None, polish_file=None, **kwargs):
     observation_context = _prepare_observation_context(
         effective_precip_vals, et_vals, transpiration_vals, reference_vals,
         soil_valid, cell_weights, args.spinup_days, args.solver_backend, args.objective)
-    observation_context["fixed_properties"] = {**reference_properties(args.reference_file), "max_root_depth": args.max_root_depth}
+    # The supply timescale is held fixed while the two coefficients are fitted.
+    observation_context["fixed_properties"] = {**reference_properties(args.reference_file), "max_root_depth": args.max_root_depth,
+                                               "supply_tau_days": float(args.supply_tau_days)}
     if args.spinup_source_years is not None:
         from pysweb.swb.spinup import source_block
         spinup = dict(enabled=True, source_years=args.spinup_source_years, repeats=args.spinup_repeats)

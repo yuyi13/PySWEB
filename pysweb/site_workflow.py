@@ -3,7 +3,7 @@ Script: site_workflow.py
 Objective: Compose resumable site stages around the maintained scientific APIs.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-23
-Last updated: 2026-12-28
+Last updated: 2027-01-01
 Inputs: Portable site JSON plan, scientific TOML, immutable inputs and observations.
 Outputs: Stage receipts, validated products, evaluation, figures and site manifests.
 Usage: pysweb site --plan site.json --stages compute
@@ -139,8 +139,11 @@ def site_calibration_record(plan):
     path = plan['config_values']['model'].get('site_calibration_file')
     if not path:
         return None
-    from pysweb.swb.formulation import load_site_calibration
+    from pysweb.swb.formulation import load_site_calibration, six_values, six_values_elsewhere
     record = load_site_calibration(path)
+    if six_values(record):
+        # The checks, the figures and the package of a station read the two bounds of a record.
+        raise ValueError(six_values_elsewhere('The station workflow'))
     if 'site_key' in plan and record['site'] != plan['site_key']:
         raise ValueError('The site calibration record belongs to another site')
     if record['precipitation'] is not None:

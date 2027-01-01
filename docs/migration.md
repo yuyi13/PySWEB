@@ -1,5 +1,16 @@
 # Migration to the maintained package
 
+## Six-value site calibration and the supply timescale (1 January 2027)
+
+Existing configurations, commands and site calibration records need no change and give the values they gave. The package code changes, so every stage receipt made under an earlier source is stale, and new records carry another checksum of the code.
+
+- **Supply timescale.** A run that should use another time scale of the supply limits than 5 days states it in whole days: `--supply-tau-days` of `pysweb swb-run` and `pysweb swb-calibrate`, or `supply_tau_days` under `[model]`. A calibration file made under 5 days is refused under another value, so fit again after changing it. Code that set `supply_tau_days` in the properties of a column and called the solver directly keeps working.
+- **Six values for one site.** Write a record with `schema_version = "site-parameters-v3"`, the keys of a version-2 record without `diffusivity_scale`, and `root_beta`, `supply_tau_days`, `diff_factor` and `drainage_slope`. `pysweb swb-run --site-calibration-file` and `pysweb collection-rerun --site-calibration-file` apply it. Leave the options of these 6 values out of the call, or give the values of the record: an option that states its default is a statement as well.
+- **Workflows keep 2 bounds.** The station workflow and `model.site_calibration_file` of a workflow take records of versions 1 and 2. For six values, run the default scenario with the workflow and apply the record with `pysweb swb-run` or, for the files of a collection, with `pysweb collection-rerun`.
+- **A record of version 1 or 2 with one of the 4 further keys** is refused. Remove the key, or write a six-value record.
+- **Files of a collection that were computed again with six values** name the version of their record in `sweb_site_calibration_version`, and their headers give the root coefficient, the timescale, the diffusivity length, the fixed scale and the drainage slope in the attributes that all files have. A rerun from the headers alone gives the files back. Release 0.1.0 refuses these files as files with a setting that it does not know, so compute them again with this version. They take a six-value record only.
+- **A header whose supply timescale is no whole number of days** is refused by `pysweb collection-rerun`. No released file states one.
+
 ## Defaults of 28 December 2026
 
 | Setting | Before | Now | To keep the former results |
