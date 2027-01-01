@@ -18,7 +18,6 @@ import pandas as pd
 import pytest
 import xarray as xr
 
-import pysweb
 from pysweb import cli
 from pysweb.swb import calibrate as calibrate_module
 from pysweb.swb.core import extract_soil_properties_for_cell, prepare_soil_property_grids
@@ -331,10 +330,12 @@ def test_the_fit_and_the_run_of_a_workflow_on_its_own_grid_share_the_timescale(m
     if stated:
         config["model"].update(supply_tau_days=7)
     calls = []
+    # The package as the workflow finds it now: the import tests load it anew, after this file was read.
+    swb = import_module("pysweb.swb")
     # Resolve lazy imports before patching: importing run also loads its sibling modules.
-    [getattr(pysweb.swb, name) for name in ("preprocess", "calibrate", "run")]
+    [getattr(swb, name) for name in ("preprocess", "calibrate", "run")]
     for name in ("preprocess", "calibrate", "run"):
-        monkeypatch.setattr(pysweb.swb, name, lambda _name=name, **kw: calls.append((_name, kw)))
+        monkeypatch.setattr(swb, name, lambda _name=name, **kw: calls.append((_name, kw)))
     run_config(config, stages=["preprocess", "calibrate", "run"])
     fit, final = (next(kw for name, kw in calls if name == wanted) for wanted in ("calibrate", "run"))
     if stated:
@@ -360,8 +361,10 @@ def test_the_stages_of_a_workflow_on_the_landsat_grid_share_the_timescale(monkey
         assert product.attrs["tau_days_default"] == product.attrs["tau_days_calibrated"] == 10.
     # The measurement of the speed of a fit takes the options of the fit.
     calls = []
-    getattr(pysweb.swb, "calibrate")
-    monkeypatch.setattr(pysweb.swb, "calibrate", lambda **kw: calls.append(kw))
+    # The package as the workflow finds it now, as above.
+    swb = import_module("pysweb.swb")
+    getattr(swb, "calibrate")
+    monkeypatch.setattr(swb, "calibrate", lambda **kw: calls.append(kw))
     run_config(configured(tmp_path), stages=["benchmark"])
     assert len(calls) == 1 and calls[0]["supply_tau_days"] == 10 and "benchmark_output" in calls[0]
     # A run that states another timescale refuses the fit of this one.
