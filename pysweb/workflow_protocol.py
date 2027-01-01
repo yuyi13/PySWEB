@@ -3,7 +3,7 @@ Script: workflow_protocol.py
 Objective: Connect configured support, initialization and evaluation gates to native runs.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-17
-Last updated: 2026-12-11
+Last updated: 2027-01-01
 Inputs: Native prepared directories, paired workflow paths and scientific protocol settings.
 Outputs: Frozen support, explicit initialization files, convergence receipts and evaluation.
 Usage: Internal orchestration for pysweb.workflow_native.
@@ -253,7 +253,7 @@ def calibration_identity(config, directory):
     reference = config.get("model", {}).get("reference_file")
     settings["formulation"] = settings_identity(reference, **{
         k: v for k, v in config.get("model", {}).items()
-        if k in ("max_root_depth", "drainage_slope", "drainage_upper_limit", "drainage_lower_limit")})
+        if k in ("max_root_depth", "drainage_slope", "drainage_upper_limit", "drainage_lower_limit", "supply_tau_days")})
     if reference:
         paths.append(Path(reference))
     return input_manifest(settings, paths)

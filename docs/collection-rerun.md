@@ -63,7 +63,7 @@ Some files ask for more:
 
 | Files | What they need |
 |---|---|
-| Site-calibrated mode (`mode = "calibrated"`) | Their site factors were fitted under the present dry bound and belong to it. A new bound goes in together with a new site calibration record (`--site-calibration-file`). This record names the new reference record and a fit with the daily rain as it is. If the period or the observations of the fit change, texts on the former fit are refused as well. The report repeats the rain product that the record names, for a comparison with the attribute `source` |
+| Site-calibrated mode (`mode = "calibrated"`) | Their site factors were fitted under the present dry bound and belong to it. A new bound goes in together with a new site calibration record (`--site-calibration-file`). This record names the new reference record and a fit with the daily rain as it is. If the period or the observations of the fit change, texts on the former fit are refused as well. The record holds 2 bounds (versions 1 and 2) or six values (`site-parameters-v3`): a six-value record also sets the root coefficient, the supply timescale in whole days, the diffusivity length with the fixed scale, and the drainage slope, and the new header states them in `sweb_root_beta`, `sweb_tau_days`, `sweb_diffusivity_factor`, `sweb_diffusivity_scale` and `sweb_drainage_slope`. The report repeats the rain product that the record names, for a comparison with the attribute `source` |
 | Files with a label of their dry bound (`variant`), in the header and in the file names | The label of the new bound, `--variant LABEL` |
 | Thresholds from the wilting point (`sweb_extraction_threshold = "wilting-point"`) | These runs have no dry factor, so they take no reference record |
 
@@ -72,7 +72,7 @@ Some files ask for more:
 | File | Content |
 |---|---|
 | `…_soil_moisture.nc`, `…_water_fluxes.nc` | The new values in the form of the released files: the same variables, days, grid, rounding and storage. The header holds the new settings, the identity of the record, the checksums of the 4 input files, and one more line in `history` |
-| `…_rerun.json`, or `…_check.json` with `--check-only` | Whether the run passed (`passed`) and why it did not (`problems`), the settings and records before and now, the comparison on the squares that were tried (`trial`), the change of every layer and flux over the whole grid (`change`), the largest error of the daily water balance, the numbers of squares that were solved, that lack soil or forcing, and that the solver refused, and the checksums of all files |
+| `…_rerun.json`, or `…_check.json` with `--check-only` | Whether the run passed (`passed`) and why it did not (`problems`), the settings and records before and now, every setting that changed (`settings_changed`), the comparison on the squares that were tried (`trial`), the change of every layer and flux over the whole grid (`change`), the largest error of the daily water balance, the numbers of squares that were solved, that lack soil or forcing, and that the solver refused, and the checksums of all files |
 
 New files receive their names after 4 checks:
 

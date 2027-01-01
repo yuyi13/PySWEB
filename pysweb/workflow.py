@@ -3,7 +3,7 @@ Script: workflow.py
 Objective: Run explicitly configured stages with shared paths and model settings.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-09-12
-Last updated: 2026-12-28
+Last updated: 2027-01-01
 Inputs: Study TOML configuration, requested stages and optional dry-run flag.
 Outputs: Resolved configuration and products from the selected model stages.
 Usage: pysweb workflow --config pipeline/global/workflow.toml --dry-run
@@ -143,6 +143,15 @@ def load_config(path):
         if config.get("model", {}).get(key):
             value = Path(config["model"][key]).expanduser()
             config["model"][key] = str(value if value.is_absolute() else (path.parent/value).resolve())
+    from pysweb.swb.formulation import six_values_elsewhere, states_six_values, supply_timescale
+    if config.get("model", {}).get("site_calibration_file") and states_six_values(config["model"]["site_calibration_file"]):
+        # Refused here, before any stage runs: the product of a workflow holds a default and a calibrated scenario.
+        raise ValueError(six_values_elsewhere("model.site_calibration_file of a workflow"))
+    if "supply_tau_days" in config.get("model", {}):
+        try:
+            config["model"]["supply_tau_days"] = supply_timescale(config["model"]["supply_tau_days"])
+        except ValueError as error:
+            raise ValueError("model.supply_tau_days is a whole number of days of 1 or more") from error
     from pysweb.swb.formulation import EXTRACTION_THRESHOLD_OPTIONS
     if config.get("model", {}).get("extraction_threshold", "reference") not in EXTRACTION_THRESHOLD_OPTIONS:
         raise ValueError(f"model.extraction_threshold must be one of {EXTRACTION_THRESHOLD_OPTIONS}")
@@ -208,6 +217,7 @@ def load_config(path):
         "drainage_slope",
         "drainage_upper_limit",
         "drainage_lower_limit",
+        "supply_tau_days",
         "use_ndvi_root_depth",
         "dtype",
         "skip_existing",
@@ -440,6 +450,7 @@ def run_config(config, stages=STAGES, *, dry_run=False):
             "drainage_slope",
             "drainage_upper_limit",
             "drainage_lower_limit",
+            "supply_tau_days",
             "use_ndvi_root_depth",
         ):
             if key in config.get("model", {}):

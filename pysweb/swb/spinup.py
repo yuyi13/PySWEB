@@ -1,9 +1,9 @@
 """
 Script: spinup.py
 Objective: Assemble development-only forcing cycles and verify initial-state convergence.
-Author: Yi Yu (with assistance from Codex)
+Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-17
-Last updated: 2026-10-21
+Last updated: 2027-01-01
 Inputs: Daily forcing calendars, development boundary, hydraulic properties and parameters.
 Outputs: Explicit cycle mappings and wet/dry differences on fixed admitted cells.
 Usage: from pysweb.swb.spinup import cycle_indices, verify_convergence
@@ -119,7 +119,7 @@ def verify_convergence(forcing, soil, mask, parameters, *, scoring_start,
     accepted, including days with no reference observation.
     """
     from pysweb.swb.calibrate import _extract_props_from_arrays
-    from pysweb.swb.formulation import reference_properties, reject_legacy, settings_identity
+    from pysweb.swb.formulation import TAU_DAYS, reference_properties, reject_legacy, settings_identity, supply_timescale
     reject_legacy(parameters)
     from pysweb.swb.solver import _resolve_sm_bounds, soil_water_balance_1d
     if solver_backend == "numba":
@@ -148,8 +148,10 @@ def verify_convergence(forcing, soil, mask, parameters, *, scoring_start,
     if len(spatial) != 2 or not bool(mask.any()):
         raise ValueError("Nonempty two-dimensional admitted mask required")
     options = dict(drainage_slope=.5, drainage_upper_limit=25., drainage_lower_limit=0.,
-                   use_ndvi_root_depth=False)
+                   use_ndvi_root_depth=False, supply_tau_days=TAU_DAYS)
     options.update(model_options or {})
+    # The test of the initial state takes the supply timescale of the run.
+    options["supply_tau_days"] = supply_timescale(options["supply_tau_days"])
     options["spinup"] = compact
     if options.get("nan_to_zero"):
         raise ValueError("Initialization cannot replace missing forcing with zero")
@@ -194,7 +196,7 @@ def verify_convergence(forcing, soil, mask, parameters, *, scoring_start,
             "Field-capacity starts with N versus 2N repeated years; does not establish independence from extreme initial states"),
         formulation=settings_identity(options.get("reference_file"),
             max_root_depth=options.get("max_root_depth", 1000.),
-            **{k: options[k] for k in ("drainage_slope", "drainage_upper_limit", "drainage_lower_limit")}),
+            **{k: options[k] for k in ("drainage_slope", "drainage_upper_limit", "drainage_lower_limit", "supply_tau_days")}),
         parameters=dict(parameters), failure_action="Extend development-only initialization and refit")
     if compact:
         record.update(repeated_source_block=compact_metadata,
@@ -214,6 +216,7 @@ def _initialize_convergence(context):
 
 def _convergence_cell(cell, context=None):
     from pysweb.swb.calibrate import _extract_props_from_arrays
+    from pysweb.swb.formulation import TAU_DAYS
     from pysweb.swb.solver import _resolve_sm_bounds, soil_water_balance_1d
     context = context if context is not None else _CONVERGENCE_CONTEXT
     values, soils, bottoms, ndvi, options, parameters, times, backend, references, mode, cycle_days = context
@@ -226,6 +229,7 @@ def _convergence_cell(cell, context=None):
         options["use_ndvi_root_depth"])
     props.update(references)
     props["max_root_depth"] = options.get("max_root_depth", 1000.)
+    props["supply_tau_days"] = float(options.get("supply_tau_days", TAU_DAYS))
     final = []
     initial_states = _resolve_sm_bounds(props) if mode == "wet_dry" else (None, None)
     for index, initial in enumerate(initial_states):

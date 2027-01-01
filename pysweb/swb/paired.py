@@ -3,7 +3,7 @@ Script: paired.py
 Objective: Run default and calibrated SWB and stream both scenarios into one NetCDF.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-17
-Last updated: 2026-12-19
+Last updated: 2027-01-01
 Inputs: Common prepared forcing/soil, optional calibrated scalars or a site calibration record, and run options.
 Outputs: Consolidated RZSM scenarios, shared auxiliaries, budgets and provenance.
 Usage: from pysweb.swb.paired import run_default_and_calibrated
@@ -170,6 +170,10 @@ def run_default_and_calibrated(*, output_dir, output_file='SWEB_RZSM.nc', calibr
     """
     if calibration_file and site_calibration_file:
         raise ValueError('Give either a calibration file or a site calibration record')
+    from pysweb.swb.formulation import six_values_elsewhere, states_six_values
+    if site_calibration_file and states_six_values(site_calibration_file):
+        # The product states the settings of each scenario without the drainage slope, so six values wait for the gridded run.
+        raise ValueError(six_values_elsewhere('A product with a default and a calibrated scenario'))
     output_dir = Path(output_dir)
     scenarios = {}
     options = dict(kwargs)

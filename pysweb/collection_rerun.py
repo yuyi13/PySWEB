@@ -3,8 +3,8 @@ Script: collection_rerun.py
 Objective: Compute the soil water balance of a released SWEB run again from the 4 files of the run (soil moisture, water fluxes, forcing, soil layers), with the settings in their headers or with another dry bound, and write new files of the same kind. The settings of the files are tried first: they have to give back the values of the files.
 Author: Yi Yu (with assistance from Claude)
 Created: 2026-12-29
-Last updated: 2026-12-29
-Inputs: The 4 files of one run of a SWEB data collection. Optional: a reference record with another dry bound (pysweb dry-bound), the site calibration record that belongs to it, a label for the new variant and a JSON file with texts for the headers.
+Last updated: 2027-01-01
+Inputs: The 4 files of one run of a SWEB data collection. Optional: a reference record with another dry bound (pysweb dry-bound), the site calibration record that belongs to it (two bounds, or six values), a label for the new variant and a JSON file with texts for the headers.
 Outputs: A soil moisture file and a water flux file with new values, and a report (JSON) with the settings, the comparison with the present files, the error of the daily water balance and the checksums of inputs and outputs. With --check-only the report alone.
 Usage: pysweb collection-rerun --soil-moisture FILE --water-fluxes FILE --forcing FILE --soil-layers FILE --output-dir FOLDER [--reference-file reference.json] [--workers 4]; from Python, pysweb.collection_rerun.rerun(...)
 Dependencies: numpy, netCDF4; numba for the compiled solver (pysweb[speed]); pysweb
@@ -30,7 +30,7 @@ import numpy as np
 
 from pysweb.io.collection import ADJUSTMENTS, FLUXES, FORCING, KINDS, SETTINGS, STATES, NewFile, RunFiles, attributes
 from pysweb.io.provenance import atomic_json, input_manifest, sha256
-from pysweb.swb.formulation import ARIDITY_REFERENCE_VERSION, load_reference, load_site_calibration
+from pysweb.swb.formulation import ARIDITY_REFERENCE_VERSION, SITE_PARAMETERS, load_reference, load_site_calibration, six_values
 
 REPORT_VERSION = "collection-rerun-v1"
 # Squares in every part of the grid on which the settings of the files are tried before other settings go in.
@@ -49,6 +49,10 @@ BLOCK_SQUARES = 16
 # Attributes that follow from the run and are not for the user to state.
 FIXED = ("Conventions", "site", "mode", "variant", "dry_bound", "run_start", "analysis_start", "history", "date_created", "grid_crs")
 FIXED_BEGINNINGS = ("sweb_", "sha256_", "time_coverage", "geospatial_", "station_")
+# How the history of a new file names the values of a six-value site calibration.
+SIX_VALUES = dict(porosity_factor="porosity factor {:g}", extraction_threshold_factor="threshold factor {:g}",
+                  root_beta="root coefficient {:g}", supply_tau_days="supply timescale {:g} days",
+                  diff_factor="diffusivity length {:g} mm", drainage_slope="drainage slope {:g}")
 
 
 def transpiration_share(ndvi):
@@ -228,7 +232,8 @@ def new_settings(files, reference_file=None, site_calibration_file=None):
 
     Without a record these are the settings of the files. A reference record brings its dry factor. The factors of
     a site calibration belong to the dry bound under which they were fitted, so calibrated files take a new dry
-    bound only together with a calibration record of their own.
+    bound only together with a calibration record of their own. A six-value record also sets the root coefficient,
+    the supply timescale, the diffusivity length, which goes with the fixed scale, and the drainage slope.
     """
     settings, header, record = dict(files.settings), {}, None
     present_id = files.header.get("sweb_reference_artifact_id")
@@ -272,6 +277,8 @@ def new_settings(files, reference_file=None, site_calibration_file=None):
             if fitted != (record["artifact_id"] if record else present_id):
                 raise ValueError("The site was fitted under another reference record than the one of this run")
         settings.update({key: fit[key] for key in ADJUSTMENTS})
+        if six_values(fit):
+            settings.update({key: float(fit[key]) for key in SITE_PARAMETERS})
         period, targets = account.get("fitted_on"), account.get("observations")
         header.update({ADJUSTMENTS[key][0]: fit[key] for key in ADJUSTMENTS},
                       sweb_site_calibration_id=fit["artifact_id"],
@@ -468,8 +475,12 @@ def rerun(*, soil_moisture, water_fluxes, forcing, soil_layers, output_dir, refe
         told = []
         if new_bound or not same:
             told.append(f"dry factor {settings['dry_reference_factor']:g} (before: {files.settings['dry_reference_factor']:g})")
-        if site_calibration_file is not None:
+        if site_calibration_file is not None and six_values(load_site_calibration(site_calibration_file)):
+            told.append("new site calibration of six values: " + ", ".join(words.format(settings[key]) for key, words in SIX_VALUES.items()))
+        elif site_calibration_file is not None:
             told.append("new site calibration")
+        # What the new run changes in the settings of the files.
+        moved = {key: dict(before=files.settings[key], now=value) for key, value in settings.items() if files.settings[key] != value}
         done = (f"{now:%Y-%m-%dT%H:%M:%SZ}: soil water balance computed again from the files of the run with pysweb collection-rerun, "
                 + (", ".join(told) or "settings unchanged"))
         former = former_words(files.header, changes, new_bound=new_bound, new_fit=site_calibration_file is not None)
@@ -481,7 +492,7 @@ def rerun(*, soil_moisture, water_fluxes, forcing, soil_layers, output_dir, refe
         report = dict(
             schema_version=REPORT_VERSION, fingerprint=manifest["fingerprint"], site=files.site, mode=files.mode,
             variant=variant or files.variant, created=f"{now:%Y-%m-%dT%H:%M:%SZ}", solver_backend=solver_backend,
-            settings=dict(present=files.settings, new=settings), settings_unchanged=same,
+            settings=dict(present=files.settings, new=settings), settings_unchanged=same, settings_changed=moved,
             records={when: {name: held.get(f"sweb_{name}_id") for name in ("reference_artifact", "site_calibration")}
                      for when, held in (("present", files.header), ("new", {**files.header, **changes}))},
             rain_of_the_site_calibration=None if site_calibration_file is None else read_object(site_calibration_file).get("precipitation"),
@@ -611,6 +622,7 @@ def describe(report):
     if report["records"]["new"] != report["records"]["present"] and report["settings_unchanged"]:
         lines.append("The new record holds the same factors: the values stay as they were and the headers name the new record")
     if not report["settings_unchanged"]:
+        lines += [f"{name}: {row['before']} before, {row['now']} now" for name, row in report.get("settings_changed", {}).items()]
         lines += [f"{name}: mean {row['present_mean']:.4f} before, {row['new_mean']:.4f} now" for name, row in report["change"].items()
                   if name != "valid_forcing"]
     return lines
@@ -628,7 +640,8 @@ def build_parser():
         parser.add_argument(f"--{kind.replace('_', '-')}", required=True, metavar="FILE", help=text)
     parser.add_argument("--output-dir", required=True, metavar="FOLDER", help="folder for the new files and the report")
     parser.add_argument("--reference-file", metavar="FILE", help="record of another dry bound, as `pysweb dry-bound` writes it")
-    parser.add_argument("--site-calibration-file", metavar="FILE", help="site calibration record, for files of the calibrated mode")
+    parser.add_argument("--site-calibration-file", metavar="FILE",
+                        help="site calibration record, for files of the calibrated mode: two bounds, or six values (version 3)")
     parser.add_argument("--variant", metavar="LABEL", help="label of the new dry bound, for files that carry one in their names")
     parser.add_argument("--attributes", metavar="FILE", dest="attributes_file",
                         help="JSON object with new texts for the headers, such as source and acknowledgement")

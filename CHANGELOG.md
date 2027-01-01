@@ -4,6 +4,17 @@
 
 - The README installs the package from PyPI and links its page there with a badge.
 
+### A site calibration of six values, and the supply timescale as a setting — 2027-01-01
+
+No equation changes. A run without the new setting and without a six-value record gives the values and the identity that it gave, and site calibration records of versions 1 and 2 are applied as before. The files of `pysweb/` change, so new records carry another checksum of the code than those of 0.1.0.
+
+- **Supply timescale.** `supply_tau_days` sets the time scale τ of the supply limits on evaporation and root uptake in whole days: `--supply-tau-days` of `pysweb swb-run` and `pysweb swb-calibrate`, and `model.supply_tau_days` of a workflow configuration. The default is 5 days, as before, and the least is 1 day; a fraction, zero and a text are refused. The value stands in the identity of a run and of a calibration file as `tau_days`, where the fixed 5 days stood, so a calibration file is accepted only under the timescale of its fit. `pysweb swb-calibrate` holds the timescale fixed and fits the diffusivity length and the root coefficient as before. The calibration, the measurement of its speed, the test of the initial state and the final run of a workflow share the value.
+- **Six-value site calibration record** (`site-parameters-v3`). A record may now hold six values of one site: the porosity factor and the extraction-threshold factor with its base, as a version-2 record, and the root distribution coefficient (`root_beta`, 0.9 to 0.995), the supply timescale (`supply_tau_days`, whole days of 1 or more), the diffusivity length in mm (`diff_factor`, above 0, with the fixed scale) and the drainage slope (`drainage_slope`, 0 to 1). `pysweb.swb.formulation.load_site_calibration` reads and checks it.
+- **`pysweb swb-run`** applies a six-value record to its run and states the six values, the fixed scale and the record in the header. A call that states another value for something the record sets is refused; an option at its default counts as not stated.
+- **`pysweb collection-rerun`** accepts a six-value record for files of the calibrated mode. The settings of the files are tried first, as before. The new headers state the six values in the attributes that the files already have, so release 0.1.0 can still read the new files, and the report lists every setting that changed (`settings_changed`).
+- **Workflows.** A product with a default and a calibrated scenario states the settings of each scenario without the drainage slope, and the checks of the station workflow compare the 2 bounds of a record. The station workflow, a workflow configuration and `run_default_and_calibrated` therefore refuse a six-value record with a message that names the 2 commands above.
+- **Records of versions 1 and 2** that state `root_beta`, `supply_tau_days`, `diff_factor` or `drainage_slope` are refused, because these versions hold 2 bounds and the value would go unread. No record written so far states one of them.
+
 ## 0.1.0 — 2026-12-29
 
 The first release. It holds the changes of all entries below. No equation and no default changes with this entry, and the files of `pysweb/` are the same as in the entry below. Copies taken from GitHub since 12 September 2026 carry the number 0.1.0 as well. The records of a run tell them apart by the checksum of the code (`code_sha256`), which begins with `fad589eebf44` for this version.

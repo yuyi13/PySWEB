@@ -115,7 +115,7 @@ An individual downstream stage verifies its complete prerequisite chain, includi
 
 The reuse of a download is keyed on the content of `pysweb/site_sources.py`. An edit to that file, a header line included, makes every station download its reference, weather and soil inputs again, so the file changes only with a change of the acquisition itself.
 
-Calibration against the reference surface soil moisture remains available through the [global workflow](../global/README.md). This workflow runs the default parameters, and a site calibration record (`model.site_calibration_file`) adds a second scenario that is fitted to the station record. [`docs/swb-formulation.md`](../../docs/swb-formulation.md#optional-site-adjustments) describes that record.
+Calibration against the reference surface soil moisture remains available through the [global workflow](../global/README.md). This workflow runs the default parameters, and a site calibration record (`model.site_calibration_file`) adds a second scenario that is fitted to the station record. [`docs/swb-formulation.md`](../../docs/swb-formulation.md#optional-site-adjustments) describes that record. The workflow takes records of 2 bounds (versions 1 and 2); a six-value record is applied by `pysweb swb-run` and `pysweb collection-rerun`.
 
 ## Merge existing scene catalogues
 

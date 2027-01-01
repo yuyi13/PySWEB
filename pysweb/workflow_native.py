@@ -3,7 +3,7 @@ Script: workflow_native.py
 Objective: Orchestrate native downloads, GSSM calibration and shared Landsat-grid products.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-10-17
-Last updated: 2026-12-28
+Last updated: 2027-01-01
 Inputs: Validated workflow configuration and selected execution stages.
 Outputs: Two final NetCDFs, coarse calibration inputs, parameters and grid checks.
 Usage: pysweb workflow --config pipeline/global/workflow.toml
@@ -601,7 +601,8 @@ def run_native(config, stages, dry_run=False):
         options = {key:value for key,value in calibration.items() if key not in {'enabled','start','end','serial_polish'}}
         options['objective'] = 'cell'
         options['spinup_days'] = max(int(options.get('spinup_days',0)),(pd.Timestamp(fit_start)-pd.Timestamp(start)).days)
-        for key in ('reference_file','max_root_depth','drainage_slope','drainage_upper_limit','drainage_lower_limit','use_ndvi_root_depth','ndvi_reference_end'):
+        for key in ('reference_file','max_root_depth','drainage_slope','drainage_upper_limit','drainage_lower_limit','supply_tau_days',
+                    'use_ndvi_root_depth','ndvi_reference_end'):
             if key in model:
                 options[key] = model[key]
         tag = f'{start.replace("-","")}_{fit_end.replace("-","")}'

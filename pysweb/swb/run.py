@@ -4,7 +4,7 @@ Script: run.py
 Objective: Run serial or parallel gridded SWB simulations using the shared soil-water solver.
 Author: Yi Yu (with assistance from Codex and Claude)
 Created: 2026-04-17
-Last updated: 2026-12-21
+Last updated: 2027-01-01
 Inputs: Forcing and soil NetCDFs, simulation dates, model settings and optional calibration or parameter files.
 Outputs: A NetCDF of soil moisture, final states, water budgets and quality flags, plus a provenance manifest.
 Usage: pysweb swb-run --help
@@ -41,13 +41,15 @@ from pysweb.swb.core import (
 )
 from pysweb.swb.solver import soil_water_balance_1d
 from pysweb.swb.formulation import (DEFAULT_DIFF_FACTOR, DEFAULT_ROOT_BETA, DIFFUSIVITY_SCALE_OPTIONS, EXTRACTION_THRESHOLD_OPTIONS,
-    budget_names, settings_identity, reference_properties, load_calibration, load_site_calibration, reject_legacy, retention_length,
-    validate_column_options)
+    SITE_PARAMETERS, TAU_DAYS, budget_names, settings_identity, reference_properties, load_calibration, load_site_calibration,
+    reject_legacy, retention_length, six_values, supply_timescale, supply_timescale_option, validate_column_options)
 from pysweb.contracts import daily_data
 from pysweb.io.provenance import input_manifest, atomic_netcdf, save_output_manifest, validate_existing_output
 
 
 _PROCESS_RUN_STATE: Dict[str, object] = {}
+# Settings of a run beside its two coefficients; they enter the identity of the run and of a calibration file.
+FIXED_SETTINGS = ("max_root_depth", "drainage_slope", "drainage_upper_limit", "drainage_lower_limit", "supply_tau_days")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -128,10 +130,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--extraction-threshold-factor", type=float, default=1., help="Site factor on the extraction threshold of every layer.")
     parser.add_argument("--diffusivity-scale", choices=DIFFUSIVITY_SCALE_OPTIONS, default="fixed",
                         help="Diffusivity scale: the scalar diff_factor, or the retention-curve length of each column.")
-    parser.add_argument("--site-calibration-file", help="JSON record of a site calibration (storage bounds and diffusivity rule); it sets the three options above and the base of the extraction threshold (the wilting point for a version-1 record).")
+    parser.add_argument("--site-calibration-file", help="JSON record of a site calibration (storage bounds and diffusivity rule); it sets the three options above and the base of the extraction threshold (the wilting point for a version-1 record). A six-value record (version 3) also sets the root coefficient, the supply timescale, the diffusivity length and the drainage slope, and a call that states other values for what the record sets is refused.")
     parser.add_argument("--max-root-depth", type=float, default=1000., help="Fixed maximum root depth in mm.")
     parser.add_argument("--root-beta", type=float, default=DEFAULT_ROOT_BETA, help="Root distribution beta parameter.")
     parser.add_argument("--drainage-slope", type=float, default=0.5, help="Drainage slope parameter.")
+    parser.add_argument("--supply-tau-days", type=supply_timescale_option, default=int(TAU_DAYS),
+                        help="Time scale of the supply limits on evaporation and root uptake, in whole days (1 or more).")
     parser.add_argument("--drainage-upper-limit", type=float, default=25.0, help="Upper limit for drainage (mm day-1).")
     parser.add_argument("--drainage-lower-limit", type=float, default=0.0, help="Lower limit for drainage (mm day-1).")
     parser.add_argument("--solver-backend", choices=["reference", "numba"], default="reference", help="Optional verified accelerator for the standard solver equations.")
@@ -401,7 +405,8 @@ def _run_model_for_lat_process(lat_idx: int) -> tuple[int, np.ndarray]:
 def run_swb_workflow(**workflow_kwargs) -> Path | None:
     reject_legacy(workflow_kwargs)
     args = _build_run_args(dict(workflow_kwargs))
-    fixed_settings = {k: getattr(args, k) for k in ("max_root_depth", "drainage_slope", "drainage_upper_limit", "drainage_lower_limit")}
+    args.supply_tau_days = supply_timescale(args.supply_tau_days)
+    fixed_settings = {k: getattr(args, k) for k in FIXED_SETTINGS}
     formulation = settings_identity(args.reference_file, **fixed_settings)
     for key, value in formulation.items():
         setattr(args, key, value)
@@ -417,11 +422,31 @@ def run_swb_workflow(**workflow_kwargs) -> Path | None:
         if args.calibration_file or args.param_grid:
             raise ValueError("A site calibration cannot be combined with a calibration file or a parameter grid")
         site_calibration = load_site_calibration(args.site_calibration_file)
-        # The record sets the bound factors, the diffusivity rule and the base of its thresholds, whatever the
-        # options of the call: a version-1 record starts from the wilting point, a version-2 record names its base.
-        for key in ("porosity_factor", "extraction_threshold_factor", "diffusivity_scale"):
-            setattr(args, key, site_calibration[key])
-        args.extraction_threshold = site_calibration["extraction_threshold_base"]
+        if six_values(site_calibration):
+            # A six-value record sets every parameter that it names. An option of the call that states another
+            # value contradicts the record and stops the run; an option at its default counts as not stated.
+            stated = {key: site_calibration[key] for key in ("porosity_factor", "extraction_threshold_factor",
+                                                             "diffusivity_scale", *SITE_PARAMETERS)}
+            stated["extraction_threshold"] = site_calibration["extraction_threshold_base"]
+            defaults = _parser_defaults()
+            contradicted = [key for key, value in stated.items()
+                            if getattr(args, key) != defaults[key] and getattr(args, key) != value]
+            if contradicted:
+                raise ValueError(f"The site calibration record sets {', '.join(contradicted)}, and the call states "
+                                 "other values: leave these options out or give the values of the record")
+            for key, value in stated.items():
+                setattr(args, key, value)
+            # The identity of the run follows the drainage slope and the supply timescale of the record.
+            fixed_settings = {k: getattr(args, k) for k in FIXED_SETTINGS}
+            formulation = settings_identity(args.reference_file, **fixed_settings)
+            for key, value in formulation.items():
+                setattr(args, key, value)
+        else:
+            # The record sets the bound factors, the diffusivity rule and the base of its thresholds, whatever the
+            # options of the call: a version-1 record starts from the wilting point, a version-2 record names its base.
+            for key in ("porosity_factor", "extraction_threshold_factor", "diffusivity_scale"):
+                setattr(args, key, site_calibration[key])
+            args.extraction_threshold = site_calibration["extraction_threshold_base"]
     validate_column_options(args.porosity_factor, args.extraction_threshold_factor, args.diffusivity_scale)
     if args.extraction_threshold not in EXTRACTION_THRESHOLD_OPTIONS:
         raise ValueError(f"extraction_threshold must be one of {EXTRACTION_THRESHOLD_OPTIONS}")
@@ -532,6 +557,7 @@ def run_swb_workflow(**workflow_kwargs) -> Path | None:
         drainage_slope = args.drainage_slope,
         drainage_upper_limit = args.drainage_upper_limit,
         drainage_lower_limit = args.drainage_lower_limit,
+        supply_tau_days = args.supply_tau_days,
         **threshold_factors,
         max_root_depth=args.max_root_depth,
     )
@@ -845,6 +871,9 @@ def run_swb_workflow(**workflow_kwargs) -> Path | None:
         attrs["site_calibration_id"] = site_calibration["artifact_id"]
         attrs["site_calibration_site"] = site_calibration["site"]
         attrs["site_calibration_source"] = str(Path(args.site_calibration_file).expanduser().resolve())
+        if six_values(site_calibration):
+            # The run took its six parameters from the record.
+            attrs["site_calibration_version"] = site_calibration["schema_version"]
     if args.diffusivity_scale == "retention-curve":
         # The length that each column used, from its mapped soil properties.
         capacity = soil_grids["wilting_point"] + soil_grids["available_water_capacity"]

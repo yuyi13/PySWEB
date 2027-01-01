@@ -1,9 +1,9 @@
 """
 Script: test_collection_rerun.py
-Objective: Verify the rerun of a released run from its files. With the settings of the files it gives back the files; with another dry bound or site calibration it gives the run of `pysweb swb-run` on the same inputs; files that do not belong together, wrong settings and unfinished work are found, and no file is then left.
+Objective: Verify the rerun of a released run from its files. With the settings of the files it gives back the files; with another dry bound or site calibration, of two bounds or of six values, it gives the run of `pysweb swb-run` on the same inputs; files that do not belong together, wrong settings and unfinished work are found, and no file is then left.
 Author: Yi Yu (with assistance from Claude)
 Created: 2026-12-29
-Last updated: 2026-12-29
+Last updated: 2027-01-01
 Inputs: Synthetic forcing and soil on a small grid. `pysweb swb-run` computes the runs, and this script packs them the way a SWEB data collection does.
 Outputs: Test assertions.
 Usage: python -m pytest tests/workflows/test_collection_rerun.py
@@ -216,6 +216,14 @@ def site_fit(path, reference=None, **changes):
     content["artifact_id"] = canonical_id(content)
     path.write_text(json.dumps(content))
     return path
+
+
+SIX = dict(root_beta=.93, supply_tau_days=7, diff_factor=2300., drainage_slope=.2)
+
+
+def six_fit(path, reference=None, **changes):
+    """A six-value site calibration record: the two factors, and the 4 further values of SIX."""
+    return site_fit(path, reference, **{**dict(schema_version="site-parameters-v3", diffusivity_scale="fixed", **SIX), **changes})
 
 
 def texts_file(folder, **more):
@@ -828,6 +836,14 @@ def test_files_that_do_not_belong_together_are_refused(runs, tmp_path, capsys, c
     ("calibrated", ("--site-calibration-file", "fit with a rain text"), "precipitation and reference of a site calibration record are JSON objects"),
     ("calibrated", ("--site-calibration-file", "fit without a reference"), "does not name the reference record under which the site was fitted"),
     ("calibrated", ("--site-calibration-file", "list"), "list.json does not hold a JSON object"),
+    ("default", ("--site-calibration-file", "six values"), "these hold the mode default"),
+    ("calibrated", ("--site-calibration-file", "six values with half a day"), "supply_tau_days must be a whole number of days of 1 or more"),
+    ("calibrated", ("--site-calibration-file", "six values with a curve"), "goes with the fixed scale"),
+    ("calibrated", ("--site-calibration-file", "six values without a slope"), "as a number; without one: drainage_slope"),
+    ("calibrated", ("--site-calibration-file", "two bounds with a slope"), "site-storage-bounds-v2 cannot state drainage_slope"),
+    ("calibrated", ("--site-calibration-file", "six values for the rule"), "under another reference record"),
+    ("calibrated", ("--site-calibration-file", "six values of another site"), "belongs to TEST_Other"),
+    ("wilting", ("--site-calibration-file", "six values"), "fitted on the reference base and the files start from the wilting-point base"),
 ])
 def test_requests_that_do_not_fit_the_files_are_refused(runs, tmp_path, capsys, kind, options, message):
     rule = dry_bound(tmp_path / "bound", .47)
@@ -840,7 +856,14 @@ def test_requests_that_do_not_fit_the_files_are_refused(runs, tmp_path, capsys, 
         "fit with another rain": site_fit(tmp_path / "rain_fit.json", present, precipitation=dict(effective_rainfall="usda-scs")),
         "fit with a rain product alone": site_fit(tmp_path / "product_fit.json", present, precipitation=dict(product="GSMaP")),
         "fit with a rain text": site_fit(tmp_path / "text_fit.json", present, precipitation="GSMaP"),
-        "fit without a reference": site_fit(tmp_path / "bare_fit.json")}
+        "fit without a reference": site_fit(tmp_path / "bare_fit.json"),
+        "six values": six_fit(tmp_path / "six.json", present),
+        "six values with half a day": six_fit(tmp_path / "half.json", present, supply_tau_days=2.5),
+        "six values with a curve": six_fit(tmp_path / "curve.json", present, diffusivity_scale="retention-curve"),
+        "six values without a slope": six_fit(tmp_path / "slope.json", present, drainage_slope=None),
+        "two bounds with a slope": site_fit(tmp_path / "stray.json", present, drainage_slope=0),
+        "six values for the rule": six_fit(tmp_path / "rule_six.json", json.loads(rule.read_text())["artifact_id"]),
+        "six values of another site": six_fit(tmp_path / "other_six.json", present, site="TEST_Other")}
     contents = {"forbidden": dict(sweb_root_beta=.95, site="other", source="fine", dry_bound="mine"), "list": ["source"],
                 "truth": dict(source=True), "large number": dict(version=2 ** 70), "path in a name": {"a/b": "text"}}
     for name, content in contents.items():
@@ -1100,3 +1123,139 @@ def test_stored_numbers_and_values_convert_exactly(tmp_path):
         for name in ("real", "no_fill", "odd", "shifted", "negative"):
             with pytest.raises(ValueError, match=f"{name} is not stored as whole numbers"):
                 collection.Scale.of(data[name])
+
+
+# A site calibration of six values.
+
+SIX_TEXT = "The six parameters of the site were fitted to station records of 2016-2025."
+SIX_WORDS = ("porosity factor 1.1, threshold factor 0.9, root coefficient 0.93, supply timescale 7 days, "
+             "diffusivity length 2300 mm, drainage slope 0.2")
+
+
+@pytest.fixture(scope="module")
+def six_run(runs, tmp_path_factory):
+    """The calibrated files under a new dry bound and a six-value record, and the run of the grid runner with these options."""
+    base = tmp_path_factory.mktemp("six")
+    files = runs["calibrated"]["files"]
+    reference = dry_bound(base / "bound", .47)
+    fit = six_fit(base / "six.json", json.loads(reference.read_text())["artifact_id"], porosity_factor=1.1,
+                  extraction_threshold_factor=.9, fitted_on=["2016-01-01", "2025-12-31"], observations=["station"])
+    # The options of the grid runner, stated one by one: the record is not read on this side.
+    expected = simulate(base / "independent", runs["forcing"], runs["soil"], reference_file=str(reference), porosity_factor=1.1,
+                        extraction_threshold_factor=.9, **SIX)
+    options = ("--reference-file", reference, "--variant", "ARIDITY", "--site-calibration-file", fit)
+    return dict(base=base, files=files, reference=reference, fit=fit, expected=expected, options=options)
+
+
+def test_six_values_go_in_with_their_dry_bound(runs, six_run, tmp_path, capsys):
+    files, expected, options = six_run["files"], six_run["expected"], six_run["options"]
+    # The six values are another run than the two factors of the present files under the new bound.
+    two = simulate(tmp_path / "two", runs["forcing"], runs["soil"], reference_file=str(six_run["reference"]), porosity_factor=1.1,
+                   extraction_threshold_factor=.9, diffusivity_scale="retention-curve")
+    assert (expected["rzsm"] != two["rzsm"]).mean() > .5 and (expected["drainage"] != two["drainage"]).mean() > .2
+    # The present comment tells of a fit to 2016-2020, and the new fit covers 2016 to 2025.
+    assert call(files, tmp_path / "new", *options, "--attributes", texts_file(tmp_path)) == 2
+    assert "would still name the former fit of the site in comment: give the new texts" in " ".join(capsys.readouterr().err.split())
+    assert call(files, tmp_path / "new", *options, "--attributes", texts_file(tmp_path, comment=SIX_TEXT)) == 0
+    told = capsys.readouterr().out
+    assert_output(tmp_path / "new", files, expected)
+    identity = json.loads(six_run["fit"].read_text())["artifact_id"]
+    for kind in ("soil_moisture", "water_fluxes"):
+        header = stored(next((tmp_path / "new").glob(f"*_{kind}.nc")))[0]
+        found = {key: header[f"sweb_{name}"] for key, name in dict(
+            root_beta="root_beta", supply_tau_days="tau_days", diff_factor="diffusivity_factor", drainage_slope="drainage_slope",
+            porosity_factor="porosity_factor", extraction_threshold_factor="extraction_threshold_factor",
+            diffusivity_scale="diffusivity_scale").items()}
+        assert found == dict(SIX, supply_tau_days=7., porosity_factor=1.1, extraction_threshold_factor=.9, diffusivity_scale="fixed")
+        assert all(type(value) is not bool for value in found.values())
+        assert header["sweb_site_calibration_id"] == identity and header["comment"] == SIX_TEXT
+        assert header["sweb_site_calibration_period"] == "2016-01-01 to 2025-12-31"
+        assert header["sweb_site_calibration_targets"] == "station" and header["variant"] == "ARIDITY"
+        assert header["history"].endswith(f"dry factor 0.85 (before: 0.65), new site calibration of six values: {SIX_WORDS}")
+        # The new files state no setting that release 0.1.0 does not know.
+        assert {key for key in header if key.startswith("sweb_")} == {key for key in stored(files[kind])[0] if key.startswith("sweb_")} | {
+            "sweb_aridity_index"}
+    report = report_of(tmp_path / "new")
+    assert report["passed"] and not report["settings_unchanged"] and report["trial"]["squares"] > 0
+    assert report["settings_changed"] == dict(
+        root_beta=dict(before=.96, now=.93), supply_tau_days=dict(before=5., now=7.), diff_factor=dict(before=1500., now=2300.),
+        drainage_slope=dict(before=.5, now=.2), dry_reference_factor=dict(before=.65, now=.85),
+        porosity_factor=dict(before=.97, now=1.1), extraction_threshold_factor=dict(before=.8, now=.9),
+        diffusivity_scale=dict(before="retention-curve", now="fixed"))
+    assert report["settings"]["new"]["supply_tau_days"] == 7. and report["settings"]["present"]["supply_tau_days"] == 5.
+    assert report["records"]["new"]["site_calibration"] == identity != report["records"]["present"]["site_calibration"]
+    for line in ("root_beta: 0.96 before, 0.93 now", "supply_tau_days: 5.0 before, 7.0 now", "diff_factor: 1500.0 before, 2300.0 now",
+                 "drainage_slope: 0.5 before, 0.2 now", "diffusivity_scale: retention-curve before, fixed now"):
+        assert line in told, line
+
+
+def test_files_of_six_values_are_given_back_from_their_headers(runs, six_run, tmp_path, capsys):
+    """The headers of the new files state all that the run needs: computed again alone, they give the files back."""
+    files, base = six_run["files"], six_run["base"]
+    assert call(files, base / "new", *six_run["options"], "--attributes", texts_file(tmp_path, comment=SIX_TEXT)) == 0
+    new = dict(files, **{kind: next((base / "new").glob(f"*_{kind}.nc")) for kind in ("soil_moisture", "water_fluxes")})
+    assert call(new, tmp_path / "again") == 0
+    assert_output(tmp_path / "again", new, six_run["expected"])
+    report = report_of(tmp_path / "again")
+    assert report["passed"] and report["settings_unchanged"] and report["settings_changed"] == {} and "trial" not in report
+    assert all(row["largest_difference"] == 0 for row in report["change"].values())
+    # The record of these files, given again, changes nothing, and a record with another value is another run.
+    capsys.readouterr()
+    assert call(new, tmp_path / "same", "--site-calibration-file", six_run["fit"]) == 0
+    assert_output(tmp_path / "same", new, six_run["expected"])
+    assert report_of(tmp_path / "same")["settings_unchanged"]
+    assert "holds the same factors" not in capsys.readouterr().out
+    for key, value in (("root_beta", .95), ("supply_tau_days", 2), ("diff_factor", 600.), ("drainage_slope", .45)):
+        other = six_fit(tmp_path / f"{key}.json", json.loads(six_run["reference"].read_text())["artifact_id"], porosity_factor=1.1,
+                        extraction_threshold_factor=.9, fitted_on=["2016-01-01", "2025-12-31"], observations=["station"], **{key: value})
+        assert call(new, tmp_path / key, "--site-calibration-file", other) == 0
+        report = report_of(tmp_path / key)
+        assert report["settings_changed"] == {key: dict(before=float(SIX[key]), now=float(value))}, key
+        wanted = simulate(tmp_path / f"{key}_independent", runs["forcing"], runs["soil"], reference_file=str(six_run["reference"]),
+                          porosity_factor=1.1, extraction_threshold_factor=.9, **dict(SIX, **{key: value}))
+        assert_output(tmp_path / key, new, wanted)
+        assert (wanted["rzsm"] != six_run["expected"]["rzsm"]).mean() > .05, key
+
+
+def test_a_record_may_close_the_drainage(runs, tmp_path):
+    """A drainage slope of 0 is a value of the record: the header states it and no water leaves at the bottom."""
+    files = runs["calibrated"]["files"]
+    fit = six_fit(tmp_path / "closed.json", "a" * 64, drainage_slope=0, supply_tau_days=1, fitted_on=["2016-01-01", "2020-12-31"],
+                  observations=["station"])
+    expected = simulate(tmp_path / "independent", runs["forcing"], runs["soil"], reference_file=str(dry_bound(tmp_path / "present", .43)),
+                        porosity_factor=.97, extraction_threshold_factor=.8, **dict(SIX, drainage_slope=0., supply_tau_days=1))
+    # The period and the targets are those of the present fit, so the present texts stay true.
+    assert call(files, tmp_path / "new", "--site-calibration-file", fit) == 0
+    assert_output(tmp_path / "new", files, expected)
+    header, variables = stored(tmp_path / "new" / files["water_fluxes"].name)
+    assert header["sweb_drainage_slope"] == 0. and header["sweb_tau_days"] == 1. and header["comment"] == FIT_TEXT
+    assert header["history"].endswith("root coefficient 0.93, supply timescale 1 days, diffusivity length 2300 mm, drainage slope 0")
+    drainage = variables["drainage"][-1]
+    assert (drainage[drainage != FILL["i4"]] == 0).all() and (runs["calibrated"]["output"]["drainage"] > 0).any()
+    report = report_of(tmp_path / "new")
+    assert report["settings_changed"]["drainage_slope"] == dict(before=.5, now=0.)
+    assert report["settings"]["new"]["drainage_slope"] == 0. and report["settings_changed"]["supply_tau_days"] == dict(before=5., now=1.)
+
+
+def test_six_values_from_the_wilting_point_need_no_reference_record(runs, tmp_path):
+    files = runs["wilting"]["files"]
+    fit = six_fit(tmp_path / "six.json", extraction_threshold_base="wilting-point", porosity_factor=1.03, observations=["station"])
+    expected = simulate(tmp_path / "independent", runs["forcing"], runs["soil"], extraction_threshold="wilting-point", porosity_factor=1.03,
+                        extraction_threshold_factor=.8, **SIX)
+    assert call(files, tmp_path / "new", "--site-calibration-file", fit) == 0
+    assert_output(tmp_path / "new", files, expected)
+    header = stored(tmp_path / "new" / files["soil_moisture"].name)[0]
+    assert header["dry_bound"] == "wilting point" and "sweb_reference_artifact_id" not in header
+    assert (header["sweb_root_beta"], header["sweb_tau_days"], header["sweb_diffusivity_factor"], header["sweb_drainage_slope"]) == (
+        .93, 7., 2300., .2)
+    assert header["history"].endswith("collection-rerun, dry factor 1 (before: 1), new site calibration of six values: porosity factor "
+                                      "1.03, threshold factor 0.8, root coefficient 0.93, supply timescale 7 days, diffusivity length "
+                                      "2300 mm, drainage slope 0.2")
+
+
+def test_the_compiled_solver_takes_six_values(runs, six_run, tmp_path):
+    pytest.importorskip("numba")
+    arguments = [part for kind in KINDS for part in (f"--{kind.replace('_', '-')}", str(six_run["files"][kind]))]
+    assert cli.main(["collection-rerun", *arguments, "--output-dir", str(tmp_path / "new"), "--solver-backend", "numba", "--workers", "2",
+                     *map(str, six_run["options"]), "--attributes", str(texts_file(tmp_path, comment=SIX_TEXT))]) == 0
+    assert_output(tmp_path / "new", six_run["files"], six_run["expected"])
