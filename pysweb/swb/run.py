@@ -16,6 +16,7 @@ import argparse
 import multiprocessing as mp
 import sys
 import types
+import warnings
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from importlib import import_module
 from pathlib import Path
@@ -130,7 +131,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--extraction-threshold-factor", type=float, default=1., help="Site factor on the extraction threshold of every layer.")
     parser.add_argument("--diffusivity-scale", choices=DIFFUSIVITY_SCALE_OPTIONS, default="fixed",
                         help="Diffusivity scale: the scalar diff_factor, or the retention-curve length of each column.")
-    parser.add_argument("--site-calibration-file", help="JSON record of a site calibration (storage bounds and diffusivity rule); it sets the three options above and the base of the extraction threshold (the wilting point for a version-1 record). A six-value record (version 3) also sets the root coefficient, the supply timescale, the diffusivity length and the drainage slope, and a call that states other values for what the record sets is refused.")
+    parser.add_argument("--site-calibration-file", help="JSON record of a site calibration (storage bounds and diffusivity rule); it sets the three options above and the base of the extraction threshold (the wilting point for a version-1 record). A six-value record (version 3) also sets the root coefficient, the supply timescale, the diffusivity length and the drainage slope, and a call that states another value for what the record sets is refused, also where it states the default.")
     parser.add_argument("--max-root-depth", type=float, default=1000., help="Fixed maximum root depth in mm.")
     parser.add_argument("--root-beta", type=float, default=DEFAULT_ROOT_BETA, help="Root distribution beta parameter.")
     parser.add_argument("--drainage-slope", type=float, default=0.5, help="Drainage slope parameter.")
@@ -404,7 +405,11 @@ def _run_model_for_lat_process(lat_idx: int) -> tuple[int, np.ndarray]:
 
 def run_swb_workflow(**workflow_kwargs) -> Path | None:
     reject_legacy(workflow_kwargs)
+    # The options that the call states itself: every argument of a call from Python, and on a command line the
+    # options that it names (stated_options). A six-value site calibration record is compared with these.
+    named = workflow_kwargs.pop("stated_options", None)
     args = _build_run_args(dict(workflow_kwargs))
+    stated = {key: getattr(args, key) for key in (workflow_kwargs if named is None else named) if hasattr(args, key)}
     args.supply_tau_days = supply_timescale(args.supply_tau_days)
     fixed_settings = {k: getattr(args, k) for k in FIXED_SETTINGS}
     formulation = settings_identity(args.reference_file, **fixed_settings)
@@ -423,18 +428,16 @@ def run_swb_workflow(**workflow_kwargs) -> Path | None:
             raise ValueError("A site calibration cannot be combined with a calibration file or a parameter grid")
         site_calibration = load_site_calibration(args.site_calibration_file)
         if six_values(site_calibration):
-            # A six-value record sets every parameter that it names. An option of the call that states another
-            # value contradicts the record and stops the run; an option at its default counts as not stated.
-            stated = {key: site_calibration[key] for key in ("porosity_factor", "extraction_threshold_factor",
+            # A six-value record sets every parameter that it names. An option that the call states with another
+            # value contradicts the record and stops the run, also where the call states the default of the option.
+            fitted = {key: site_calibration[key] for key in ("porosity_factor", "extraction_threshold_factor",
                                                              "diffusivity_scale", *SITE_PARAMETERS)}
-            stated["extraction_threshold"] = site_calibration["extraction_threshold_base"]
-            defaults = _parser_defaults()
-            contradicted = [key for key, value in stated.items()
-                            if getattr(args, key) != defaults[key] and getattr(args, key) != value]
+            fitted["extraction_threshold"] = site_calibration["extraction_threshold_base"]
+            contradicted = [key for key, value in fitted.items() if key in stated and stated[key] != value]
             if contradicted:
                 raise ValueError(f"The site calibration record sets {', '.join(contradicted)}, and the call states "
                                  "other values: leave these options out or give the values of the record")
-            for key, value in stated.items():
+            for key, value in fitted.items():
                 setattr(args, key, value)
             # The identity of the run follows the drainage slope and the supply timescale of the record.
             fixed_settings = {k: getattr(args, k) for k in FIXED_SETTINGS}
@@ -917,8 +920,19 @@ def run_swb_workflow(**workflow_kwargs) -> Path | None:
     return output_path
 
 
+def stated_options(argv=None):
+    """Names of the options that a command line names, as distinct from those that the parser fills with a default."""
+    parser = build_parser()
+    for action in parser._actions:
+        action.default = argparse.SUPPRESS
+    with warnings.catch_warnings():
+        # The first reading of the command line has already warned of a deprecated spelling.
+        warnings.simplefilter("ignore")
+        return sorted(vars(parser.parse_args(argv)))
+
+
 def main(argv=None):
-    run_swb_workflow(**vars(build_parser().parse_args(argv)))
+    run_swb_workflow(**vars(build_parser().parse_args(argv)), stated_options=stated_options(argv))
 
 
 class _CallableRunModule(types.ModuleType):

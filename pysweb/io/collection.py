@@ -3,7 +3,7 @@ Script: collection.py
 Objective: Read the 4 files of one run of a SWEB data collection (soil moisture, water fluxes, forcing, soil layers) with the settings of the run from their headers, and write new files of the same kind.
 Author: Yi Yu (with assistance from Claude)
 Created: 2026-12-29
-Last updated: 2026-12-29
+Last updated: 2027-01-01
 Inputs: NetCDF files of one site on one grid. Daily fields are stored as whole numbers with a scale factor; the settings of the run are the sweb_* attributes.
 Outputs: The settings, the days and the soil of the run, and the stored whole numbers of any part of the grid; new files with the dimensions, variables and storage of the files that they replace.
 Usage: from pysweb.io.collection import RunFiles, NewFile; pysweb collection-rerun uses both
@@ -22,7 +22,7 @@ import numpy as np
 import pandas as pd
 
 from pysweb.swb.formulation import (EXTRACTION_PROFILE, EXTRACTION_THRESHOLD_OPTIONS, FORMULATION_VERSION,
-                                    validate_column_options)
+                                    SITE_PARAMETERS_VERSION, supply_timescale, validate_column_options)
 
 KINDS = ("soil_moisture", "water_fluxes", "forcing", "soil_layers")
 FORCING = ("precipitation", "requested_et", "ndvi")
@@ -60,7 +60,9 @@ SHARED = {"sweb_formulation_version": FORMULATION_VERSION, "sweb_extraction_thre
 # not know, and a run that leaves it out would be another run.
 ORIGINS = ("sweb_code_sha256", "sweb_extraction_threshold", "sweb_effective_rainfall_method",
            "sweb_reference_artifact_id", "sweb_aridity_index", "sweb_site_calibration_id",
-           "sweb_site_calibration_period", "sweb_site_calibration_targets")
+           "sweb_site_calibration_period", "sweb_site_calibration_targets", "sweb_site_calibration_version")
+# Files whose site calibration holds six values name the version of its record; other files state no version.
+SIX_VALUES = "sweb_site_calibration_version"
 # Rain enters the balance as it is; under another rule the rain of the balance is no variable of the files.
 DAILY_RAIN = "none: equal to the daily precipitation"
 # Days that are read at a time when a new file is checked.
@@ -261,6 +263,16 @@ def read_settings(header, name="The file"):
     settings.update({key: type(neutral)(header.get(stored, neutral)) for key, (stored, neutral) in ADJUSTMENTS.items()})
     if not all(np.isfinite(value) for value in settings.values() if isinstance(value, float)):
         raise ValueError(f"{name} states a setting that is no finite number")
+    try:
+        supply_timescale(settings["supply_tau_days"])
+    except ValueError:
+        raise ValueError(f"{name} states a supply timescale that is no whole number of days of 1 or more "
+                         f"({SETTINGS['supply_tau_days']} = {settings['supply_tau_days']:g})") from None
+    if SIX_VALUES in header and (header[SIX_VALUES] != SITE_PARAMETERS_VERSION or settings["diffusivity_scale"] != "fixed"
+                                 or "sweb_site_calibration_id" not in header):
+        raise ValueError(f"{name} names a site calibration of six values ({SIX_VALUES} = {header[SIX_VALUES]}) that does not "
+                         f"go with the rest of its header: this version of PySWEB knows {SITE_PARAMETERS_VERSION}, with the "
+                         "fixed diffusivity scale and the identity of the record")
     validate_column_options(*(settings[key] for key in ADJUSTMENTS))
     if base == "wilting-point" and settings["dry_reference_factor"] != 1.:
         raise ValueError(f"{name} starts from the wilting point and still states a dry factor")

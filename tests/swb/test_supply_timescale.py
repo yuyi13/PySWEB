@@ -22,7 +22,8 @@ import pysweb
 from pysweb import cli
 from pysweb.swb import calibrate as calibrate_module
 from pysweb.swb.core import extract_soil_properties_for_cell, prepare_soil_property_grids
-from pysweb.swb.formulation import TAU_DAYS, load_calibration, settings_identity, supply_timescale
+from pysweb.swb.formulation import (TAU_DAYS, load_calibration, settings_identity, supply_timescale,
+    supply_timescale_option)
 from pysweb.swb.solver import soil_water_balance_1d
 from pysweb.swb.spinup import verify_convergence
 from pysweb.workflow import load_config, run_config
@@ -41,17 +42,32 @@ def solver_of(backend):
     return import_module("pysweb.swb.accelerated").soil_water_balance_1d
 
 
-@pytest.mark.parametrize("value,days", [(5, 5), (5.0, 5), (1, 1), (30, 30), (np.int64(12), 12), (np.float32(3.), 3)])
+@pytest.mark.parametrize("value,days", [(5, 5), (5.0, 5), (1, 1), (30, 30), (np.int64(12), 12), (np.float32(3.), 3),
+                                        (2 ** 53, 2 ** 53), (float(2 ** 53), 2 ** 53), (2 ** 53 - 1, 2 ** 53 - 1)])
 def test_a_whole_number_of_days_is_taken(value, days):
     found = supply_timescale(value)
     assert found == days and type(found) is int
 
 
 @pytest.mark.parametrize("value", [0, -3, .5, 2.5, 4.999999, float("nan"), float("inf"), True, False, np.True_, "5", None,
-                                   [5], 10 ** 400])
+                                   [5], 10 ** 400, 2 ** 53 + 1, float(2 ** 54), 1e300, -0.0, np.float64("nan")])
 def test_anything_but_whole_days_is_refused(value):
+    # Beyond 2**53 a number with a decimal point no longer states every whole day, so the range ends there.
     with pytest.raises(ValueError, match="supply_tau_days must be a whole number of days of 1 or more"):
         supply_timescale(value)
+
+
+@pytest.mark.parametrize("text,days", [("5", 5), ("5.0", 5), ("5.", 5), ("007", 7), ("12", 12), ("365", 365)])
+def test_an_option_takes_digits(text, days):
+    found = supply_timescale_option(text)
+    assert found == days and type(found) is int
+
+
+@pytest.mark.parametrize("text", ["5_0", "\u0665", "1e1", "+5", " 5", "5 ", "5.5", "", ".", "0", "0.0", "-1", "nan", "inf", "days",
+                                  "9007199254740993", "5,0"])
+def test_an_option_takes_nothing_but_digits(text):
+    with pytest.raises(import_module("argparse").ArgumentTypeError, match="is no whole number of days of 1 or more"):
+        supply_timescale_option(text)
 
 
 def test_the_default_identity_is_the_one_before_the_setting():
@@ -133,6 +149,12 @@ def test_the_run_takes_the_timescale_and_records_it(tmp_path, capsys):
     reference, inputs, arguments = demo_inputs(tmp_path)
     again = runner.run_swb_workflow(**arguments, output_dir=str(tmp_path / "again"))
     five = runner.run_swb_workflow(**arguments, output_dir=str(tmp_path / "five"), supply_tau_days=5)
+    # 5.0 days are the 5 days of the default: the run records the whole number, so both have one identity.
+    written = runner.run_swb_workflow(**arguments, output_dir=str(tmp_path / "five"), supply_tau_days=5.0, output_file="again.nc")
+    records = [json.loads(import_module("pathlib").Path(f"{path}.manifest.json").read_text())["config"] for path in (five, written)]
+    assert all(record["supply_tau_days"] == 5 and type(record["supply_tau_days"]) is int for record in records)
+    assert {key: value for key, value in records[0].items() if key != "output_file"} == {
+        key: value for key, value in records[1].items() if key != "output_file"}
     # The soil of the demo stays wet, so only a long timescale lets the supply limit its evaporation.
     slow = runner.run_swb_workflow(**arguments, output_dir=str(tmp_path / "slow"), supply_tau_days=365)
     options = [part for key, value in arguments.items() for part in (f"--{key.replace('_', '-')}", str(value))]
@@ -222,6 +244,30 @@ def test_the_fit_holds_the_timescale_and_its_file_states_it(monkeypatch, tmp_pat
             calibrate_module.calibrate_domain(**arguments, output=str(tmp_path / "refused.csv"), supply_tau_days=value)
     parser = calibrate_module.build_parser()
     assert parser.get_default("supply_tau_days") == 5 and type(parser.get_default("supply_tau_days")) is int
+
+
+def test_a_separate_polish_takes_the_timescale_of_its_fit(monkeypatch, tmp_path):
+    """A fit that is polished in a second call reads its own file, which it accepts only under its timescale."""
+    arguments, seen = calibration_inputs(monkeypatch, tmp_path)
+    options = dict(no_polish=True, supply_tau_days=7)
+    calibrate_module.calibrate_domain(**arguments, output=str(tmp_path / "de.csv"), **options)
+    del seen[:]
+    calibrate_module.calibrate_domain(**arguments, output=str(tmp_path / "polished.csv"), polish_file=tmp_path / "de.csv", **options)
+    assert seen and all(properties["supply_tau_days"] == 7. for properties in seen)
+    assert float(pd.read_csv(tmp_path / "polished.csv").tau_days.iloc[0]) == 7.
+    with pytest.raises(ValueError, match="Serial polishing inputs, settings, software or DE output changed"):
+        calibrate_module.calibrate_domain(**arguments, output=str(tmp_path / "other.csv"), polish_file=tmp_path / "de.csv",
+                                          no_polish=True, supply_tau_days=5)
+
+
+def test_the_acceptance_of_a_fit_states_the_timescale(monkeypatch, tmp_path):
+    protocol = import_module("pysweb.workflow_protocol")
+    monkeypatch.setattr(protocol, "input_manifest", lambda settings, paths: settings)
+    plain = dict(run=dict(name="site", workers=1), model={})
+    assert protocol.calibration_identity(plain, tmp_path)["formulation"] == settings_identity()
+    stated = dict(plain, model=dict(supply_tau_days=7, drainage_slope=.2))
+    assert protocol.calibration_identity(stated, tmp_path)["formulation"] == settings_identity(supply_tau_days=7, drainage_slope=.2)
+    assert protocol.calibration_identity(stated, tmp_path)["formulation"]["tau_days"] == 7.
 
 
 def test_the_objective_of_a_fit_takes_the_fixed_timescale():

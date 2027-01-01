@@ -524,6 +524,8 @@ def test_a_new_site_calibration_goes_in_with_its_dry_bound(runs, tmp_path, capsy
     assert header["sweb_site_calibration_period"] == "2017-01-01 to 2021-12-31"
     assert header["sweb_site_calibration_targets"] == "station; network"
     assert header["history"].endswith("dry factor 0.85 (before: 0.65), new site calibration")
+    # Files of 2 bounds name no version of their record.
+    assert "sweb_site_calibration_version" not in header
     # A record that states no period and no targets leaves none of the former fit behind.
     bare = site_fit(tmp_path / "bare.json", json.loads(reference.read_text())["artifact_id"], fitted_on=None, observations=None)
     with collection.RunFiles(**files) as opened:
@@ -633,7 +635,7 @@ def test_files_without_a_square_to_compare_do_not_pass(runs, tmp_path):
 
 @pytest.mark.parametrize("kind,setting,value", [
     ("default", "sweb_dry_reference_factor", .66), ("default", "sweb_root_beta", .955), ("default", "sweb_max_root_depth_mm", 800.),
-    ("default", "sweb_tau_days", 4.8), ("default", "sweb_diffusivity_factor", 1400.), ("default", "sweb_drainage_slope", .45),
+    ("default", "sweb_tau_days", 4.), ("default", "sweb_diffusivity_factor", 1400.), ("default", "sweb_drainage_slope", .45),
     ("default", "sweb_drainage_upper_limit", 1.), ("calibrated", "sweb_porosity_factor", .98),
     ("calibrated", "sweb_extraction_threshold_factor", .82), ("calibrated", "sweb_diffusivity_scale", "fixed"),
 ])
@@ -1172,9 +1174,10 @@ def test_six_values_go_in_with_their_dry_bound(runs, six_run, tmp_path, capsys):
         assert header["sweb_site_calibration_period"] == "2016-01-01 to 2025-12-31"
         assert header["sweb_site_calibration_targets"] == "station" and header["variant"] == "ARIDITY"
         assert header["history"].endswith(f"dry factor 0.85 (before: 0.65), new site calibration of six values: {SIX_WORDS}")
-        # The new files state no setting that release 0.1.0 does not know.
+        # The files name the version of their record, by which a later run knows that they hold six values.
+        assert header["sweb_site_calibration_version"] == "site-parameters-v3"
         assert {key for key in header if key.startswith("sweb_")} == {key for key in stored(files[kind])[0] if key.startswith("sweb_")} | {
-            "sweb_aridity_index"}
+            "sweb_aridity_index", "sweb_site_calibration_version"}
     report = report_of(tmp_path / "new")
     assert report["passed"] and not report["settings_unchanged"] and report["trial"]["squares"] > 0
     assert report["settings_changed"] == dict(
@@ -1205,6 +1208,24 @@ def test_files_of_six_values_are_given_back_from_their_headers(runs, six_run, tm
     assert_output(tmp_path / "same", new, six_run["expected"])
     assert report_of(tmp_path / "same")["settings_unchanged"]
     assert "holds the same factors" not in capsys.readouterr().out
+    # A record of 2 bounds would act beside the 4 further values of the former fit, so it is refused.
+    identity = json.loads(six_run["reference"].read_text())["artifact_id"]
+    assert call(new, tmp_path / "two", "--site-calibration-file", site_fit(tmp_path / "two.json", identity)) == 2
+    assert "These files hold a site calibration of six values. A record of 2 bounds states no root coefficient" in " ".join(
+        capsys.readouterr().err.split())
+    assert not (tmp_path / "two").exists()
+    # The version that the files name has to go with the rest of their header.
+    for number, (name, value, message) in enumerate([
+            ("sweb_site_calibration_version", "site-parameters-v4", "names a site calibration of six values"),
+            ("sweb_diffusivity_scale", "retention-curve", "names a site calibration of six values"),
+            ("sweb_site_calibration_id", None, "names a site calibration of six values"),
+            ("sweb_tau_days", 2.5, "states a supply timescale that is no whole number of days of 1 or more (sweb_tau_days = 2.5)"),
+            ("sweb_tau_days", 0., "states a supply timescale that is no whole number of days of 1 or more (sweb_tau_days = 0)"),
+            ("sweb_tau_days", -5., "states a supply timescale that is no whole number of days")]):
+        strange = both(name, value)(tmp_path / f"strange{number}", new)
+        assert call(strange, tmp_path / f"refused{number}", "--check-only") == 2
+        assert message in " ".join(capsys.readouterr().err.split()), name
+        assert not (tmp_path / f"refused{number}").exists()
     for key, value in (("root_beta", .95), ("supply_tau_days", 2), ("diff_factor", 600.), ("drainage_slope", .45)):
         other = six_fit(tmp_path / f"{key}.json", json.loads(six_run["reference"].read_text())["artifact_id"], porosity_factor=1.1,
                         extraction_threshold_factor=.9, fitted_on=["2016-01-01", "2025-12-31"], observations=["station"], **{key: value})

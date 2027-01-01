@@ -28,7 +28,7 @@ from pathlib import Path
 
 import numpy as np
 
-from pysweb.io.collection import ADJUSTMENTS, FLUXES, FORCING, KINDS, SETTINGS, STATES, NewFile, RunFiles, attributes
+from pysweb.io.collection import ADJUSTMENTS, FLUXES, FORCING, KINDS, SETTINGS, SIX_VALUES, STATES, NewFile, RunFiles, attributes
 from pysweb.io.provenance import atomic_json, input_manifest, sha256
 from pysweb.swb.formulation import ARIDITY_REFERENCE_VERSION, SITE_PARAMETERS, load_reference, load_site_calibration, six_values
 
@@ -50,9 +50,9 @@ BLOCK_SQUARES = 16
 FIXED = ("Conventions", "site", "mode", "variant", "dry_bound", "run_start", "analysis_start", "history", "date_created", "grid_crs")
 FIXED_BEGINNINGS = ("sweb_", "sha256_", "time_coverage", "geospatial_", "station_")
 # How the history of a new file names the values of a six-value site calibration.
-SIX_VALUES = dict(porosity_factor="porosity factor {:g}", extraction_threshold_factor="threshold factor {:g}",
-                  root_beta="root coefficient {:g}", supply_tau_days="supply timescale {:g} days",
-                  diff_factor="diffusivity length {:g} mm", drainage_slope="drainage slope {:g}")
+SIX_WORDS = dict(porosity_factor="porosity factor {:g}", extraction_threshold_factor="threshold factor {:g}",
+                 root_beta="root coefficient {:g}", supply_tau_days="supply timescale {:g} days",
+                 diff_factor="diffusivity length {:g} mm", drainage_slope="drainage slope {:g}")
 
 
 def transpiration_share(ndvi):
@@ -263,6 +263,11 @@ def new_settings(files, reference_file=None, site_calibration_file=None):
             raise ValueError("The parts precipitation and reference of a site calibration record are JSON objects")
         if fit["site"] != files.site:
             raise ValueError(f"The site calibration record belongs to {fit['site']} and the files to {files.site}")
+        if SIX_VALUES in files.header and not six_values(fit):
+            # The 2 factors of such a record would act beside the 4 further values of the former fit.
+            raise ValueError("These files hold a site calibration of six values. A record of 2 bounds states no root coefficient, "
+                             "supply timescale, diffusivity length and drainage slope, and the new run would keep those of the "
+                             "former fit: give a six-value record")
         if fit["extraction_threshold_base"] != files.threshold_base:
             raise ValueError(f"The site was fitted on the {fit['extraction_threshold_base']} base and the files start from "
                              f"the {files.threshold_base} base")
@@ -282,6 +287,7 @@ def new_settings(files, reference_file=None, site_calibration_file=None):
         period, targets = account.get("fitted_on"), account.get("observations")
         header.update({ADJUSTMENTS[key][0]: fit[key] for key in ADJUSTMENTS},
                       sweb_site_calibration_id=fit["artifact_id"],
+                      **{SIX_VALUES: fit["schema_version"] if six_values(fit) else None},
                       sweb_site_calibration_period=" to ".join(map(str, period)) if period else None,
                       sweb_site_calibration_targets="; ".join(map(str, targets)) if targets else None)
     header.update({SETTINGS[key]: settings[key] for key in SETTINGS})
@@ -476,7 +482,7 @@ def rerun(*, soil_moisture, water_fluxes, forcing, soil_layers, output_dir, refe
         if new_bound or not same:
             told.append(f"dry factor {settings['dry_reference_factor']:g} (before: {files.settings['dry_reference_factor']:g})")
         if site_calibration_file is not None and six_values(load_site_calibration(site_calibration_file)):
-            told.append("new site calibration of six values: " + ", ".join(words.format(settings[key]) for key, words in SIX_VALUES.items()))
+            told.append("new site calibration of six values: " + ", ".join(words.format(settings[key]) for key, words in SIX_WORDS.items()))
         elif site_calibration_file is not None:
             told.append("new site calibration")
         # What the new run changes in the settings of the files.

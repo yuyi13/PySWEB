@@ -12,6 +12,7 @@ Dependencies: numpy, pandas; pysweb
 import argparse
 import hashlib
 import json
+import re
 from pathlib import Path
 
 import numpy as np
@@ -262,24 +263,34 @@ def supply_timescale(value):
     """The supply timescale as a whole number of days of 1 or more; anything else is refused.
 
     The setting counts days, so it may be written as 5 or as 5.0. A fraction, zero, a negative number, a value
-    that is no finite number, a truth value and a text are refused.
+    that is no finite number, a truth value and a text are refused, and so is a number above 2**53, beyond which a
+    number with a decimal point cannot state every whole day.
     """
-    number = isinstance(value, (int, float, np.integer, np.floating)) and not isinstance(value, (bool, np.bool_))
-    try:
-        days = float(value) if number else float("nan")
-    except OverflowError:
-        days = float("nan")
-    if not np.isfinite(days) or days < 1 or days != int(days):
+    whole = isinstance(value, (int, np.integer)) or (
+        isinstance(value, (float, np.floating)) and bool(np.isfinite(value)) and float(value).is_integer())
+    if isinstance(value, (bool, np.bool_)) or not whole or not 1 <= value <= 2 ** 53:
         raise ValueError("supply_tau_days must be a whole number of days of 1 or more")
-    return int(days)
+    return int(value)
 
 
 def supply_timescale_option(text):
-    """The supply timescale as the value of an option on a command line."""
+    """The supply timescale as the value of an option on a command line: digits, with or without `.0` behind them."""
     try:
-        return supply_timescale(float(text))
+        if not re.fullmatch(r"[0-9]+(\.0*)?", text):
+            raise ValueError(text)
+        return supply_timescale(int(text.split(".")[0]))
     except ValueError:
         raise argparse.ArgumentTypeError(f"{text!r} is no whole number of days of 1 or more") from None
+
+
+def _real(value):
+    """A number as a float. A truth value, a text, nothing and a whole number beyond the range of a float give NaN."""
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, float, np.integer, np.floating)):
+        return float("nan")
+    try:
+        return float(value)
+    except OverflowError:
+        return float("nan")
 
 
 def validate_site_parameters(root_beta, supply_tau_days, diff_factor, drainage_slope):
@@ -289,17 +300,18 @@ def validate_site_parameters(root_beta, supply_tau_days, diff_factor, drainage_s
     a whole number of days of 1 or more, the diffusivity length lies above 0 mm, and the drainage slope lies between
     0 (no gravity drainage) and 1.
     """
+    beta, length, slope = (_real(value) for value in (root_beta, diff_factor, drainage_slope))
     low, high = ROOT_BETA_BOUNDS
-    if not (np.isfinite(root_beta) and low <= root_beta <= high):
+    if not (np.isfinite(beta) and low <= beta <= high):
         raise ValueError(f"root_beta must lie between {low} and {high}")
     days = supply_timescale(supply_tau_days)
-    if not (np.isfinite(diff_factor) and diff_factor > 0):
+    if not (np.isfinite(length) and length > 0):
         raise ValueError("diff_factor must be a length above 0 mm")
     low, high = DRAINAGE_SLOPE_BOUNDS
-    if not (np.isfinite(drainage_slope) and low <= drainage_slope <= high):
+    if not (np.isfinite(slope) and low <= slope <= high):
         raise ValueError(f"drainage_slope must lie between {low:g} and {high:g}")
-    return dict(root_beta=float(root_beta), supply_tau_days=days, diff_factor=float(diff_factor),
-                drainage_slope=float(drainage_slope))
+    # A slope written as -0.0 is the slope 0: one value and one identity of the run.
+    return dict(root_beta=beta, supply_tau_days=days, diff_factor=length, drainage_slope=slope + 0.)
 
 
 def six_values(record):
@@ -377,16 +389,16 @@ def load_site_calibration(path):
             raise ValueError("A version-3 site calibration record states each of its six values as a number; "
                              f"without one: {', '.join(missing)}")
         further = validate_site_parameters(**{key: record[key] for key in SITE_PARAMETERS})
-        scale = "fixed"
+        scale, real = "fixed", _real
     else:
         # These versions hold two bounds, so one of the four further values would go unread.
         stray = [key for key in SITE_PARAMETERS if key in record]
         if stray:
             raise ValueError(f"A site calibration record of {version} cannot state {', '.join(stray)}; "
                              f"a record of {SITE_PARAMETERS_VERSION} holds these values")
-        scale = record["diffusivity_scale"]
-    values = dict(porosity_factor=float(record["porosity_factor"]),
-                  extraction_threshold_factor=float(record["extraction_threshold_factor"]),
+        scale, real = record["diffusivity_scale"], float
+    values = dict(porosity_factor=real(record["porosity_factor"]),
+                  extraction_threshold_factor=real(record["extraction_threshold_factor"]),
                   diffusivity_scale=scale)
     validate_column_options(**values)
     # The rain input under which the site was fitted, when the record states it; the site workflow checks it.

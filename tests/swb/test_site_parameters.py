@@ -11,6 +11,7 @@ Dependencies: numpy, pandas, pytest, xarray; numba for one test; pysweb
 """
 from importlib import import_module
 import json
+import math
 
 import numpy as np
 import pandas as pd
@@ -81,6 +82,11 @@ def test_a_six_value_record_is_read(tmp_path):
             found = load_site_calibration(other)[key]
             assert found == value and found is not None and not isinstance(found, bool)
     assert type(load_site_calibration(six(tmp_path, drainage_slope=0)[0])["drainage_slope"]) is float
+    # A slope written as -0.0 is the slope 0, with the sign of 0: the run and its identity are those of 0.
+    for written in (-0.0, 0, 0.0):
+        slope = load_site_calibration(six(tmp_path, drainage_slope=written)[0])["drainage_slope"]
+        assert slope == 0 and math.copysign(1., slope) == 1.
+    assert math.copysign(1., validate_site_parameters(.93, 7, 2300., -0.0)["drainage_slope"]) == 1.
 
 
 @pytest.mark.parametrize("changes,message", [
@@ -103,7 +109,13 @@ def test_a_six_value_record_is_read(tmp_path):
     (dict(extraction_threshold_base=None), "extraction_threshold_base must be"),
     (dict(extraction_threshold_base="gssm"), "extraction_threshold_base must be"),
     (dict(site=""), "names no site"), (dict(formulation_version="swb-implicit-depth-extraction-2p-v4"), "formulation version"),
-    (dict(schema_version="site-parameters-v4"), "Incompatible or modified")])
+    (dict(schema_version="site-parameters-v4"), "Incompatible or modified"),
+    # A whole number beyond the range of a float is refused like any other value outside the limits.
+    (dict(root_beta=10 ** 400), "root_beta must lie between"), (dict(supply_tau_days=10 ** 400), "whole number of days"),
+    (dict(diff_factor=10 ** 400), "diff_factor must be a length"), (dict(drainage_slope=10 ** 400), "drainage_slope must lie"),
+    (dict(porosity_factor=10 ** 400), "porosity_factor must lie"),
+    (dict(extraction_threshold_factor=10 ** 400), "extraction_threshold_factor must lie"),
+    (dict(supply_tau_days=2 ** 53 + 1), "whole number of days")])
 def test_a_six_value_record_outside_its_limits_is_refused(tmp_path, changes, message):
     path, _ = six(tmp_path, **changes)
     with pytest.raises(ValueError, match=message):
@@ -202,6 +214,45 @@ def test_an_option_that_contradicts_the_record_stops_the_run(tmp_path, option, v
     assert not (tmp_path / "refused").exists()
 
 
+@pytest.mark.parametrize("option,value", [
+    ("drainage_slope", .5), ("supply_tau_days", 5), ("root_beta", .96), ("diff_factor", 1500.), ("porosity_factor", 1.),
+    ("extraction_threshold_factor", 1.), ("extraction_threshold", "reference")])
+def test_an_option_that_states_its_default_contradicts_the_record_as_well(tmp_path, option, value):
+    """The call states a value, and the record another one: that the value is the default of the option changes nothing."""
+    runner = import_module("pysweb.swb.run")
+    _, _, arguments = demo_inputs(tmp_path)
+    path, _ = six(tmp_path)
+    assert runner._parser_defaults()[option] == value
+    with pytest.raises(ValueError, match=f"The site calibration record sets {option}, and the call states other values"):
+        runner.run_swb_workflow(**arguments, output_dir=str(tmp_path / "refused"), site_calibration_file=str(path), **{option: value})
+    assert not (tmp_path / "refused").exists()
+
+
+def test_a_command_line_states_the_options_that_it_names(tmp_path, capsys):
+    runner = import_module("pysweb.swb.run")
+    _, _, arguments = demo_inputs(tmp_path)
+    options = [part for key, value in arguments.items() for part in (f"--{key.replace('_', '-')}", str(value))]
+    path, _ = six(tmp_path)
+    named = runner.stated_options([*options, "--output-dir", "out", "--drainage-slope", "0.5", "--nan-to-zero"])
+    assert set(named) == {*arguments, "output_dir", "drainage_slope", "nan_to_zero"}
+    # The default of an option, named on the command line, is a statement like any other.
+    for stated in (["--drainage-slope", "0.5"], ["--supply-tau-days", "5"], ["--extraction-threshold", "reference"],
+                   ["--diffusivity-scale", "retention-curve"]):
+        with pytest.raises(ValueError, match="The site calibration record sets .*, and the call states other values"):
+            cli.main(["swb-run", *options, "--output-dir", str(tmp_path / "refused"), "--site-calibration-file", str(path), *stated])
+    assert not (tmp_path / "refused").exists()
+    # Without these options the record acts, and so it does where the command line names the values of the record.
+    assert cli.main(["swb-run", *options, "--output-dir", str(tmp_path / "plain"), "--site-calibration-file", str(path)]) in (None, 0)
+    assert cli.main(["swb-run", *options, "--output-dir", str(tmp_path / "named"), "--site-calibration-file", str(path),
+                     "--drainage-slope", "0.2", "--supply-tau-days", "7", "--root-beta", "0.93", "--diff-factor", "2300",
+                     "--porosity-factor", "1.12", "--extraction-threshold-factor", "0.6", "--extraction-threshold", "wilting-point",
+                     "--diffusivity-scale", "fixed"]) in (None, 0)
+    with xr.open_dataset(next((tmp_path / "plain").glob("*.nc"))) as plain, xr.open_dataset(next((tmp_path / "named").glob("*.nc"))) as named:
+        for name in plain.data_vars:
+            np.testing.assert_array_equal(named[name].values, plain[name].values, err_msg=name)
+        assert plain.attrs["drainage_slope"] == named.attrs["drainage_slope"] == .2 and plain.attrs["tau_days"] == 7.
+
+
 def test_the_command_refuses_a_contradiction_and_takes_a_closed_drainage(tmp_path, capsys):
     _, _, arguments = demo_inputs(tmp_path)
     options = [part for key, value in arguments.items() for part in (f"--{key.replace('_', '-')}", str(value))]
@@ -210,6 +261,7 @@ def test_the_command_refuses_a_contradiction_and_takes_a_closed_drainage(tmp_pat
     with xr.open_dataset(next((tmp_path / "closed").glob("*.nc"))) as run:
         # A slope of 0 is the value of the record and not the default of 0.5.
         assert run.attrs["drainage_slope"] == 0. and run.attrs["tau_days"] == 1.
+        assert math.copysign(1., float(run.attrs["drainage_slope"])) == 1.
         assert float(np.nanmax(np.abs(run.drainage.values))) == 0.
     path, _ = six(tmp_path)
     with pytest.raises(ValueError, match="record sets supply_tau_days, drainage_slope, and the call states other values"):
