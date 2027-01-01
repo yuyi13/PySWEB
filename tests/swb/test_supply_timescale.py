@@ -252,7 +252,9 @@ def test_a_separate_polish_takes_the_timescale_of_its_fit(monkeypatch, tmp_path)
     options = dict(no_polish=True, supply_tau_days=7)
     calibrate_module.calibrate_domain(**arguments, output=str(tmp_path / "de.csv"), **options)
     del seen[:]
-    calibrate_module.calibrate_domain(**arguments, output=str(tmp_path / "polished.csv"), polish_file=tmp_path / "de.csv", **options)
+    # 7.0 days are the 7 days of the fit: the polish has the identity of the fit whose file it reads.
+    calibrate_module.calibrate_domain(**arguments, output=str(tmp_path / "polished.csv"), polish_file=tmp_path / "de.csv",
+                                      no_polish=True, supply_tau_days=7.0)
     assert seen and all(properties["supply_tau_days"] == 7. for properties in seen)
     assert float(pd.read_csv(tmp_path / "polished.csv").tau_days.iloc[0]) == 7.
     with pytest.raises(ValueError, match="Serial polishing inputs, settings, software or DE output changed"):
